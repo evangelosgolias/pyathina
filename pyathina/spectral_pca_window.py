@@ -75,7 +75,7 @@ class AnalysisWorker(QObject):
             self.stopped.emit()
         except Exception as exc:
             LOGGER.exception("Spectral PCA analysis failed")
-            self.failed.emit(str(exc))
+            self.failed.emit(str(exc) or type(exc).__name__)
         finally:
             self.done.emit()
 

@@ -454,7 +454,7 @@ class RobustPCAWorker(QObject):
             return
         except Exception as exc:
             LOGGER.exception("Robust PCA background extraction failed")
-            self.failed.emit(str(exc))
+            self.failed.emit(str(exc) or type(exc).__name__)
             return
         self.finished.emit(background, corrected, model.last_diagnostics)
 

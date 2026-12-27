@@ -15,9 +15,11 @@ CSV and HDF5 files hold the numbers of the curves, all of them.
 from __future__ import annotations
 
 import csv
+import io
 import itertools
 import logging
 import re
+import shutil
 import sys
 from contextlib import contextmanager
 from functools import partial
@@ -34,6 +36,7 @@ from pyqtgraph.GraphicsScene.exportDialog import ExportDialog
 from pyqtgraph.GraphicsScene.GraphicsScene import GraphicsScene
 
 from pyathina import plot_options
+from pyathina.tiff_export import replaced_when_whole
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +84,7 @@ class _GoesWith(QObject):
 def _say(exporter, error: Exception, parent) -> None:
     """Why nothing was exported."""
     logger.warning("Export of a graph: %s", error, exc_info=True)
-    text = f"Nothing was exported: {error}"
+    text = f"Nothing was exported: {str(error) or type(error).__name__}"
     if not isinstance(exporter.item, PlotItem) and "PlotItem" in str(error):
         text = 'This format is for one plot: select "Plot" under "Entire Scene", then press Export again.'
     QMessageBox.warning(parent, "Export", text)
@@ -159,9 +162,14 @@ def _file_chosen(exporter, file_name: str) -> None:
             parent, "Export", f"{Path(file_name).name} already exists. Do you want to replace it?"
         ) != QMessageBox.StandardButton.Yes:
             return
+    target = Path(file_name)
     try:
-        with without_frame(exporter.getScene()):
-            _file_save_finished(exporter, file_name)
+        # (Written straight over it, an earlier export was lost when the
+        # writing failed: a full disk.)
+        with without_frame(exporter.getScene()), replaced_when_whole(target) as beside:
+            if isinstance(exporter, HDF5Exporter) and target.exists() and not target.samefile(beside):
+                shutil.copyfile(target, beside)  # the graph is added to what the file holds
+            _file_save_finished(exporter, str(beside))
     except Exception as error:
         _say(exporter, error, parent)
 
@@ -242,7 +250,13 @@ def _write_hdf5(exporter, fileName=None) -> None:  # noqa: N803 (pyqtgraph's nam
     curves, name = _curves_of(exporter.item), exporter.params["Name"]
     x_too = [_x_is_written(exporter, curves, number) for number in range(len(curves))]
     one_x = exporter.params["columnMode"] != "(x,y) per plot"
-    with h5py.File(fileName, "a") as file:
+    # Made in memory and written by Python: HDF5 does not survive a disk that
+    # is full, it ended athina.
+    path = Path(fileName)
+    there = path.exists()
+    memory = io.BytesIO(path.read_bytes() if there else b"")
+    # (With "a", a file that HDF5 cannot read would be emptied.)
+    with h5py.File(memory, "r+" if there else "w") as file:
         if name in file:  # (Qt has asked whether to replace it.)
             del file[name]
         if len({len(x) for _name, x, _y in curves}) > 1 or (one_x and any(x_too[1:])):
@@ -255,14 +269,20 @@ def _write_hdf5(exporter, fileName=None) -> None:  # noqa: N803 (pyqtgraph's nam
         else:
             rows = [row for too, (_name, x, y) in zip(x_too, curves, strict=True) for row in ((x, y) if too else (y,))]
             file.create_dataset(name, data=np.array(rows, dtype=float))
+    path.write_bytes(memory.getbuffer())
 
 
 def _write_image(exporter, fileName=None, toBytes=False, copy=False):  # noqa: N803 (pyqtgraph's names)
-    """Qt says only by its answer that a picture was not saved."""
-    written = _export_image(exporter, fileName, toBytes, copy)
-    if written is False:
-        raise OSError(f"{fileName} could not be written.")
-    return written
+    """The file is written by Python, which says when it could not be: Qt did
+    not when only the end of a picture had no room on the disk."""
+    if fileName is None:
+        return _export_image(exporter, fileName, toBytes, copy)
+    # (figure_export needs this module.)
+    from pyathina.figure_export import picture_file
+
+    path = Path(fileName)
+    path.write_bytes(picture_file(_export_image(exporter, toBytes=True), path.suffix.lstrip(".")))
+    return True
 
 
 def _coordinates_of_closed_paths(node, defs, item, options) -> None:
@@ -350,23 +370,33 @@ def _draw_average(plot) -> None:
     data = [(curve, *curve.getOriginalDataset()) for curve in plot.curves if _is_averaged(curve) and curve.isVisible()]
     data = [(curve, x, y) for curve, x, y in data if x is not None and len(y)]
     try:
-        line.setData(*_mean_curve([(x, y) for _curve, x, y in data]), stepMode=data[0][0].opts["stepMode"])
+        period = _common_period(plot, [curve for curve, _x, _y in data])
+        line.setData(*_mean_curve([(x, y) for _curve, x, y in data], period), stepMode=data[0][0].opts["stepMode"])
     except (ValueError, IndexError):  # no curve, or none that can be told apart
         line.setData([], [])
 
 
-def _mean_curve(curves) -> tuple[np.ndarray, np.ndarray]:
+def _common_period(plot, curves) -> float | None:
+    """The period of ``curves`` if all of them hold angles that repeat with
+    the same: their window knows."""
+    known = getattr(_window_of(plot.scene()), "angle_period_of", None)
+    periods = {known(curve) for curve in curves} if known is not None else set()
+    return periods.pop() if len(periods) == 1 else None
+
+
+def _mean_curve(curves, period: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """The mean of curves at the x of the first, or of the first field loop:
     between the points of the others, and missing where one of them has no
-    value. ValueError with two loops over unlike fields (which branch?)."""
+    value. ValueError with two loops over unlike fields (which branch?).
+    ``period``: that of angles, whose mean is a circular one."""
     # (profile_operations needs this module's graphs.)
-    from pyathina.profile_operations import aligned_profile_values, there_and_back
+    from pyathina.profile_operations import aligned_profile_values, mean_of_curves, there_and_back
 
     x = np.asarray(curves[0][0])
     if any(not np.array_equal(own_x, x, equal_nan=True) for own_x, _y in curves):
         x = next((np.asarray(own_x) for own_x, _y in curves if there_and_back(own_x)), x)
-        curves = [(x, aligned_profile_values(x, own_x, y)) for own_x, y in curves]
-    return x, np.mean([y for _x, y in curves], axis=0)
+        curves = [(x, aligned_profile_values(x, own_x, y, period=period)) for own_x, y in curves]
+    return x, mean_of_curves(np.array([y for _x, y in curves]), period)
 
 
 def _removed(plot, item) -> None:

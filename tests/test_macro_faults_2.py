@@ -185,6 +185,15 @@ class LinesTests(_Console, unittest.TestCase):
         self.line("")
         self.assertNotIn("Error", self.line("d = twice(w)"))  # found in a function, too
 
+    def test_a_command_whose_name_a_dataset_has(self) -> None:
+        # athina's own XMC(L)D is called xmcd: "'Wave' object is not
+        # callable" was all that XMCD(...) said after it.
+        self.experiment.add_stack(stack_of(frames(), "xmcd"))
+        said = self.line("a = XMCD(w, w * 2)")
+        self.assertIn("The name XMCD is that of your dataset xmcd here. Rename the dataset", said)
+        self.assertNotIn("Rename", self.line("a = w(w)"))
+        self.assertNotIn("Error", self.line("Rename(XMCD, 'dichroism'); a = XMCD(w, w * 2)"))
+
     def test_complex_values_are_refused_in_words(self) -> None:
         self.session.add(np.full((3, 8, 9), 1 + 2j), name="z")
         for line in ("a = XMCD(z, z)", "a = Flatten(z)", "a = Background(z)", "a = Spectrum(z)"):

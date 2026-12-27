@@ -598,6 +598,11 @@ class OnWaves:
                 return True
         return failed
 
+    def showtraceback(self, *args, **kwargs):
+        error = sys.exc_info()[1]
+        super().showtraceback(*args, **kwargs)
+        print(self.console.name_taken(error), end="", file=sys.stderr)
+
     def transform_ast(self, node):
         """``%%time`` runs the lines of its cell in one piece: a line that ends
         is told there too (the cell gave other numbers with it than without)."""

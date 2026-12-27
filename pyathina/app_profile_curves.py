@@ -58,6 +58,10 @@ def _ranges_meet(first, second) -> bool:
     )
 
 
+# Compare: the line or area is off the other image, or on its missing pixels.
+NO_VALUES = "no curve of {}: it has no values there"
+
+
 class ProfileCurvesMixin:
     """Other curves on a profile's graph: added ones, and Compare."""
 
@@ -328,7 +332,9 @@ class ProfileCurvesMixin:
         unlike = (window._profile_graph_comparison_entry() or {}).get("unlike")
         own_scale = getattr(window, "_z_display_scale", None) is not None
         place = missing_place_unit(self._place_units(window), comparison.stack)
-        if unlike:
+        if not np.any(np.isfinite(window._comparison_y)):
+            text = NO_VALUES.format(name)
+        elif unlike:
             text = f"{name}: {unlike_units_text(*unlike)}; drawn by its numbers"
         elif place:
             text = f"{name}: {place}"
@@ -435,6 +441,7 @@ class ProfileCurvesMixin:
             mask = area_mask(geometry, stack.x_coords, stack.y_coords)
             if not np.any(mask):
                 window.clear_comparison_profile()
+                self._compare_says(window, NO_VALUES.format(comparison.name))
                 return
             selected = np.asarray(stack.data)[:, mask]
             period = angle_period(stack) if mode == "mean" else None
@@ -588,4 +595,7 @@ class ProfileCurvesMixin:
         )
         place = missing_place_unit(self._place_units(window), comparison.stack)
         said = "; ".join(note for note in (place, energies) if note)
-        self._compare_says(window, f"{comparison.name}: {said}" if said else "")
+        if not np.any(np.isfinite(window._comparison_y)):
+            self._compare_says(window, NO_VALUES.format(comparison.name))
+        else:
+            self._compare_says(window, f"{comparison.name}: {said}" if said else "")

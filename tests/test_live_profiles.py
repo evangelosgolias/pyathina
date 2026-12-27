@@ -43,6 +43,7 @@ from pyathina.viewer import (
 )
 from pyathina.zprofile import ZProfileScaleDialog
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 
 def _profile_marks(display, *, shown_only: bool = True) -> dict:
@@ -2583,6 +2584,91 @@ class LiveProfileTests(MainWindowTestCase):
         self.assertEqual(
             get_analysis_metadata(result)["result"]["x_label"], "calibrated distance (µm)"
         )
+
+    def test_the_tools_of_a_scaled_line_profile_work_on_the_distances_shown(self) -> None:
+        # Save gave 0 to 2 µm, but Normalize, Smoothing and Peak fitting 0 to 8 px.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(1.0 + np.arange(120.0).reshape(1, 10, 12), name="source")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1.0, 5.0), QPointF(9.0, 5.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=display)
+        live = self.window.line_profile_window
+        for scale, unit, label in ((1.0, "px", "distance (px)"), (0.25, "µm", "calibrated distance (µm)")):
+            if scale != 1.0:
+                live.scale_to_line_length(8.0 * scale, unit)
+            shown = np.arange(9) * scale
+            for bar in (live.operations_bar, self.window.one_d_operations.operations_bar):
+                for work in (
+                    lambda: bar._apply_whole_line_mean("normalize"),
+                    lambda: bar.apply_smoothing({"algorithm": "gaussian", "sigma": 1.0}),
+                    # (The region is marked on the graph, at the points 2 to 4.)
+                    lambda: bar.normalize_in_range("max", 2.0, 4.0),
+                    lambda: bar.offset_to_zero_in_range(2.0, 4.0),
+                ):
+                    before = {item.item_id for item in self.window.experiment.items()}
+                    self.window._set_1d_operations_target(live)  # (else the result shown last)
+                    work()
+                    (saved,) = (i for i in self.window.experiment.items() if i.item_id not in before)
+                    axis = saved.profile.coords["distance"]
+                    np.testing.assert_allclose(axis.values, shown)
+                    self.assertEqual(axis.attrs["units"], unit)
+                    metadata = get_analysis_metadata(saved)
+                    self.assertEqual(metadata["result"]["x_label"], label)
+                    region = metadata["parameters"]["profile_operation"].get("region")
+                    if region is not None:
+                        np.testing.assert_allclose(region, (2.0 * scale, 4.0 * scale))
+                        reference = np.max if saved.name.startswith("source_norm") else np.mean
+                        expected = reference(live._y[2:5])
+                        self.assertAlmostEqual(
+                            metadata["parameters"]["profile_operation"]["reference_value"], expected
+                        )
+            for open_tool, windows in (
+                (self.window.open_peak_fit, self.window.peak_fit_windows),
+                (self.window.open_profile_baseline_subtraction, self.window.profile_baseline_windows),
+                (self.window.open_xps_background_subtraction, self.window.xps_background_windows),
+            ):
+                open_tool(live, "line")
+                tool = windows[-1]
+                np.testing.assert_allclose(tool._x, shown)
+                self.assertEqual(tool._x_label, label)
+                # Saved later, its result is of the scale it was opened with.
+                before = {item.item_id for item in self.window.experiment.items()}
+                live.reset_scale()
+                if tool in self.window.peak_fit_windows:
+                    tool.result_ready.emit([(tool._x, tool._y, "fit", {})])
+                else:
+                    tool.result_ready.emit(tool._x, tool._y, "corrected", {})
+                if scale != 1.0:
+                    live.scale_to_line_length(8.0 * scale, unit)
+                (saved,) = (i for i in self.window.experiment.items() if i.item_id not in before)
+                axis = saved.profile.coords["distance"]
+                np.testing.assert_allclose(axis.values, shown)
+                self.assertEqual(axis.attrs["units"], unit)
+                dispose(tool)
+
+    def test_compare_says_that_the_other_image_has_no_values_there(self) -> None:
+        # The curve was missing, or not a number, without a word.
+        large, small = (
+            self.window.add_stack_to_experiment(ImageStack(np.ones((3, *shape)), name=name))
+            for name, shape in (("large", (30, 40)), ("small", (10, 12)))
+        )
+        self.window.display_experiment_item(large)
+        display = self.window.stack_display_windows[large]
+        display.viewer._set_line_roi_points(QPointF(20.0, 20.0), QPointF(30.0, 25.0))
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.set_rectangle_roi(QRectF(20.0, 15.0, 8.0, 8.0))
+        self.window.plot_line_profile(source_display=display)
+        self.window.plot_z_profile()
+        for profile in (self.window.line_profile_window, self.window.z_profile_window):
+            for name, said in (("small", "Compare: no curve of small: it has no values there."), ("large", "")):
+                self.window.notify("")
+                profile.chk_compare_profile.setChecked(True)
+                profile.edit_compare_path.setText(self.window.experiment.item_path({"small": small, "large": large}[name]))
+                profile.edit_compare_path.editingFinished.emit()
+                self.assertEqual(self.window.statusBar().currentMessage(), said)
 
     def test_saved_profiles_with_other_x_labels_get_graphs_of_their_own(self) -> None:
         # All were drawn on one axis, which had the label of the last one.

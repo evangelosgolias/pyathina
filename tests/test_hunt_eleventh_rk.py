@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import QApplication
 
 from pyathina.analysis import area_mask
 from pyathina.elmitec import _canonical_frame_metadata
+from pyathina.energy_calibration import energy_axis_kind
 from pyathina.experiment import Experiment
 from pyathina.image_operations import average_stack, bin_stack, reverse_stack, select_stack_layers
 from pyathina.models import ImageStack
@@ -192,6 +193,18 @@ class EnergiesOfTheLayersTests(MainWindowTestCase):
         item = self.window.experiment.get(item.item_id)
         np.testing.assert_allclose(item.stack.z_coords, volts[::-1])
         np.testing.assert_allclose(self.window._fit_map_energies(fit, item), volts[::-1])
+
+    def test_a_z_axis_with_the_name_of_a_field(self) -> None:
+        """photon_energy and start_voltage, as files call them: hν and STV
+        of an XPS profile stayed those of the first layer."""
+        for name, unit in (("photon_energy", "eV"), ("Photon energy", "eV"), ("start_voltage", "V"), ("STV", "V")):
+            with self.subTest(name):
+                item, _display = self._over([100.0, 102.0, 104.0], unit, [1.0, 2.0, 3.0])
+                item.stack.data_array.coords["z"].attrs["long_name"] = name
+                read = self.window._xps_photon_energy if unit == "eV" else self.window._default_xps_start_voltage
+                self.assertEqual([read(item, layer) for layer in range(3)], [100.0, 102.0, 104.0])
+        self.assertEqual(energy_axis_kind("start_voltage (V)"), "kinetic")
+        self.assertEqual(energy_axis_kind("photon_energy (eV)"), "xas")
 
     def test_a_start_voltage_axis_in_kilovolts(self) -> None:
         item, _display = self._over([0.1, 0.101, 0.102], "kV", [1.0, 2.0, 3.0])

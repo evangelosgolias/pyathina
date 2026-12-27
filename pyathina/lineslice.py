@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.export_dialogs import file_name, may_export_to, source_files_above
 from pyathina.figure_clipboard import displayed_picture
+from pyathina.figure_export import picture_file, write_whole
 from pyathina.formatting import axis_unit, compact_number
 from pyathina.measurement_marks import NO_DISTANCE, mark_units, mark_values
 from pyathina.graph_look import GraphLook
@@ -1143,13 +1144,10 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             image = self._render_displayed_image(
                 max(1600, int(self.graphics.width() * 2))
             )
-            if not image.save(str(destination), format_name):
-                raise ValueError(
-                    f"Qt could not write the selected {format_name} format."
-                )
+            write_whole(destination, picture_file(image, format_name))
         except Exception as exc:
             LOGGER.exception("Plane profile image export failed")
-            QMessageBox.critical(self, "Image export error", str(exc))
+            QMessageBox.critical(self, "Image export error", str(exc) or type(exc).__name__)
             return False
         say_in_window(self, f"Saved plane profile image to {destination}")
         return True

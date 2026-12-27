@@ -25,6 +25,7 @@ from pyathina.experiment import ExperimentItem
 from pyathina.formatting import name_part
 from pyathina.kept_curve import ValuesThen
 from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
+from pyathina.profile_operations import x_as_shown
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.spectrum_sets import with_quantity, with_step_named
@@ -47,7 +48,7 @@ class ProfileResultsMixin:
         display: bool = True,
         show_on_source: bool = True,
     ) -> ExperimentItem | None:
-        if window is None or not isinstance(window._analysis_metadata, dict):
+        if window is None or not isinstance(window.metadata_as_shown(), dict):
             return None
         x = np.asarray(x_values, dtype=np.float64)
         values = np.asarray(result_values, dtype=np.float64)
@@ -58,7 +59,7 @@ class ProfileResultsMixin:
                 "The calculated profile has an invalid shape.",
             )
             return
-        metadata = deepcopy(window._analysis_metadata)
+        metadata = deepcopy(window.metadata_as_shown())
         parameters = dict(metadata.get("parameters", {}))
         operation_details = deepcopy(dict(details))
         if (
@@ -180,8 +181,9 @@ class ProfileResultsMixin:
                     kind, item_id, x, y, name, {**details, **inputs}, **shown
                 )
             )
+        metadata = deepcopy(target.metadata_as_shown())
         curve = SimpleNamespace(
-            _analysis_metadata=deepcopy(target._analysis_metadata),
+            metadata_as_shown=lambda: metadata,
             _source_name=target._source_name,
         )
         return partial(self._save_profile_operation, curve, profile_type)
@@ -446,7 +448,7 @@ class ProfileResultsMixin:
                 str(result.get("y_label", "Signal")),
             )
         return (
-            str(getattr(target, "_x_label", "x")),
+            str(target._shown_x_label()),
             str(getattr(target, "_y_label", "Signal")),
         )
 
@@ -467,7 +469,7 @@ class ProfileResultsMixin:
             )
             return
         x_values, y_values, _extra = target._operation_profile_data()
-        x = np.asarray(x_values, dtype=np.float64)
+        x = x_as_shown(target.plot_widget, x_values)
         y = np.asarray(y_values, dtype=np.float64)
         if x.ndim != 1 or y.shape != x.shape or x.size == 0:
             QMessageBox.information(
@@ -518,7 +520,7 @@ class ProfileResultsMixin:
             )
             return
         x_values, y_values, _extra = target._operation_profile_data()
-        x = np.asarray(x_values, dtype=np.float64)
+        x = x_as_shown(target.plot_widget, x_values)
         y = np.asarray(y_values, dtype=np.float64)
         if x.ndim != 1 or y.shape != x.shape or x.size == 0:
             QMessageBox.information(

@@ -388,6 +388,14 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             for item in self._ordered_operation_items()
         ]
 
+    def angle_period_of(self, curve) -> float | None:
+        """As ProfileGraphMixin has it."""
+        for key, curves in self.curve_items.items():
+            for item in self.curve_sources[key]:
+                if curves[item.item_id] is curve and not complex_data.is_complex(item.profile):
+                    return curve_angle_period(item)
+        return None
+
     def _refresh_curve_legend(self, graph: str) -> None:
         look = self.graph_looks.get(graph)
         curves = self.curve_items.get(graph, {})

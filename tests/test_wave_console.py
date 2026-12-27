@@ -1263,9 +1263,15 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual(layers("Concatenate/O {plain, plain}, joined"), ([0, 1], ""))
         self.assertEqual(layers("Concatenate/O {e3, e4}, joined"), ([0, 1], "index"))
         self.assertEqual(layers("Concatenate/O {e0, e3}, joined"), ([0, 1], ""))
-        # A stack alone goes on with its own step.
-        self.run_lines('Make/N=(3,2,2) two = r; SetScale/P z 700, 5, "eV", two')
-        self.assertEqual(layers("Concatenate/O/NP {two, two}, joined"), ([700, 705, 710, 715], "eV"))
+        # Stacks too: the second one went on with the step of the first.
+        self.run_lines('Make/N=(3,2,2) two = r; SetScale/P z 700, 5, "eV", two; Make/N=(3,2,3) fine = r')
+        self.run_lines('SetScale/P z 710, 1, "eV", fine; Make/N=(3,2,2) bare = r')
+        self.assertEqual(layers("Concatenate/O/NP=2 {two, fine}, joined"), ([700, 705, 710, 711, 712], "eV"))
+        self.assertEqual(layers("Concatenate/O/NP=2 {fine, two}, joined"), ([710, 711, 712, 700, 705], "eV"))
+        self.assertEqual(layers("Concatenate/O/NP {two, two}, joined"), ([700, 705, 700, 705], "eV"))
+        # Without energies of its own it goes on with the step, as in Igor.
+        self.assertEqual(layers("Concatenate/O/NP=2 {two, bare}, joined"), ([700, 705, 710, 715], "eV"))
+        self.assertEqual(layers("Concatenate/O/NP {bare, bare}, joined"), ([0, 1, 2, 3], ""))
         self.assertEqual(layers("Concatenate/O {two, plain}, joined"), ([700, 705, 710], "eV"))
 
     def test_small_uneven_steps_are_uneven(self) -> None:

@@ -443,6 +443,28 @@ class AverageTests(GraphCase):
                 (_count, line), = plot.avgCurves.values()
                 np.testing.assert_allclose(line.getData()[1], 2.0 * x + 507.5)
 
+    def test_of_directions(self) -> None:
+        # Of 179° and -179° it was 0°, the opposite direction.
+        x, metadata = self.X, {"parameters": {"angle_period": 360.0}}
+        window, plot = self.averaged((x, x))
+        window.set_profile(
+            x, np.full(10, 179.0), 1.0, "Fe", ((0.0, 0.0), (9.0, 0.0)), 1,
+            x_label="distance (px)", analysis_metadata=metadata,
+        )
+        place = {"unit": "px", "label": "distance (px)"}
+        window.add_dropped_profile("a", "w2", x, np.full(10, -179.0), **place, angle_period=360.0)
+        np.testing.assert_allclose(self.average(plot)[1], 180.0)
+        # At other x, between two points on both sides of the fold.
+        window.update_dropped_profile(
+            "a", "w2", np.arange(11.0) - 0.5, np.resize([179.0, -179.0], 11), **place, angle_period=360.0
+        )
+        np.testing.assert_allclose(self.average(plot)[1], 179.5)
+        # One alone stays as it is; with a curve that holds no angles, the plain mean.
+        window.remove_dropped_profile(0)
+        np.testing.assert_array_equal(self.average(plot)[1], 179.0)
+        window.add_dropped_profile("b", "w2", x, np.full(10, -179.0), **place)
+        np.testing.assert_allclose(self.average(plot)[1], 0.0)
+
     def test_field_loops(self) -> None:
         field = np.concatenate((np.linspace(-5.0, 5.0, 21), np.linspace(5.0, -5.0, 21)))
         _window, plot = self.averaged((field, field), (field, field + 2.0))

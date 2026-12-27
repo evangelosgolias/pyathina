@@ -47,6 +47,7 @@ from pyathina.set_bar import SetResultsWindow
 from pyathina.source_files import is_source_file, remember_raw_files
 from pyathina.sum_rules_window import SumRulesWindow
 from tests.cloud_drive import CloudDrive
+from tests.full_disk import full_disk
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 from tests.test_sum_rules import fe_spectra
@@ -287,6 +288,16 @@ class RawFiles(TenthHuntCase):
             with patch("pyathina.export_dialogs.ask_replace_file", return_value=False) as asked:
                 self.assertFalse(plane.save_displayed_image())
             self.assertEqual(asked.call_args.args[1].name, "Co_778.9eV.tif")
+        # A full disk leaves the earlier picture.
+        earlier = (self.folder / "Co_778.9eV.tif").read_bytes()
+        with (
+            self.picked(self.folder / "Co_778.9eV.tif"),
+            full_disk(),
+            self.assertLogs("pyathina.lineslice", "ERROR"),
+        ):
+            self.assertFalse(plane.save_displayed_image())
+        self.assertIn(os.strerror(errno.ENOSPC), self.said.pop())
+        self.assertEqual((self.folder / "Co_778.9eV.tif").read_bytes(), earlier)
 
     def test_a_dot_in_the_name_of_a_picture_is_no_ending(self) -> None:
         # Linux adds none itself: "Co_778.9eV", as TIFF, was a PNG file.

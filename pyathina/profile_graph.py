@@ -533,6 +533,17 @@ class ProfileGraphMixin(OwnTitle):
         entries = ([] if comparison is None else [comparison]) + self._dropped_profiles
         return [self._own_angle_period(), *(entry.get("angle_period") for entry in entries)]
 
+    def angle_period_of(self, curve) -> float | None:
+        """The period of ``curve``, one drawn on this graph, where it holds
+        angles."""
+        if curve is self.curve:
+            return self._own_angle_period()
+        return next((entry["angle_period"] for entry in self._dropped_profiles if entry["curve"] is curve), None)
+
+    def metadata_as_shown(self) -> dict | None:
+        """The analysis record of the curve, its x axis named as shown."""
+        return self._analysis_metadata
+
     def own_x_unit(self) -> str:
         """The unit of the numbers of this graph's own curve."""
         result = (getattr(self, "_analysis_metadata", None) or {}).get("result") or {}
@@ -617,12 +628,7 @@ class ProfileGraphMixin(OwnTitle):
 
         color = profile_curve_color(len(self._dropped_profiles))
         style = load_profile_curve_style(default_color=color).with_color(color)
-        curve = self.plot_widget.plot(
-            x_values,
-            y_values,
-            pen=pg.mkPen(color, width=2),
-            connect="finite",
-        )
+        curve = self.plot_widget.plot(pen=pg.mkPen(color, width=2), connect="finite")
         self._dropped_profiles.append(
             {
                 "item_id": str(item_id),
@@ -638,6 +644,7 @@ class ProfileGraphMixin(OwnTitle):
                 "visible": True,
             }
         )
+        curve.setData(x_values, y_values)  # (Average asks what the curve holds)
         self._profile_graph_apply_target_style(
             f"dropped:{len(self._dropped_profiles) - 1}"
         )

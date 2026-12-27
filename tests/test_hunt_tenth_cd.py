@@ -659,6 +659,36 @@ class NothingStaysRunningTests(BackgroundCase):
             self.end_drift(gate)
         self.assert_nothing_runs()
 
+    def test_an_error_without_a_text_is_named(self) -> None:
+        # The box was empty, and the status bar went on saying "started".
+        item_id, _data = self.drifting_stack()
+        self.window.open_pca_background()
+        self.window.open_spectral_pca()
+        pca, spectral = self.window.pca_background_windows[-1], self.window.spectral_pca_windows[-1]
+        self.window._set_active_window(item_id)
+        with patch("PyQt6.QtWidgets.QMessageBox.critical") as said:
+            with patch("pyathina.workers.align_stack_to_reference", side_effect=MemoryError):
+                self.window.run_alignment()
+                self.assertTrue(self._wait_until(lambda: said.called))
+            self.assertEqual(said.call_args.args[2], "MemoryError")
+            self.assertEqual(self.window.statusBar().currentMessage(), "Drift correction failed.")
+            for step, run in (
+                ("save_experiment_hdf5", self.window.save_experiment_file),
+                ("load_experiment_hdf5", lambda path: self.window.open_experiment_file(path, confirm_unsaved=False)),
+            ):
+                with patch(f"pyathina.app_experiment_files.{step}", side_effect=MemoryError):
+                    self.assertFalse(run(Path(tempfile.gettempdir()) / "no_room.h5"))
+                self.assertEqual(said.call_args.args[2], "MemoryError")
+        with patch("pyathina.pca_background.robust_pca_decompose", side_effect=MemoryError):
+            pca.btn_preview.click()
+            self.assertTrue(self._wait_until(lambda: not pca.is_running))
+        self.assertEqual(pca.status.text(), "Robust PCA failed: MemoryError")
+        with patch("pyathina.spectral_pca_window.fit_spectral_pca", side_effect=MemoryError):
+            spectral.calculate_pca()
+            self.assertTrue(self._wait_until(lambda: not spectral.is_running))
+        self.assertEqual(spectral.status.text(), "Analysis failed: MemoryError")
+        self.assert_nothing_runs()
+
     def test_robust_pca_that_cannot_start(self) -> None:
         self.drifting_stack()
         self.window.open_pca_background()
@@ -1158,7 +1188,7 @@ class BoxesByThemselvesTests(BackgroundCase):
                 self.assertEqual(seen, [True, False])
 
     def test_an_error_is_shown_when_athinas_own_modules_fail(self) -> None:
-        with patch.dict("sys.modules", {"pyathina.ui_features": None}), patch(
+        with patch.dict("sys.modules", {"pyathina.problem_report": None}), patch(
             "PyQt6.QtWidgets.QMessageBox.critical"
         ) as said:
             diagnostics._show_error_dialog(ImportError, "no module")

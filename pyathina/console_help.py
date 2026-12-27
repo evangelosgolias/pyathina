@@ -152,8 +152,9 @@ _IGOR_OPERATIONS = (
                   "delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)"),
             Entry("Concatenate", 'Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest',
                   "join waves; waves of one size become a new dimension unless /NP "
-                  "(3D waves become the chunks of a 4D wave); images keep their z value "
-                  "(photon energy) as layers", "Concatenate/O {"),
+                  "(3D waves become the chunks of a 4D wave); images and the "
+                  "layers of 3D waves keep their z values (photon energies) when all have "
+                  "the same unit; else z goes on with the step of the first wave", "Concatenate/O {"),
             Entry("SplitWave", 'SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave',
                   "new waves of the columns of a 2D wave, the layers of a 3D one or the chunks "
                   "of a 4D one (/SDIM: their dimensions); /SCL=1 copies the scaling, and an image "

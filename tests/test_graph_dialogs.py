@@ -4,6 +4,8 @@ right-click menu, the file dialog after it, the color dialog of a color scale.""
 from __future__ import annotations
 
 import csv
+import errno
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +16,7 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+import h5py
 import numpy as np
 import xarray as xr
 from PyQt6 import sip
@@ -22,11 +25,12 @@ from PyQt6.QtGui import QColor, QImage
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import QApplication, QColorDialog, QDialog, QMainWindow, QMessageBox
 from pyqtgraph import ColorButton, GraphicsLayoutWidget
-from pyqtgraph.exporters import Exporter, SVGExporter
+from pyqtgraph.exporters import CSVExporter, Exporter, HDF5Exporter, ImageExporter, SVGExporter
 from pyqtgraph.GraphicsScene.exportDialog import ExportDialog
 
 from pyathina.figure_clipboard import render_view
 from pyathina.models import ImageStack
+from tests.full_disk import full_disk
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -176,6 +180,50 @@ class GraphDialogsTests(MainWindowTestCase):
             self.assertEqual(len(_shown(_FileDialog)), 1)
             graph.close()
             self.assertTrue(self._wait_until(lambda: not _shown(_FileDialog)))
+
+    def test_an_earlier_export_stays_when_the_disk_is_full(self) -> None:
+        """It was replaced by the beginning of the new one, of a picture
+        without a word, and a full disk ended athina in an HDF5 file."""
+        plot = self.graph().plot_widget.getPlotItem()
+        with tempfile.TemporaryDirectory() as folder:
+            for kind, ending in ((CSVExporter, ".csv"), (HDF5Exporter, ".h5"), (ImageExporter, ".png"), (SVGExporter, ".svg")):
+                with self.subTest(ending=ending):
+                    path = Path(folder) / f"line{ending}"
+                    exporter = kind(plot)
+                    exporter.fileDialog = SimpleNamespace(
+                        parent=lambda: None, opts={}, selectedNameFilter=lambda ending=ending: f"*{ending}"
+                    )
+                    with patch.object(QMessageBox, "warning") as said:
+                        exporter.fileSaveFinished(str(path))
+                        said.assert_not_called()
+                        earlier = path.read_bytes()
+                        plot.setTitle(f"another graph {ending}")
+                        with full_disk(), self.assertLogs("pyathina.graph_dialogs", "WARNING"):
+                            exporter.fileSaveFinished(str(path))
+                    self.assertIn(os.strerror(errno.ENOSPC), said.call_args.args[2])
+                    self.assertEqual(path.read_bytes(), earlier)
+                    self.assertEqual([one.name for one in Path(folder).iterdir()], [path.name])
+                    path.unlink()
+
+    def test_a_graph_is_added_to_an_hdf5_file(self) -> None:
+        plot = self.graph().plot_widget.getPlotItem()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "line.h5"
+            with h5py.File(path, "w") as file:
+                file["mine"] = np.arange(5.0)
+            exporter = HDF5Exporter(plot)
+            exporter.fileDialog = SimpleNamespace(parent=lambda: None, opts={}, selectedNameFilter=lambda: "*.h5")
+            exporter.fileSaveFinished(str(path))
+            with h5py.File(path) as file:
+                self.assertEqual(sorted(file), ["Export", "mine"])
+                np.testing.assert_array_equal(file["mine"], np.arange(5.0))
+                np.testing.assert_array_equal(file["Export"], [np.arange(20.0), np.arange(20.0) ** 2])
+            # One that is damaged is left alone.
+            path.write_bytes(b"no HDF5 file")
+            with patch.object(QMessageBox, "warning") as said, self.assertLogs("pyathina.graph_dialogs", "WARNING"):
+                exporter.fileSaveFinished(str(path))
+            said.assert_called_once()
+            self.assertEqual(path.read_bytes(), b"no HDF5 file")
 
     def test_a_graph_as_svg(self) -> None:
         """Qt 6.11 closes paths with a Z: "not enough values to unpack"."""

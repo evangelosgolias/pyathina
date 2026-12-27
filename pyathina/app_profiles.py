@@ -52,6 +52,7 @@ from pyathina.plot_options import range_to_keep
 from pyathina.processing import (
     line_slice_from_stack,
 )
+from pyathina.profile_operations import x_as_shown
 from pyathina.profile_sampling import (
     sample_line_profile_from_surface,
     sampled_angle_period,
@@ -1932,32 +1933,13 @@ class LiveProfilesMixin:
             or not isinstance(window._analysis_metadata, dict)
         ):
             return
-        metadata = window._analysis_metadata
-        distance = np.asarray(window._x, dtype=np.float64)
-        distance_attrs = dict(metadata["result"]["distance_axis_attrs"])
-        if window.is_calibrated():
-            # Save what the user sees: distances in calibrated units.
-            distance = distance * float(window.x_scale())
-            distance_attrs.update(
-                {
-                    "units": window.calibration_unit(),
-                    "long_name": "calibrated distance",
-                    "calibration_scale": float(window.x_scale()),
-                    "calibration_reference": float(
-                        window._calibration_reference[0]
-                    ),
-                }
-            )
-            metadata = deepcopy(metadata)
-            metadata["result"].update(
-                x_label=window.plot_widget.getAxis("bottom").labelText,
-                distance_axis_attrs=distance_attrs,
-            )
+        # Save what the user sees: distances in calibrated units.
+        metadata = window.metadata_as_shown()
         profile = line_profile_data_array(
-            distance,
+            x_as_shown(window.plot_widget, window._x),
             window._y,
             metadata=metadata,
-            distance_attrs=distance_attrs,
+            distance_attrs=metadata["result"]["distance_axis_attrs"],
         )
         item = self._save_line_analysis(
             profile,

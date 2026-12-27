@@ -702,7 +702,9 @@ def op_deletepoints(runtime, cursor, name) -> None:
 def _own_layer_values(data: xr.DataArray, waves) -> xr.DataArray:
     """``data``, the ``waves`` joined along the layers: every layer with the
     z value (the photon energy) it had, when all waves have the same units.
-    Else images are numbered, as in Igor, and a stack goes on with its step."""
+    (The layers of a second stack got the step of the first one: 715 eV was
+    called 710.) Else images are numbered, and a stack goes on with its step, as
+    in Igor."""
     z = [wave._own().coords["z"] for wave in waves]
     units = {str(coord.attrs.get("units", "")).strip() for coord in z}
     if len(units) == 1 and not units & {"", "index"}:
@@ -774,8 +776,7 @@ def op_concatenate(runtime, cursor, name) -> None:
     template = waves[0].xr
     data = _with_values(template, result)
     if dim == 2 and all(wave.ndim == 3 for wave in waves):
-        if any(dims_of(wave).ndims == 2 for wave in waves):
-            data = _own_layer_values(data, waves)
+        data = _own_layer_values(data, waves)
         _own_recorded_values(data, [runtime.item_of(wave).stack for wave in waves])
     elif dim == 3:
         data.attrs = deepcopy(data.attrs)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 
 import math
+from copy import deepcopy
 
 import numpy as np
 import pyqtgraph as pg
@@ -598,6 +599,22 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
     def _operation_profile_data(self):
         return self._profile_graph_operation_data(self._x, self._y)
+
+    def metadata_as_shown(self) -> dict | None:
+        if not self.is_calibrated() or self._analysis_metadata is None:
+            return self._analysis_metadata
+        metadata = deepcopy(self._analysis_metadata)
+        metadata["result"].update(
+            x_label=self.plot_widget.getAxis("bottom").labelText,
+            distance_axis_attrs={
+                **metadata["result"]["distance_axis_attrs"],
+                "units": self.calibration_unit(),
+                "long_name": "calibrated distance",
+                "calibration_scale": float(self.x_scale()),
+                "calibration_reference": float(self._calibration_reference[0]),
+            },
+        )
+        return metadata
 
     def _capture_quiet_action_geometry(self) -> None:
         self._quiet_action_geometry = (

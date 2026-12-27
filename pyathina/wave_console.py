@@ -1875,7 +1875,21 @@ class WaveConsole(code.InteractiveConsole):
             return
         with _printed_errors():
             super().showtraceback()
+        self.write(self.name_taken(error))
         forget_error(error)
+
+    def name_taken(self, error) -> str:
+        """What is said after the error of a line like XMCD(a, b) where a
+        dataset is called xmcd, as athina calls its results: the name is the
+        dataset's then (:meth:`make_way`), and Python says no more than that a
+        Wave is not callable. "" for other errors."""
+        if not isinstance(error, TypeError) or "'Wave' object is not callable" not in str(error):
+            return ""
+        for name in self.later_commands:
+            item = self.find_wave(name)
+            if item is not None and re.search(rf"\b{name}\s*\(", self._command_text):
+                return f"The name {name} is that of your dataset {item.name} here. Rename the dataset to use the command {name}(...).\n"
+        return ""
 
     def showsyntaxerror(self, *args, **kwargs) -> None:
         error, typed = sys.exc_info()[1], "\n".join(self._typed_lines).split("\n")

@@ -311,11 +311,11 @@ class DriftTests(_Console, unittest.TestCase):
         self.assertGreater(np.std(self.data("b")[inside] - self.data("a")[inside]), 30)
         step = self.console.find_wave("c").full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-2]
         self.assertEqual((step["operation"], step["reference"]["name"]), ("drift_correction", "a"))
-        # A whole stack onto an image; its numbers keep their kind.
+        # A whole stack onto an image; whole numbers become decimals between them.
         self.session.add(self.data("other").astype(np.uint16), name="whole")
         self.line("d = Drift(whole, reference=a)")
         np.testing.assert_allclose(self.drift_of("d"), -(SHIFTS + (3.0, -4.0)), atol=0.1)
-        self.assertEqual(self.data("d").dtype, np.uint16)
+        self.assertEqual(self.data("d").dtype, np.float32)
         self.assertEqual(self.data("d").shape, self.data("whole").shape)
         self.assertIn("a layer's number or one image", self.line("Drift(b, reference=w)"))
         self.assertIn("The reference image has 10 × 12 pixels", self.line("Drift(b, reference=Crop(a, 0, 0, 10, 12))"))

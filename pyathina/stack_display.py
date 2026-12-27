@@ -2259,7 +2259,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if (
             not self._combination_metadata_visible
             or not isinstance(pairs, (list, tuple))
-            or self.current_index >= len(pairs)
+            # An average or a binned stack keeps those of the layers it is of.
+            or len(pairs) != self.stack.n_images
         ):
             self.lbl_combination_pair.hide()
             return

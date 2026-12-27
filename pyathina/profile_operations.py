@@ -535,6 +535,16 @@ def branch_of(x, index: int) -> np.ndarray | None:
     return None
 
 
+def x_as_shown(plot_widget, x) -> np.ndarray:
+    """x values of a graph's own curve as its axis counts them: a line profile
+    scaled by hand draws the distances of its image on an axis scaled to
+    others (LineProfileWindow._update_axis_scales)."""
+    scale = 1.0
+    if plot_widget is not None:
+        scale = float(getattr(plot_widget.getPlotItem().getAxis("bottom"), "data_scale", 1.0))
+    return np.asarray(x, dtype=np.float64) * scale
+
+
 def _period_of(values: np.ndarray, period: float | None) -> float | None:
     """``period``, where the values still are within one (a line of the
     console may have made them other values than angles)."""
@@ -606,6 +616,20 @@ def aligned_profile_values(
         turned = np.where(turned > 0.5 * period, turned - period, turned)
         turned = np.where(turned <= -0.5 * period, turned + period, turned)
     return np.where(over, turned, values)
+
+
+def mean_of_curves(values: np.ndarray, period: float | None = None) -> np.ndarray:
+    """The mean of curves at the same x, NaN where one of them is. ``period``:
+    that of angles, whose mean is a circular one."""
+    if len(values) < 2 or any(_period_of(curve, period) is None for curve in values):
+        return np.mean(values, axis=0)
+    from pyathina.image_operations import mean_direction
+
+    turn = 2.0 * np.pi / period
+    return mean_direction(
+        np.mean(np.cos(turn * values), axis=0), np.mean(np.sin(turn * values), axis=0),
+        period, positive=not np.any(values < 0.0),
+    )
 
 
 def on_same_points(x, own_x) -> np.ndarray:
@@ -1510,11 +1534,10 @@ class ProfileOperationsBar(QWidget):
     def _region_as_shown(self, low: float, high: float) -> dict:
         """A region as the graph's x axis counts it (that of a scaled line
         profile has another unit than the curve), and what that is called."""
-        if self.plot_widget is None:
-            return {"region": [float(low), float(high)]}
-        axis = self.plot_widget.getPlotItem().getAxis("bottom")
-        scale = float(getattr(axis, "data_scale", 1.0))
-        return {"region": [float(low) * scale, float(high) * scale], "x_label": axis.labelText}
+        shown = {"region": x_as_shown(self.plot_widget, (low, high)).tolist()}
+        if self.plot_widget is not None:
+            shown["x_label"] = self.plot_widget.getPlotItem().getAxis("bottom").labelText
+        return shown
 
     def _over_energies(self) -> bool:
         """Whether the graph is over energies, by their unit or their name (a
@@ -1603,7 +1626,7 @@ class ProfileOperationsBar(QWidget):
             "name": dialog.result_name(),
         }
         self.result_ready.emit(
-            x.copy(),
+            x_as_shown(self.plot_widget, x),
             result,
             dialog.result_name(),
             {
@@ -1647,7 +1670,7 @@ class ProfileOperationsBar(QWidget):
             return
         name = "smooth_" + str(details.get("algorithm", "profile"))
         self.last_operation = {"kind": "smoothing", "parameters": dict(parameters), "energies": energies}
-        self.result_ready.emit(x.copy(), result, name, details)
+        self.result_ready.emit(x_as_shown(self.plot_widget, x), result, name, details)
 
     def _apply_smoothing(self, parameters: dict) -> None:
         self.apply_smoothing(parameters)
@@ -1698,7 +1721,7 @@ class ProfileOperationsBar(QWidget):
         else:
             raise ValueError(f"Unsupported whole-line operation: {operation}")
         self.last_operation = {"kind": "whole_line_mean", "operation": operation}
-        self.result_ready.emit(x.copy(), result, name, details)
+        self.result_ready.emit(x_as_shown(self.plot_widget, x), result, name, details)
 
     def _start_normalization(self, statistic: str) -> None:
         x, w1, _ = self._profile_data()
@@ -1826,18 +1849,16 @@ class ProfileOperationsBar(QWidget):
             return False
         x, w1, mask = values
         reference = float(np.mean(w1[mask]))
-        self.last_operation = {
-            "kind": "region", "operation": "offset", "statistic": "mean",
-            **self._region_as_shown(low, high),
-        }
+        region = self._region_as_shown(low, high)
+        self.last_operation = {"kind": "region", "operation": "offset", "statistic": "mean", **region}
         self.result_ready.emit(
-            x.copy(),
+            x_as_shown(self.plot_widget, x),
             w1 - reference,
             "zero_region",
             {
                 "operation": "offset",
                 "statistic": "mean",
-                "region": [low, high],
+                "region": region["region"],
                 "reference_value": reference,
                 "target_value": 0.0,
             },
@@ -1881,17 +1902,15 @@ class ProfileOperationsBar(QWidget):
             return False
         result = w1 / reference
         name = "norm_mean" if statistic == "mean" else "norm_max"
+        region = self._region_as_shown(low, high)
         details = {
             "operation": "normalize",
             "statistic": statistic,
-            "region": [low, high],
+            "region": region["region"],
             "reference_value": reference,
         }
-        self.last_operation = {
-            "kind": "region", "operation": "normalize", "statistic": statistic,
-            **self._region_as_shown(low, high),
-        }
-        self.result_ready.emit(x.copy(), result, name, details)
+        self.last_operation = {"kind": "region", "operation": "normalize", "statistic": statistic, **region}
+        self.result_ready.emit(x_as_shown(self.plot_widget, x), result, name, details)
         return True
 
     def cancel_region_operation(self) -> None:

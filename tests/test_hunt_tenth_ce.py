@@ -605,6 +605,32 @@ class AverageWithoutEmptyLayersTests(CommandCase):
             if not deleted:
                 self.window.experiment.remove(item_id)
 
+    def test_xmcd_within_a_stack_names_it(self) -> None:
+        # The result had no value anywhere, and the status bar said nothing.
+        window = self.window
+        with patch("PyQt6.QtWidgets.QInputDialog.getInt", return_value=(2, True)):
+            for values, command in (
+                ((1, np.nan, 3, 4), window.calculate_split_stack_xmcd), ((1, np.nan, 3, 4), window.calculate_random_sample_xmcd),
+                ((1, np.nan, 3, 4), window.calculate_xmcd_combinations), ((1, np.nan), window.calculate_selected_xmcd),
+            ):
+                self.show(self.layers(values))
+                [result] = self.made(command)
+                self.assertTrue(np.isnan(result.stack.data[0]).all())
+                self.assertIn("; layer 1 has no values.", self.said())
+            self.show(self.layers((1, 2, 3, 4)))
+            self.made(window.calculate_split_stack_xmcd)
+            self.assertNotIn("no values", self.said())
+            # A layer that the random sample did not take leaves the result as it is.
+            self.show(self.layers((1, np.nan, 3, 4, 5, 6)))
+            with patch("pyathina.app_xmcd.random_sample_xmcd_indices", return_value=([0, 2], [3, 5], 7)):
+                [result] = self.made(window.calculate_random_sample_xmcd)
+            np.testing.assert_allclose(result.stack.data[0], (2 - 5) / (2 + 5))
+            self.assertNotIn("no values", self.said())
+            self.show(self.layers((1, np.nan, 3, 4, 5, 6)))
+            with patch("pyathina.app_xmcd.random_sample_xmcd_indices", return_value=([0, 2], [1, 5], 7)):
+                self.made(window.calculate_random_sample_xmcd)
+            self.assertIn("; layer 1 has no values.", self.said())
+
     def test_nothing_is_made_or_deleted_for_an_average_without_values(self) -> None:
         apart = np.full((2, 6, 8), np.nan)
         apart[0, :3], apart[1, 3:] = 1.0, 2.0  # no pixel has a value in both

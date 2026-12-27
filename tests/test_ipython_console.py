@@ -153,6 +153,11 @@ class CellsTests(_Console):
         self.run_cell("cp = w1 * 1.0")
         self.assertIn("Wave", self.run_cell("cp - w1"))
 
+    def test_a_command_whose_name_a_dataset_has(self) -> None:
+        self.run_cell("xmcd = w1 * 1.0")
+        self.assertIn("The name XMCD is that of your dataset xmcd here. Rename the dataset", self.run_cell("a = XMCD(w1, w2)"))
+        self.assertNotIn("Rename", self.run_cell("a = w1(w2)"))
+
     def test_reset_leaves_the_commands_and_the_data(self) -> None:
         self.run_cell("number = 5")
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No) as asked:
