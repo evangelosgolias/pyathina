@@ -187,6 +187,9 @@ cropped, turned or scaled. Type the title and the range once more if you want th
 
 The other axis keeps its look. A drawing stays at its numbers: move it if it no longer fits.
 
+When an open profile window or **XMCD sum rules** comes to show another dataset, the name you typed for its curve in the
+legend goes, and comes back with its dataset. Titles, ranges and the drawing stay; a message in the window says so.
+
 What is kept
 ------------
 

@@ -43,6 +43,10 @@ Make a figure
 6. **Double-click the numbers of an axis** for its range, ticks, decimals and frame, in the
    same dialog as in the window (:ref:`axis-dialog`). What you type here is for this panel
    only. When the axis comes to show something else, it is automatic again.
+
+   When an image is turned, flipped or has its axes exchanged after its window was closed,
+   its panel leaves out what was typed for its axes there, and with a turn or a flip also
+   its text and shapes. The last line says so, also of a title you typed on the page.
 7. **Export…** (⇧⌘E), then **Save**.
 
 .. list-table::

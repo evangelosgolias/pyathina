@@ -134,7 +134,7 @@ exchanged in it. It needs four layers or more.
 
 ``First direction``, ``step``
    The light on the first image, and what is added from layer to layer. They start from the z
-   axis of the stack when it is in degrees. Check that it holds the direction of the light, and
+   axis of the stack when it is in degrees or radians. Check that it holds the direction of the light, and
    not the angle of the sample.
 
 ``List each``

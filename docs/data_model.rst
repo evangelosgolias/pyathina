@@ -122,6 +122,7 @@ calibrated X and Y sampling intervals and reports centroids in the dataset
 coordinate system. Perimeter and circularity are counted along the pixels, so
 they stay empty where the pixels are not square (by more than 1 %) or an axis
 is uneven (a pixel more than half a step from its place on an even one).
+Area, centre, eccentricity and solidity go by the edges of the pixels there.
 Where x and y have different units (µm and nm, µm and eV), lengths along them do
 not compare: perimeter, circularity and eccentricity stay empty.
 **Export CSV** and **Save map** measure the dataset as it is then.
@@ -132,8 +133,8 @@ separation for touching objects. A **Manual** threshold counts itself in, as in
 **Threshold** and **Segment**: bright particles are the pixels at it and above,
 dark ones those at it and below. Pixels that touch at a side or at a corner
 belong to one particle, before the watershed separation cuts it where it is
-narrow (by lengths on the image where the pixels are not square and x and y have
-one unit, so round particles stay whole there). The ball rolls under bright particles and over dark ones; a **Manual**
+narrow (by lengths on the image where the pixels are not square or an axis is uneven,
+and x and y have one unit, so round particles stay whole there). The ball rolls under bright particles and over dark ones; a **Manual**
 threshold counts from the background then. For balls larger than 10 pixels the
 rolling-ball background is computed on a shrunken image and interpolated back
 (as ImageJ's Subtract Background does), which is tens of times faster. The ball's

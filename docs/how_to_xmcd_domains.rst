@@ -159,6 +159,11 @@ choice, mean/median/maximum radial statistic, optional absolute radii,
 normalization, circular smoothing, point display, fill display, and line color.
 The plotted polar data can be exported as CSV.
 
+A radius below 0 (with **Use absolute radius values** off) is drawn on the opposite
+side of the center. With ``180°`` and ``90°`` the plot then looks as with a radius
+above 0; the CSV has the sign. The window says so. It also says when one of the two maps was
+turned or flipped and the other was not, as far as their histories tell.
+
 .. _angle-histogram:
 
 Angle histogram
@@ -200,10 +205,13 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    (:ref:`xmld-maps`) and goes with the map that is counted: with a map of another
    fit in front, and for each dataset of a series, athina takes that fit's own.
    Both maps must lie the same way: when only one of them was turned or flipped
-   (**Image > Rotate Image…**), the window says so. Turn the other one too.
+   (**Image > Rotate Image…**), the window says so, as far as their histories
+   tell: they do for the maps of one calculation. For two maps of another program
+   nothing is said, as one may have been turned to match. Turn the other one too.
 
 ``Angles in``
-   Degrees or radians: from the map's units, else guessed from its values. The
+   Degrees or radians: from the map's units, else guessed from its values. When the
+   units of the map change, it is set from them again. The
    phase of a complex image is read in the unit its window shows.
 
 ``Bin width`` and ``Symmetry``

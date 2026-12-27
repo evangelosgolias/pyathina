@@ -254,8 +254,8 @@ The rest of the dialog
 
 ``First angle`` and ``Angle step``
    The light's angles, as they were set. They start from the stack's z axis
-   when it is in degrees. For uneven steps tick ``List each angle`` and give
-   one angle for each layer. ``Fit angles`` shows the angles the fit uses.
+   when it is in degrees or radians. For uneven steps tick ``List each angle``
+   and give one angle for each layer. ``Fit angles`` shows the angles the fit uses.
 
 ``Reference region`` (off)
    Divides each layer by its mean in a rectangle with light but without magnetic

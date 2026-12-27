@@ -51,7 +51,9 @@ without sample; ``I₀ from`` says where it comes from:
    size, or a stack of its shape. When the I₀ spectrum or stack and the target
    both give energies in one unit (meV, eV and keV are converted), they must
    agree: an I₀ recorded the other way round is reversed, one at other energies
-   is refused (off by half an energy step or more).
+   is refused (off by half an energy step or more, at any energy: in fine steps
+   over an edge half a fine step). So is an I₀ over binding energy for a stack over
+   kinetic energy, or the other way round.
 
 **Calculate OD** saves ``<name>_od``, with the same axes, and opens it. Where
 *I* or *I₀* is not positive there is no OD (no value); the status bar says
@@ -89,7 +91,13 @@ about alike and cancels.
    Each side averages its layer and this many layers on either side, for
    less noise. **Intensities** averages the intensities before the logarithm:
    the map then differs from that of the OD stack by a little more than the
-   constant, where the OD changes within those layers.
+   constant, where the OD changes within those layers. A pixel with no value
+   on one of the layers averaged (no light came through at the peak) stays
+   empty, and the status bar says how many: the other layers alone would make
+   a thick place look thin.
+
+   The two layers you picked stay the same images when others are removed,
+   inserted or turned round.
 
 **Make element map** saves ``<name>_map``, one image at the on-edge energy,
 and opens it. Each target keeps its own **From** and layers in the tab.
@@ -174,7 +182,9 @@ References
 **Try ROI** fits the ROI on the stack at once and draws its OD, each
 reference's part and the fit, with the amounts and the residual below. It
 follows the ROI as you move it, and the references and options as you
-change them; with no ROI, press Try ROI and draw one.
+change them; with no ROI, press Try ROI and draw one. Pixels with no value at
+some energy are left out of the ROI's OD at all energies; the legend says how
+many pixels it is the mean of.
 
 **Fit all** fits every pixel in the background (**Window > Background
 Tasks**) and saves in a new folder a map per reference, named after it, the

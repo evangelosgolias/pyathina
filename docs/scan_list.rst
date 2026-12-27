@@ -288,7 +288,8 @@ of them. They are the files that are there now, as for an import:
 
 Select two scans for a macro with two such arguments, ``plus_files`` and ``minus_files``:
 the older scan goes into the first one. An argument ``flat_file`` beside ``files`` stays
-free for you to fill in.
+free for you to fill in, and so do the dark image and the flat field in a macro of **From History**:
+select only the scans that you measured, and choose those in its window.
 
 .. _scan-export:
 

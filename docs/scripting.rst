@@ -99,6 +99,12 @@ start with ``#``.
    Undo()
    Commands()                      # the command list
 
+A transposed wave becomes a dataset or a file as the line shows it, each axis
+with its own values and unit: ``w1[0].T`` and ``w1.swapaxes(1, 2)`` exchange rows
+and columns, as ``RotateAxes(w1, "YXZ")`` does, and ``np.moveaxis(w1, 0, -1)``
+makes columns of the layers. Text, shapes, marks and saved drift corrections of
+the old rows and columns stay behind.
+
 A wave has the methods of a numpy array (``w1.reshape(3, -1)``, ``w1.ravel()``,
 ``w1.sort()``), and functions of numpy, scipy or scikit-image take it as one
 (``threshold_otsu(w1)``). What differs from an array: arithmetic, the wave's

@@ -226,6 +226,24 @@ the pre-edge. **Each pixel** says how:
    by a few per cent over the energies; where it changes more, athina says by
    how much the moments are uncertain.
 
+   Two things come first:
+
+   * **Take off the dark level of the camera** when w1 and w2 were exposed for
+     different times or in different light: it does not grow with the light, and
+     no line in energy corrects it. The fit makes a false m\ :sub:`orb` of it,
+     also where there is no magnetism (**Match w2 to w1**, in the window and for
+     the integrals, corrects it).
+   * **Correct the drift between w1 and w2**, for the integrals, too. Where they
+     lie a few tenths of a pixel beside each other, the edges of a structure show a large false
+     m\ :sub:`orb`, of opposite sign on opposite sides, while m\ :sub:`spin`
+     hardly changes. The ± does not hold it. athina measures how far w2 lies
+     beside w1, from the edges in the images, and says so after the fit from about
+     0.1 pixels on; drift from energy to energy within a stack it does not see. The rim of
+     the field of view counts as an edge: where the drift correction has moved it, the
+     message comes although the sample lies right. A pattern of
+     the camera is taken off *before* the drift correction, which moves it over
+     the sample; the ± is too small otherwise.
+
 In the dialog:
 
 ``Binning``
@@ -243,8 +261,10 @@ In the dialog:
 ``Leave out``
    Pixels whose edge step is below this share of the median edge step (no
    sample, a shadow, a dead corner) come out empty (NaN) instead of as
-   huge noise. So does a pixel that has the same count at every energy
-   in w1 or w2.
+   huge noise. The median is that of the pixels with an edge, at least a fifth
+   of the edge step in the window: islands stay, however much of the image is
+   substrate. A pixel that has the same count at every energy in w1 or w2
+   comes out empty, too.
 ``Maps``, ``the ± of each`` and ``Save in``
    Which maps, and the name of the new folder (in the current data folder)
    they go to. For the fit, **the ± of each** adds a map of the standard error
@@ -257,7 +277,7 @@ the progress). When something must be known about fitted maps, a message says
 it at the end, and the history of each map keeps it: a region over opposite
 domains, a noisy reference, light that a straight line corrects only roughly,
 light that moves the moments of the region itself (the maps then differ from
-the window), or pixels whose spectra have another shape. For maps integrated
+the window), w2 that lies beside w1, or pixels whose spectra have another shape. For maps integrated
 by themselves the status bar says in how many pixels r is negative (see step 3
 above).
 

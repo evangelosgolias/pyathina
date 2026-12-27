@@ -220,10 +220,14 @@ rest.
    ``Region max`` divides by the highest point, noise included: for noisy
    spectra, or to compare spectra of different counts, use ``Region mean``
    over the top. In an expression a power is written ``^`` or ``**``, and a power of a
-   power needs brackets, as in the image formulas.
+   power needs brackets, as in the image formulas. Another curve (``w2``) is
+   interpolated at the points of ``w1``, a curve of angles the short way: halfway
+   from 179° to −179° is 180°. The expression itself takes angles as numbers.
 
 ``Smooth``
-   The chosen smoothing algorithm with its parameters.
+   The chosen smoothing algorithm with its parameters. Of a profile of angles or
+   of a phase the means are circular, as in **Binning**; median, minimum, maximum,
+   percentile and Hampel order the angles as plain numbers.
 
 ``Baseline...`` and ``Background...``
    Baseline controls, and linear, Shirley or Tougaard background subtraction.
@@ -379,7 +383,7 @@ feature of the sample that is clear of it, and look at the result.
 
 ``Save drift metadata``
    Stores correction matrices and settings in the dataset metadata. A
-   dataset corrected more than once, automatically or by hand, keeps all
+   dataset corrected more than once, automatically, by hand or with **Apply saved**, keeps all
    its corrections together, so that **Apply saved** moves another stack as
    they moved this one. A correction made while it is unticked removes
    them: they would no longer be what the dataset got.
@@ -446,7 +450,9 @@ Manual drift correction
    For a feature that drifts evenly: place the cursor on it and press the
    button in a first layer, then again in a last one. The layers between are
    shifted in proportion to their number, so that it stays where it was in the
-   first; the other layers stay as they are.
+   first; the other layers stay as they are. When layers are removed, inserted
+   or turned round in between, the start stays on its layer; if that one is
+   removed, set the start again.
 
 ``Save ref`` and ``Show ref``
    Save and display a reusable global reference marker.
@@ -539,6 +545,10 @@ Processing operations
    dialog says when this applies. An energy per pixel in the metadata (``EPP``)
    goes with the pixels, here and in **Resampling**: twice as much after 2 × 2.
    With other factors for x than for y it becomes ``EPP x`` and ``EPP y``.
+   Pixels and layers that fill no whole bin are left out: those at the highest
+   x, y and z (of binding energies at the lowest), also of a dataset stored
+   from high to low, so that two datasets still lie on each other. Layers that
+   only have numbers go from the last one.
 
 ``Resampling``
    Resizes data to a requested shape using interpolation. It takes single
@@ -587,7 +597,13 @@ Processing operations
 
    Layer by layer, two scans in opposite directions (energies from 700 to
    720 eV, and from 720 to 700 eV) are paired by energy: the second is
-   turned round. Layers that only have numbers are paired by number; use
+   turned round. An energy measured twice, or read back a little lower or
+   higher than the one before, makes no difference, and layers at one energy
+   (plus and minus helicity, say) keep their order; a loop (up and down again)
+   is paired by number, and so are a few images all taken at one energy, field
+   or temperature. Of two stacks over kinetic and binding energy, which run
+   against each other in one scan, none is turned round.
+   Layers that only have numbers are paired by number; use
    **Flip stack** on one of the two if they were taken the other way round.
    **XMC(L)D**, **Calculate**, **Calculate OD** and **Combine into 4D** pair
    the layers of two stacks in the same way.
@@ -624,7 +640,8 @@ Processing operations
 
 ``Background``
    Subtracts a fitted background from the active image or stack. **Polynomial
-   surface** fits one surface of the given order in x and y. The other three
+   surface** fits one surface of the given order in x and y, over the values of
+   the axes, so that uneven steps bend no slope. The other three
    fit a polynomial of that order to every line of pixels by itself and
    subtract it from that line: every row (**Mean profile along X**), every
    column (**Mean profile along Y**), or every line of pixels parallel to one
@@ -633,7 +650,10 @@ Processing operations
    line, so rows (columns, lines) that differ in brightness come out alike;
    to keep such differences take the surface. **Use rectangular ROI** fits the
    pixels in the rectangle only; the background is taken off the whole image
-   all the same.
+   all the same. A line drawn at a slant crosses the corners of the rectangle
+   with a few pixels only. They set the level of their own line, but the shape
+   of the background there and beyond comes from the longer lines. If you turn, crop or
+   rescale the image before you draw the line athina is waiting for, no background is removed.
 
    A dark surround, as of a round field of view, bends the background: inside the
    field a false slope stays, which can be larger than the domains. The status bar
@@ -918,7 +938,8 @@ Magnetism and ferroelectric tools
 ``Segment``
    Segments magnetic or ferroelectric domains from a suitable map. The status bar
    and the History give the threshold found and the share of the pixels in each
-   class: check them.
+   class: check them. Pixels without a value have the number 0 in the map, also where
+   **Fill holes** fills a hole around them.
 
    **Signed +/-, with a neutral area** is for an image with a neutral area. It splits the absolute
    value: pixels above the threshold are positive or negative domains, those below
@@ -1082,7 +1103,8 @@ stays open.
    4D datasets in the Data Browser; each is cropped in place to the fewest
    rows (x) and the fewest columns (y) among them, so that they line up
    pixel for pixel. Choose where the pixels go from: **Start** (the first
-   rows and columns), **End**, or **Both ends** (half at each end, an odd
+   rows and columns, at the smallest x and y, also of a dataset stored from
+   high to low), **End**, or **Both ends** (half at each end, an odd
    one at the end); the table shows what each dataset loses before
    anything changes. Layers and chunks are kept, and the pixels that stay
    keep their x and y (Delete points keeps the start instead). It is not an

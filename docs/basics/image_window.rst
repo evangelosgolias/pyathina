@@ -348,6 +348,10 @@ is the same name as ``Graph``). A saved graph keeps:
 * the drawing, measurement marks included;
 * the window's size and place, and its title if you gave it one.
 
+When the image was turned, flipped or had its axes exchanged since, the graph
+opens with all of it, without what you gave its axes and, after a turn or a
+flip, without text and shapes; the status bar says so.
+
 **Profiles > Saved Graphs** lists them by name, each with its dataset in
 brackets. Choose one and a new window of the dataset opens as it was saved;
 windows already open stay as they are. The graph follows its dataset when

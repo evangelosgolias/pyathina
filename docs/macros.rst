@@ -99,7 +99,8 @@ drop them on the list.
    The window of the function above
 
 * There is **one run for each file**. Its result is named after the file and the
-  macro: ``w034_averaged``.
+  macro: ``w034_averaged``. A macro that takes all files in one run gives
+  ``averaged_result``.
 * Only **what the function returns** becomes a dataset. The raw stack and the
   corrected one are gone at its end; there is nothing to delete.
 * **A drift that looks too large is not applied** (more than a tenth of the image and
