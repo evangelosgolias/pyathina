@@ -7,6 +7,28 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.80.0 — 27 December 2026
+-------------------------
+
+* **Fewer menus**: 7 in place of 14 (File, Edit, View, Image, Analysis, Window, Help). Every command is still there.
+  **Data** is under **Edit**; **Drift** and **Profiles** are under **Image**; **Magnetism**, **STXM** and the Photoemission
+  Database are under **Analysis**; notebooks, macros and the Python console are under **Window > Scripts**, and the saved
+  graphs are under **Window**. **Average Stack…** asks whether to keep the stack. **Search Commands…** (⌘K) finds each
+  command by its old name, too, and shows its new place. On Windows and Linux the menus fit in one row. On a Mac,
+  **Enter Full Screen** is no longer in the View menu; the green button of a window still does it.
+* **⇧D duplicates the graph in front** (**Window > Duplicate Graph**) with a copy of its dataset: an image, or the graph of
+  saved profiles. The new window looks as the first one, and the copy is named as **Duplicate** in the Data Browser names
+  it (:ref:`duplicate-graph`). **⇧D was the manual drift before**: now **D** opens the drift panel for both ways, and its
+  button **Manual drift** switches that on.
+
+Corrections in **Load** of NeXus and HDF5 files, found with the `example files of NeXus
+<https://github.com/nexusformat/exampledata>`_:
+
+* The **photon energy of a STXM image** (``NXstxm``) that lies beside the image is taken.
+* A **µ** and other signs written by older programs are read: the unit was ``�m``.
+* A file whose images are in **another file that is not there** says so at once. It gave images of zeros, which could be very
+  many.
+
 1.72.0 — 27 December 2026
 -------------------------
 
