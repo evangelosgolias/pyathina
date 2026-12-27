@@ -58,6 +58,14 @@ PIXELS_NOT_KNOWN = " as saved, since the image of the saved parameters is not kn
 XPS_DEFAULTS = {
     "energy_per_pixel": DEFAULT_XPS_ENERGY_PER_PIXEL, "work_function": DEFAULT_XPS_WORK_FUNCTION,
 }
+# The numbers of its energy scale, and the names an image can record them under
+# (the start voltage and the photon energy are looked up in their own way).
+XPS_NUMBERS = {
+    "start_voltage": (),
+    "energy_per_pixel": ("Energy Per Pixel", "EPP", "energy_per_pixel", "energy per pixel"),
+    "photon_energy": (),
+    "work_function": WORK_FUNCTION_METADATA_NAMES,
+}
 # The live profiles' log, not one of this file's own.
 logger = logging.getLogger("pyathina.app_profiles")
 
@@ -144,6 +152,7 @@ class XPSProfilesMixin:
                     spin.setValue(recorded)
             window.recorded_energies[key] = recorded
         window.update_xps_scale_settings()
+        self._typed_start_voltages(window, item)  # they go with their layers at every change
 
     def _xps_parameter_value_for_item(
         self,
@@ -726,6 +735,8 @@ class XPSProfilesMixin:
             return
         self.xps_profile_window = window
         start_xy, end_xy = window._line_points
+        settings = window.xps_settings()
+        markers = None if scale is None else (scale.low_ke_xy, scale.high_ke_xy)
         self._saved_xps_profile_parameters = self._with_preset_pixels(item.stack, {
             "source_id": item.item_id,
             "line_points": (
@@ -735,7 +746,8 @@ class XPSProfilesMixin:
             "axis_units": self._place_units(window),
             "profile_width": int(window._profile_width),
             "frame_index": int(display.current_index),
-            "settings": window.xps_settings(),
+            "settings": settings,
+            "typed": self._xps_numbers_typed(item, int(display.current_index), settings, markers),
             "scale": None
             if scale is None
             else {
@@ -750,6 +762,19 @@ class XPSProfilesMixin:
         )
         self._mark_experiment_dirty("save_xps_profile_parameters")
         self.statusBar().showMessage("Saved XPS-profile parameters.")
+
+    def _xps_numbers_typed(self, item: ExperimentItem, layer: int, settings: dict, markers) -> list[str]:
+        """The numbers of an XPS profile's energy scale that were typed: not
+        those recorded for its layer, nor those a window begins with. To be
+        told when they are saved: the layers can be turned round, removed or
+        given other start voltages before they come back."""
+        typed = []
+        for key, names in XPS_NUMBERS.items():
+            recorded = self._xps_parameter_value_for_item(item, layer, {}, key, names, markers)
+            untyped = XPS_DEFAULTS.get(key, 0.0) if recorded is None else recorded
+            if not math.isclose(float(settings[key]), untyped, rel_tol=1e-9, abs_tol=1e-9):
+                typed.append(key)
+        return typed
 
     def _saved_xps_parameters(self) -> dict | None:
         """The XPS-profile parameters saved in this experiment, else the
@@ -821,6 +846,9 @@ class XPSProfilesMixin:
             # that any layer has recorded was not typed then.
 
             def was_recorded(saved: float, key: str, names: tuple[str, ...]) -> bool:
+                if "typed" in params:
+                    return key not in params["typed"]
+                # Saved by athina until 1.71.0: found out from the image as it is now.
                 for layer in saved_at:
                     recorded = self._xps_parameter_value_for_item(
                         item, layer, {}, key, names, markers
@@ -991,14 +1019,13 @@ class XPSProfilesMixin:
         return saved_ids
 
     @staticmethod
-    def _pixel_edge_range(coordinates) -> tuple[float, float]:
+    def _pixel_edge_range(stack, axis: str) -> tuple[float, float]:
         """The span an image axis covers: from the outer edge of its first
-        pixel to that of its last (pixel centres ± half a step)."""
-        values = np.asarray(coordinates, dtype=np.float64)
-        low, high = float(np.min(values)), float(np.max(values))
-        step = abs(float(values[1] - values[0])) if values.size > 1 else 1.0
+        pixel to that of its last (each half a step of its own beyond it)."""
+        edges = stack.axis_edges(axis)
+        low, high = float(edges.min()), float(edges.max())
         # A hair more, for a point placed exactly on the edge.
-        margin = 0.5 * step * (1.0 + 1e-9)
+        margin = 1e-9 * (high - low) / (edges.size - 1)
         return low - margin, high + margin
 
     def _xps_profile_from_saved_parameters(
@@ -1047,8 +1074,8 @@ class XPSProfilesMixin:
             raise ValueError("no " + ", ".join(missing))
         # The image reaches half a pixel beyond its first and last pixel
         # centres, and so may a line drawn on it.
-        x_low, x_high = self._pixel_edge_range(item.stack.x_coords)
-        y_low, y_high = self._pixel_edge_range(item.stack.y_coords)
+        x_low, x_high = self._pixel_edge_range(item.stack, "x")
+        y_low, y_high = self._pixel_edge_range(item.stack, "y")
         for x, y in (start_xy, end_xy):
             if not (x_low <= x <= x_high and y_low <= y <= y_high):
                 raise ValueError("the saved line lies outside this image")

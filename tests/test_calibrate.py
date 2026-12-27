@@ -472,6 +472,28 @@ class FermiEdgeTests(unittest.TestCase):
                 self.assertAlmostEqual(edge.fwhm, expected.fwhm, places=6)
                 np.testing.assert_allclose(edge.curve / unit, expected.curve, rtol=1e-6)
 
+    def test_energies_measured_twice(self) -> None:
+        # Mostly refused: the slope at a repeated energy has no end, and the
+        # fit started there (2026-12-26).
+        rng = np.random.default_rng(6)
+        x = np.linspace(-2.0, 2.0, 81)
+        loop = np.concatenate([x, x[::-1]])
+        for name, energies in (
+            ("one twice, below", np.insert(x, 10, x[10])),
+            ("one twice, above", np.insert(x, 70, x[70])),
+            ("up and down", loop),
+            ("up and down, read back", loop + rng.normal(0.0, 0.02, loop.size)),
+        ):
+            for binding in (True, False):
+                step = erfc((-1.0 if binding else 1.0) * (energies - 0.12) / (math.sqrt(2.0) * 0.17))
+                for repeat in range(8):
+                    with self.subTest(name=name, binding=binding, repeat=repeat):
+                        counts = rng.poisson(100.0 + 1000.0 * step).astype(float)
+                        edge = ec.fermi_edge(energies, counts, binding_energy=binding)
+                        self.assertAlmostEqual(edge.position, 0.12, delta=0.03)
+        with self.assertRaisesRegex(ValueError, "different energies"):
+            ec.fermi_edge([1.0, 2.0] * 5, [1.0, 9.0] * 5)
+
 
 class FindLineTests(unittest.TestCase):
     def test_a_line_near_its_reference(self) -> None:
@@ -490,6 +512,29 @@ class FindLineTests(unittest.TestCase):
             x, y = au4f(offset)
             found = ec.find_line(x, y, AU, binding_energy=True)
             self.assertAlmostEqual(found.position, AU + offset, delta=0.005, msg=offset)
+
+    def test_a_spectrum_scanned_more_than_once(self) -> None:
+        # With each energy twice one line was fitted over both of the doublet:
+        # 55 meV too low (2026-12-26).
+        x, y = au4f()
+        rng = np.random.default_rng(5)
+        once = ec.find_line(x, y, AU, binding_energy=True)
+        for name, places in (
+            ("up and down", np.r_[: x.size, x.size - 1 : -1 : -1]),
+            ("three sweeps", np.tile(np.arange(x.size), 3)),
+            ("one energy twice", np.r_[: x.size, 40]),
+        ):
+            with self.subTest(name):
+                found = ec.find_line(x[places], y[places], AU, binding_energy=True)
+                self.assertAlmostEqual(found.position, once.position, delta=0.002)
+                self.assertAlmostEqual(found.fwhm, once.fwhm, places=9)
+                counts = rng.poisson(y[places]).astype(float)
+                (name, position, error), *_others = ec.data_lines(x[places], counts, "binding")
+                self.assertEqual(name, "Au 4f7/2")
+                self.assertAlmostEqual(position, AU + OFFSET, delta=0.02)
+                self.assertLess(error, 0.01)
+        with self.assertRaisesRegex(ValueError, "five points"):
+            ec.find_line(np.tile(x[:3], 4), np.tile(y[:3], 4))
 
     def test_no_peak(self) -> None:
         x, y = au4f()

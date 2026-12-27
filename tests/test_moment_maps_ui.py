@@ -18,7 +18,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import moment_maps as mm
 from pyathina import xas_edges as xe
@@ -186,6 +186,25 @@ class AppTests(MainWindowTestCase):
         self.assertEqual(history["settings"]["element"], "Fe")
         rows = self.window.task_center._rows
         self.assertTrue(any("Finished" == bar.format() for _title, bar in rows.values()))
+
+    def test_islands_are_kept_and_the_substrate_left_out(self) -> None:
+        # Most of the image has no iron and the light falls: the median edge
+        # step was that of the falling light, and all the iron came out empty.
+        for item_id in (self.plus, self.minus):
+            data = self.window.experiment.get(item_id).stack.data_array
+            fall = 1000.0 - 20.0 * np.linspace(0.0, 1.0, ENERGIES.size)
+            data.values[:, :, 5:] = fall[:, None, None]
+            data.values[:, :, 5:] += np.arange(12.0)[:, None] * 0.1
+        rules = self.open_rules()
+        for name, fitted in (("integrated", False), ("fitted", True)):
+            options = MomentMapOptions(1, 0.2, ("spin",), name, fitted=fitted)
+            with patch.object(QMessageBox, "information"):
+                (folder,) = self.make_maps(rules, options)
+            (saved,) = [item for item in self.window.experiment.items(folder.folder_id) if item.name == "m_spin_eff"]
+            kept = np.isfinite(saved.stack.data[0])
+            with self.subTest(name):
+                self.assertTrue(np.all(kept[:, :5]))
+                self.assertFalse(np.any(kept[:, 5:]))
 
     def test_nothing_saved_when_w2_is_removed_meanwhile(self) -> None:
         rules = self.open_rules()

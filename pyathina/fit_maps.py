@@ -27,6 +27,7 @@ import numpy as np
 
 from pyathina import peak_fit as pf
 from pyathina import xas_edges as xe
+from pyathina.models import within
 from pyathina.moment_maps import bin_stack
 
 VALUES_PER_BLOCK = 2_000_000
@@ -156,7 +157,7 @@ def fit_maps(
     if data.shape[0] != x.size:
         raise ValueError("The stack needs one energy per layer.")
     low, high = sorted(float(v) for v in template.fit_range)
-    inside = np.flatnonzero(np.isfinite(x) & (x >= low) & (x <= high))
+    inside = np.flatnonzero(np.isfinite(x) & within(x, low, high))
     if inside.size < 3:
         raise ValueError("The fit range holds fewer than three energies of the stack.")
     inside = inside[np.argsort(x[inside], kind="stable")]
@@ -394,7 +395,7 @@ def _pixel_fits(
     window = float(options.position_window) if options.positions else None
     moving = bool(options.positions or options.widths)
     low, high = template.fit_range
-    in_range = x[(x >= min(low, high)) & (x <= max(low, high))]
+    in_range = x[within(x, min(low, high), max(low, high))]
     widest = 0.999 * pf._bounds("fwhm_g", 0.0, float(in_range.min()), float(in_range.max()))[1]
     fit = pf.fit_model
     if moving:

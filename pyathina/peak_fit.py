@@ -45,12 +45,13 @@ import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 
 import numpy as np
 from scipy.special import erf, voigt_profile
 
 from pyathina import xas_edges as xe
-from pyathina.models import fit_unit, is_flat
+from pyathina.models import fit_unit, is_flat, within
 from pyathina.sum_rules import noise_sigma
 
 PEAK_FIT_METADATA_KEY = "pyathina_peak_fit"
@@ -152,17 +153,6 @@ def voigt(x, position: float, height: float, fwhm_g: float, fwhm_l: float) -> np
     return height * values / voigt_profile(0.0, sigma, gamma)
 
 
-def _convolve(line: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-    """``line`` broadened by ``kernel``. Long ones by Fourier transform: a fit
-    whose line does not suit the curve can stray to widths of thousands of
-    grid points, and froze the window for minutes."""
-    if line.size * kernel.size <= 4_000_000:
-        return np.convolve(line, kernel, mode="same")
-    from scipy.signal import fftconvolve  # (it takes a while to load)
-
-    return fftconvolve(line, kernel, mode="same")
-
-
 def doniach_sunjic(
     x,
     position: float,
@@ -177,8 +167,8 @@ def doniach_sunjic(
 
     Its lifetime width is ``fwhm_l`` and its asymmetry α (0: a Lorentzian);
     the tail lies toward high x with ``tail_to_high_x`` (binding energy).
-    The broadening is a convolution on a fine even grid; ``height`` is the
-    maximum of the broadened line.
+    ``height`` is the maximum of the broadened line. The broadening is a
+    convolution on an even grid through the position.
     """
     x = np.asarray(x, dtype=np.float64)
     finite = x[np.isfinite(x)]
@@ -187,24 +177,30 @@ def doniach_sunjic(
     alpha = min(max(float(asymmetry), 0.0), 0.95)
     gamma = max(float(fwhm_l) / 2.0, 1e-9)
     sigma = max(float(fwhm_g), 0.0) * SIGMA_PER_FWHM
-    step = min(gamma, sigma) / 12.0 if sigma > 1e-9 else gamma / 16.0
-    margin = 6.0 * sigma + 4.0 * gamma
-    low = min(float(finite.min()), float(position)) - margin
-    high = max(float(finite.max()), float(position)) + margin
-    count = int((high - low) / step) + 1
-    if count > 20001:
-        count = 20001
-        step = (high - low) / (count - 1)
-    grid = low + step * np.arange(count)
-    offset = (float(position) - grid) if tail_to_high_x else (grid - float(position))
-    line = np.cos(math.pi * alpha / 2.0 + (1.0 - alpha) * np.arctan(offset / gamma)) / (
-        (gamma**2 + offset**2) ** ((1.0 - alpha) / 2.0)
-    )
-    if sigma > 1e-9:
-        half = max(1, int(math.ceil(5.0 * sigma / step)))
-        kernel = np.exp(-0.5 * ((step * np.arange(-half, half + 1)) / sigma) ** 2)
-        if kernel.size < line.size:
-            line = _convolve(line, kernel / kernel.sum())
+    # The line is the real part of e^(iπα/2) (γ − i·offset)^(α−1).
+    offset = (float(position) - x) if tail_to_high_x else (x - float(position))
+    turn = math.pi * alpha / 2.0
+    if sigma <= 1e-9:
+        def line_at(angle, distance):
+            return np.cos(turn + (1.0 - alpha) * angle) * (distance / gamma) ** (alpha - 1.0)
+
+        top_angle = -turn / (2.0 - alpha)  # where its slope is 0
+        top = line_at(top_angle, gamma / math.cos(top_angle))
+        return height * line_at(np.arctan(offset / gamma), np.hypot(gamma, offset)) / top
+    margin = 2.0 * sigma + 8.0 * gamma  # holds the maximum, wherever x lies
+    low = min(float(np.nanmin(offset[np.isfinite(x)])), 0.0) - margin
+    high = max(float(np.nanmax(offset[np.isfinite(x)])), 0.0) + margin
+    step = max(sigma / 12.0, gamma / 48.0, (high - low) / 20000.0)
+    # The kernel to 6 σ, its length rounded: 6 σ / step is most often a whole
+    # number, which the last digit must not make one point longer (the line
+    # jumped, and the derivatives of the fit were wrong).
+    half = max(1, round(6.0 * sigma / step))
+    kernel = np.exp(-0.5 * ((step * np.arange(-half, half + 1)) / sigma) ** 2)
+    first, last = math.floor(low / step) - 2, math.ceil(high / step) + 2
+    cells = np.arange(first - half - 1, last + half + 2)
+    # (At most 145 · 20 300 products: never the seconds of a wide Gaussian on a fine grid.)
+    line = np.convolve(_sharp_line_on_grid(cells, step, gamma, alpha), kernel / kernel.sum(), mode="same")
+    line = line[half + 1 : -half - 1]
     top = int(np.argmax(line))
     peak = float(line[top])
     if not np.isfinite(peak) or peak <= 0:
@@ -217,7 +213,38 @@ def doniach_sunjic(
         curvature = before - 2.0 * peak + after
         if curvature < 0.0:
             peak -= (after - before) ** 2 / (8.0 * curvature)
-    return height * _from_even_grid(x, low, step, line / peak)
+    return height * _from_even_grid(offset, step * first, step, line / peak)
+
+
+def _sharp_line_on_grid(cells: np.ndarray, step: float, gamma: float, alpha: float) -> np.ndarray:
+    """The line e^(iπα/2) (γ − i·offset)^(α−1) (its real part) as weights at
+    the offsets ``step · cells``, for a convolution with a curve that is
+    smooth over a step. From the known integral of the line over each step,
+    with its first and second moment there: a line much sharper than a step,
+    taken at the points alone, came out of any size."""
+    phase = 1j * np.exp(0.5j * math.pi * alpha)
+
+    def between(edges, order: int) -> np.ndarray:
+        """∫ (γ − i·offset)^(α−1+order) from each edge to the next."""
+        power = np.log(np.hypot(gamma, edges)) - 1j * np.arctan2(edges, gamma)
+        if alpha + order > 0.0:
+            power = np.expm1((alpha + order) * power) / (alpha + order)
+        return np.diff(phase * power)
+
+    whole = np.real(between(step * (np.append(cells, cells[-1] + 1) - 0.5), 0))
+    # Far from the top the line is even over a step; near it, as it is.
+    first = np.gradient(whole) * step / 12.0
+    second = whole * step**2 / 12.0
+    near = np.flatnonzero(np.abs(cells) <= 16)
+    edges = step * (np.append(cells[near], cells[near[-1]] + 1) - 0.5)
+    middle = gamma - 1j * step * cells[near]
+    parts = [between(edges, order) for order in range(3)]
+    first[near] = np.real(1j * (parts[1] - middle * parts[0]))
+    second[near] = -np.real(parts[2] - 2.0 * middle * parts[1] + middle**2 * parts[0])
+    whole[1:-1] += (
+        (second[2:] - 2.0 * second[1:-1] + second[:-2]) / step - (first[2:] - first[:-2])
+    ) / (2.0 * step)
+    return whole / step
 
 
 def _from_even_grid(x: np.ndarray, low: float, step: float, values: np.ndarray) -> np.ndarray:
@@ -394,9 +421,11 @@ def value(model: FitModel, component: Component, name: str) -> float:
     return float(getattr(owner(model, component, name), name).value)
 
 
-def component_lines(model: FitModel, component: Component, x) -> list[tuple[str, np.ndarray]]:
+def component_lines(
+    model: FitModel, component: Component, x, *, curve=line_curve
+) -> list[tuple[str, np.ndarray]]:
     """The line of ``component`` (and of its doublet partner) at ``x``,
-    without background."""
+    without background. ``curve``: what calculates it (:func:`line_curve`)."""
     shape_values = {
         name: value(model, component, name)
         for name in ("position", "height", "fwhm_g", "fwhm_l", "asymmetry")
@@ -404,7 +433,7 @@ def component_lines(model: FitModel, component: Component, x) -> list[tuple[str,
     lines = [
         (
             component.name,
-            line_curve(component.shape, x, tail_to_high_x=model.binding_energy, **shape_values),
+            curve(component.shape, x, tail_to_high_x=model.binding_energy, **shape_values),
         )
     ]
     if component.doublet:
@@ -414,7 +443,7 @@ def component_lines(model: FitModel, component: Component, x) -> list[tuple[str,
         lines.append(
             (
                 component.partner_name(),
-                line_curve(component.shape, x, tail_to_high_x=model.binding_energy, **partner),
+                curve(component.shape, x, tail_to_high_x=model.binding_energy, **partner),
             )
         )
     return lines
@@ -465,20 +494,21 @@ class Evaluation:
     lines: list[tuple[str, str, np.ndarray, str, bool]]
 
 
-def evaluate(model: FitModel, x, data_background=None) -> Evaluation:
-    """The model at ``x``: background, each line and the total."""
+def evaluate(model: FitModel, x, data_background=None, *, curve=line_curve) -> Evaluation:
+    """The model at ``x``: background, each line and the total (``curve``:
+    see :func:`component_lines`)."""
     x = np.asarray(x, dtype=np.float64)
     lines = []
     peaks = np.zeros(x.shape)
     steps = np.zeros(x.shape)
     for index, component in enumerate(model.components):
         color = component.color or COMPONENT_COLORS[index % len(COMPONENT_COLORS)]
-        for line_index, (label, curve) in enumerate(component_lines(model, component, x)):
-            lines.append((label, color, curve, component.uid, line_index == 1))
+        for line_index, (label, line) in enumerate(component_lines(model, component, x, curve=curve)):
+            lines.append((label, color, line, component.uid, line_index == 1))
             if component.is_step:
-                steps = steps + curve
+                steps = steps + line
             else:
-                peaks = peaks + curve
+                peaks = peaks + line
     background = background_curve(model, x, peaks, data_background)
     return Evaluation(x, background + peaks + steps, background, lines)
 
@@ -656,7 +686,7 @@ def in_range(model: FitModel, x, y) -> tuple[np.ndarray, np.ndarray]:
     keep = np.isfinite(x) & np.isfinite(y)
     if model.fit_range is not None:
         low, high = sorted(float(v) for v in model.fit_range)
-        keep &= (x >= low) & (x <= high)
+        keep &= within(x, low, high)
     return x[keep], y[keep]
 
 
@@ -794,9 +824,20 @@ def fit_model(
         for (holder, name), number in zip(entries, values * units):
             getattr(holder, name).value = float(number)
 
+    # Most steps of a fit change one value of one line: the others, slow to
+    # calculate, are kept (a fit of three lines took half a minute).
+    @lru_cache(maxsize=64)
+    def metal_line(position, **values) -> np.ndarray:
+        return doniach_sunjic(xs, position, 1.0, **values)
+
+    def curve(shape, x, *, height, **values) -> np.ndarray:
+        if shape == "doniach_sunjic":
+            return height * metal_line(**values)
+        return line_curve(shape, x, height=height, **values)
+
     def residuals(values) -> np.ndarray:
         apply(values)
-        return (evaluate(work, xs, fixed_background).total - ys) / unit
+        return (evaluate(work, xs, fixed_background, curve=curve).total - ys) / unit
 
     evaluations = 1
     uneven_errors = False
@@ -1391,10 +1432,9 @@ def edge_position(x, y, low: float | None = None, high: float | None = None) -> 
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     keep = np.isfinite(x) & np.isfinite(y)
-    if low is not None:
-        keep &= x >= low
-    if high is not None:
-        keep &= x <= high
+    if np.any(keep):
+        ends = float(x[keep].min()), float(x[keep].max())
+        keep &= within(x, ends[0] if low is None else low, ends[1] if high is None else high)
     xs, ys = xe._sorted(x[keep], y[keep])  # an energy that is there twice: once
     if xs.size < 3:
         raise ValueError("Too few points to find the edge.")
@@ -1403,7 +1443,7 @@ def edge_position(x, y, low: float | None = None, high: float | None = None) -> 
 
 def _line_through(x, y, region: tuple[float, float]) -> np.ndarray:
     low, high = sorted(float(v) for v in region)
-    keep = np.isfinite(x) & np.isfinite(y) & (x >= low) & (x <= high)
+    keep = np.isfinite(x) & np.isfinite(y) & within(x, low, high)
     if np.count_nonzero(keep) < 2:
         raise ValueError(
             f"The region {low:.6g} – {high:.6g} holds fewer than two points."
@@ -1446,7 +1486,7 @@ def _steepest_rise(x, y, begun: float) -> float | None:
 def _level_in(x, y, region: tuple[float, float]) -> tuple[float, float]:
     """The mean of the points in a region, and its error from their scatter."""
     low, high = sorted(float(v) for v in region)
-    values = y[np.isfinite(x) & np.isfinite(y) & (x >= low) & (x <= high)]
+    values = y[np.isfinite(x) & np.isfinite(y) & within(x, low, high)]
     if values.size < 2:
         raise ValueError(f"The region {low:.6g} – {high:.6g} holds fewer than two points.")
     return float(values.mean()), float(values.std(ddof=1)) / math.sqrt(values.size)
@@ -1456,7 +1496,7 @@ def _line_error(x, y, region: tuple[float, float], line, at: float) -> float:
     """The error at ``at`` of the ``line`` through a region, from the
     scatter of the points about it (0 with only two points)."""
     low, high = sorted(float(v) for v in region)
-    keep = np.isfinite(x) & np.isfinite(y) & (x >= low) & (x <= high)
+    keep = np.isfinite(x) & np.isfinite(y) & within(x, low, high)
     xs, left = x[keep], y[keep] - np.polyval(line, x[keep])
     spread = float(np.sum((xs - xs.mean()) ** 2))
     if xs.size < 3 or spread <= 0.0:

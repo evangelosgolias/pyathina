@@ -765,6 +765,136 @@ class StitchWindowTests(MainWindowTestCase):
         again = self.stitch([self.add_spectrum(n, a, a + 8.0) for n, a in (("d", 700.0), ("e", 705.0))])
         self.assertEqual(again.cmb_match.currentData(), "offset")
 
+    def ticked(self, window) -> list[str]:
+        """The windows ticked in the table."""
+        return [
+            one.name for row, one in enumerate(window.source.windows)
+            if window.table.item(row, 0).checkState() == Qt.CheckState.Checked
+        ]
+
+    def test_ticks_and_the_fixed_window_go_with_their_spectra(self) -> None:
+        ids = [
+            self.add_spectrum(name, low, low + 8.0)
+            for name, low in (("a", 700.0), ("b", 703.0), ("c", 706.0), ("d", 709.0))
+        ]
+        window = self.stitch(ids)
+        window.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+        window._row_double_clicked(2, 1)
+        self.window._remove_items_now([self.window.experiment.get(ids[1])])
+        self.assertTrue(window.refresh())
+        self.assertEqual(self.ticked(window), ["c", "d"])
+        self.assertEqual(window.source.windows[window.cmb_fixed.currentData()].name, "c")
+        self.assertEqual(window.table.item(1, 1).text(), "1 (fixed)")
+        # The fixed one gone: the one in the middle again.
+        extra = self.add_spectrum("e", 700.0, 708.0)
+        window = self.stitch([ids[0], ids[2], ids[3], extra])
+        window._row_double_clicked(1, 1)
+        self.window._remove_items_now([self.window.experiment.get(ids[2])])
+        window.refresh()
+        self.assertIsNone(window.cmb_fixed.currentData())
+        self.assertEqual(len(self.ticked(window)), 3)
+
+    def change_layers(self, item, order) -> None:
+        """The layers of the stack in another order, or some of them; their
+        start voltages, where recorded, with them."""
+        stack = ImageStack.from_xarray(item.stack.data_array.isel(z=list(order)), name="Fe")
+        self.window.experiment.update_stack(item.item_id, stack)
+        self.window.stack_display_windows[item.item_id].set_stack(stack)
+
+    def test_ticks_go_with_their_layers(self) -> None:
+        item = self.stack()
+        window = self.window
+        window.open_stitch_layers(self.profile(item))
+        stitch, = window.stitch_windows
+        stitch.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+        stitch._row_double_clicked(1, 1)
+        self.assertEqual(self.ticked(stitch), ["Layer 1 (704.6 V)", "Layer 2 (707.2 V)"])
+        self.change_layers(item, (2, 1, 0))
+        self.assertTrue(stitch.refresh())
+        self.assertEqual(self.ticked(stitch), ["Layer 0 (707.2 V)", "Layer 1 (704.6 V)"])
+        self.assertEqual(stitch.cmb_fixed.currentData(), 1)
+        self.change_layers(item, (0, 2))
+        stitch.refresh()
+        self.assertEqual(self.ticked(stitch), ["Layer 0 (707.2 V)"])
+        # Other values in the same layers: the ticks stay where they are.
+        stack = item.stack
+        self.window.experiment.update_stack(
+            item.item_id, ImageStack.from_xarray(stack.data_array.copy(data=2.0 * stack.data), name="Fe")
+        )
+        self.assertTrue(stitch.refresh())
+        self.assertEqual(self.ticked(stitch), ["Layer 0 (707.2 V)"])
+
+    def test_typed_start_voltages_go_with_their_layers(self) -> None:
+        item = self.stack(recorded=False)
+        profile = self.profile(item)
+
+        def answer(dialog) -> bool:
+            dialog.radio_list.setChecked(True)
+            dialog.edit_list.setText("702, 704.6, 707.2")
+            return True
+
+        with patch("pyathina.app_stitch.run_dialog", side_effect=answer):
+            self.window.open_stitch_layers(profile)
+        stitch, = self.window.stitch_windows
+
+        def lows() -> list[float]:
+            stitch.refresh()
+            return [round(one.low, 3) for one in stitch.source.windows]
+
+        self.assertEqual(lows(), [698.8, 701.4, 704.0])
+        whole = item.stack
+        self.change_layers(item, (2, 1, 0))
+        self.assertEqual(lows(), [704.0, 701.4, 698.8])
+        self.change_layers(item, (0, 2))
+        self.assertEqual(lows(), [704.0, 698.8])
+        # Other values, the layers as they are.
+        stack = item.stack
+        self.window.experiment.update_stack(
+            item.item_id, ImageStack.from_xarray(stack.data_array.copy(data=2.0 * stack.data), name="Fe")
+        )
+        self.assertEqual(lows(), [704.0, 698.8])
+        # All layers back as they were.
+        self.window.experiment.update_stack(item.item_id, whole)
+        self.assertEqual(lows(), [698.8, 701.4, 704.0])
+        # A layer nobody typed a voltage for: they are asked for again.
+        data = whole.data.copy()
+        data[:] = np.stack([whole.data[1], whole.data[2], whole.data[0] + whole.data[1]])
+        self.window.experiment.update_stack(
+            item.item_id, ImageStack.from_xarray(whole.data_array.copy(data=data), name="Fe")
+        )
+        stitch.refresh()
+        self.assertIn("press Start Voltages", stitch.lbl_agreement.text())
+
+    def test_typed_start_voltages_of_layers_that_are_alike(self) -> None:
+        # Told apart by their order only: with one of them removed, the
+        # voltages of the first ones stood for the ones that were left.
+        item = self.stack(recorded=False)
+        whole = item.stack
+        data = np.stack([whole.data[0], whole.data[0], whole.data[0], whole.data[2]])
+        array = xr.DataArray(data, dims=("z", "y", "x"))
+        self.window.experiment.update_stack(item.item_id, ImageStack.from_xarray(array, name="Fe"))
+        profile = self.profile(item)
+
+        def answer(dialog) -> bool:
+            dialog.radio_list.setChecked(True)
+            dialog.edit_list.setText("702, 704.6, 707.2, 709.8")
+            return True
+
+        with patch("pyathina.app_stitch.run_dialog", side_effect=answer):
+            self.window.open_stitch_layers(profile)
+        stitch, = self.window.stitch_windows
+        alike = item.stack
+        self.change_layers(item, (1, 2, 3))
+        stitch.refresh()
+        self.assertIn("press Start Voltages", stitch.lbl_agreement.text())
+        # All of them there again: known, also at other numbers.
+        self.window.experiment.update_stack(item.item_id, alike)
+        stitch.refresh()
+        self.assertEqual([round(one.low, 3) for one in stitch.source.windows], [698.8, 701.4, 704.0, 706.6])
+        self.change_layers(item, (3, 0, 1, 2))
+        stitch.refresh()
+        self.assertEqual([round(one.low, 3) for one in stitch.source.windows], [706.6, 698.8, 701.4, 704.0])
+
     def test_no_text_makes_the_window_wider(self) -> None:
         window = self.stitch([self.add_spectrum(f"{n}" * 80, a, a + 8.0) for n, a in (("a", 700.0), ("b", 705.0))])
         width = window.minimumSizeHint().width()

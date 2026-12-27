@@ -139,6 +139,45 @@ class FunctionTests(unittest.TestCase):
             np.testing.assert_array_equal(match_i0_spectrum(values[:8], others, "eV", scan(energies)), values[:8])
         with self.assertRaisesRegex(ValueError, "stack's energies"):
             match_i0_spectrum(values[:8], np.roll(twice, 1), "eV", scan(twice))
+        # Plus and minus at each energy of a scan the other way: plus with plus.
+        np.testing.assert_array_equal(match_i0_spectrum(values[:8], twice[::-1], "eV", scan(twice)), [6, 7, 4, 5, 2, 3, 0, 1])
+
+    def test_an_i0_spectrum_a_fine_step_off_is_refused_among_coarse_steps(self) -> None:
+        # Half the median step was five of the fine steps over the edge.
+        def energies(begin):
+            fine = begin + 0.1 * np.arange(21)
+            return np.concatenate([265.0 + np.arange(20), fine, 288.0 + np.arange(25)])
+
+        def scan(z, name="Energy"):
+            z = xr.DataArray(z, dims=("z",), attrs={"units": "eV", "long_name": name})
+            return ImageStack.from_xarray(
+                xr.DataArray(np.ones((z.size, 2, 2)), dims=("z", "y", "x"), coords={"z": z}), name="scan"
+            )
+
+        layers = energies(284.4)
+        values = np.arange(layers.size, dtype=float)
+        for off in (0.1, 0.2, 0.4):
+            for i0 in (energies(284.4 + off), energies(284.4 + off)[::-1]):
+                with self.assertRaisesRegex(ValueError, "stack's energies"):
+                    match_i0_spectrum(values, i0, "eV", scan(layers))
+        read_back = layers + 0.03 * np.cos(values)
+        np.testing.assert_array_equal(match_i0_spectrum(values, read_back, "eV", scan(layers)), values)
+        np.testing.assert_array_equal(match_i0_spectrum(values, read_back[::-1], "eV", scan(layers)), values[::-1])
+        # Energies measured three times among them, read back a little apart.
+        thrice = np.repeat(layers, 3)
+        numbers = np.arange(thrice.size, dtype=float)
+        here, there = (thrice + 0.004 * np.sin(phase + numbers) for phase in (0.0, 2.0))
+        np.testing.assert_array_equal(match_i0_spectrum(numbers, there, "eV", scan(here)), numbers)
+        # Each lacks another energy: the layer beside the gap is one step off.
+        for step in (1.0, 0.1, 0.02):
+            whole = 700.0 + step * np.arange(12)
+            with self.assertRaisesRegex(ValueError, "stack's energies"):
+                match_i0_spectrum(values[:11], np.delete(whole, 6), "eV", scan(np.delete(whole, 7)))
+        # Binding energies are no kinetic ones, though the numbers are the same.
+        kinetic = np.arange(94.0, 107.0)
+        for i0 in (kinetic, kinetic[::-1]):
+            with self.assertRaisesRegex(ValueError, "over binding energy, the stack over kinetic energy"):
+                match_i0_spectrum(values[:13], i0, "eV", scan(kinetic, "Kinetic energy"), name="Binding energy")
 
     def test_an_i0_stack_in_kev_follows_the_stack_energies(self) -> None:
         stack = stxm_stack()
@@ -198,6 +237,20 @@ class FunctionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\(1–3\).*\(3–5\) overlap"):
             element_map(od, 2, 4, width=1)
         self.assertEqual(element_map(od, 2, 5, width=1).shape, od.shape[1:])
+
+    def test_element_map_of_a_pixel_without_light_at_the_peak(self) -> None:
+        # Where the film is twice as thick no light came through at the peak:
+        # the mean of the layers beside it made it look hardly thicker.
+        line = np.array([0.25, 0.25, 0.25, 0.25, 1.5, 4.0, 1.5])
+        od = line[:, None, None] * np.array([[1.0, 2.0]])
+        od[5, 0, 1] = np.nan
+        for width in (0, 1):
+            with self.subTest(width):
+                values = element_map(od, 1, 5, width=width)
+                expected = line[5 - width:6 + width].mean() - 0.25
+                self.assertAlmostEqual(float(values[0, 0]), expected, places=5)
+                self.assertTrue(np.isnan(values[0, 1]))
+        self.assertTrue(np.isnan(element_map(np.exp(-od), 1, 5, width=1, intensities=True)[0, 1]))
 
 
 class STXMPanelTests(MainWindowTestCase):
@@ -317,6 +370,19 @@ class STXMPanelTests(MainWindowTestCase):
         )
         self.activate()  # another target is told of
         self.assertEqual(bar.currentMessage(), "Operations target: Fe_stack")
+
+    def test_an_element_map_tells_of_its_empty_pixels(self) -> None:
+        od = np.ones((12, 6, 7)) * np.arange(12.0)[:, None, None]
+        od[8, :2, 0] = np.nan
+        item_id = self.window.add_stack_to_experiment(ImageStack(od, name="film_od"))
+        self.window.display_experiment_item(item_id)
+        self.activate(item_id)
+        self.panel.spin_stxm_pre.setValue(2)
+        self.panel.spin_stxm_on.setValue(7)
+        self.panel.spin_stxm_width.setValue(1)
+        element = self.window.stxm_element_map()
+        self.assertEqual(int(np.isnan(element.stack.data).sum()), 2)
+        self.assertIn(" 2 pixels are empty", self.window.statusBar().currentMessage())
 
     def test_element_maps(self) -> None:
         # I₀ from the empty area follows the energy: the OD jump is exact.

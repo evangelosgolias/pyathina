@@ -50,7 +50,7 @@ from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.graph_axis import look_axes
 from pyathina.graph_look import GraphLook
 from pyathina.number_boxes import after_typing
-from pyathina.plain_text import html_text, plain_label
+from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
@@ -915,8 +915,9 @@ class ReferenceFitWindow(QMainWindow):
         rows = []
 
         def draw(y, key: str, name: str, **style) -> None:
-            """A curve, with its key and name in the legend."""
-            rows.append((plot.plot(energies, y, name=html_text(name), **style), key, name))
+            """A curve, with its key and name in the legend, which makes HTML
+            of the name itself: the curve's own is the one Export… writes."""
+            rows.append((plot.plot(energies, y, name=name, **style), key, name))
             self.look.show_legend(rows)
 
         self._show_all = plot.autoRange

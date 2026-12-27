@@ -40,6 +40,7 @@ from pyathina.models import ev_in
 from pyathina.plain_text import html_text
 from pyathina.plot_marquee import install_marquee
 from pyathina.theme import button_style, set_button_role, set_label_role, style_menu_button
+from pyathina.ui_features import run_dialog
 
 
 _FUNCTIONS = {
@@ -66,6 +67,8 @@ _BINARY_OPERATORS = (
     ast.Mod,
 )
 _UNARY_OPERATORS = (ast.UAdd, ast.USub)
+# The smoothing algorithms that take means; the others give one of the values.
+_AVERAGING_ALGORITHMS = frozenset({"binomial", "box", "gaussian", "savitzky_golay", "loess", "custom"})
 PROFILE_MIME_TYPE = "application/x-pyathina-dataset-id"
 PROFILE_CURVE_COLORS = (
     "#1976d2",
@@ -493,7 +496,18 @@ def branch_of(x, index: int) -> np.ndarray | None:
     return None
 
 
-def aligned_profile_values(x, profile_x, profile_y, *, energies: bool = False) -> np.ndarray:
+def _period_of(values: np.ndarray, period: float | None) -> float | None:
+    """``period``, where the values still are within one (a line of the
+    console may have made them other values than angles)."""
+    known = values[np.isfinite(values)]
+    if period is None or known.size == 0 or np.ptp(known) > period * (1.0 + 1e-6):
+        return None
+    return float(period)
+
+
+def aligned_profile_values(
+    x, profile_x, profile_y, *, energies: bool = False, period: float | None = None
+) -> np.ndarray:
     """A second profile's values at the energies ``x`` (w2 of Normalise to
     profile and Formula). The same energies: point by point (a repeated
     energy, as a region scan's boundary, took the second value for both).
@@ -504,7 +518,9 @@ def aligned_profile_values(x, profile_x, profile_y, *, energies: bool = False) -
     with one run over the same fields, up to half a step (read back, they are
     never the same); a ValueError with anything else. (Interpolated between
     neighbours in field, its two branches were mixed.) ``energies``: a
-    spectrum scanned up and down has none."""
+    spectrum scanned up and down has none. ``period``: that of angles, taken
+    the short way between two points (halfway from 89° to -89°, of a period of
+    180°, was 0°), and their mean a circular one."""
     x = np.asarray(x, dtype=np.float64)
     profile_x = np.asarray(profile_x, dtype=np.float64)
     profile_y = np.asarray(profile_y, dtype=np.float64)
@@ -524,7 +540,33 @@ def aligned_profile_values(x, profile_x, profile_y, *, energies: bool = False) -
     placed = np.isfinite(profile_x)
     source_x, inverse, counts = np.unique(profile_x[placed], return_inverse=True, return_counts=True)
     source_y = np.bincount(inverse, weights=profile_y[placed], minlength=source_x.size) / counts
-    return np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
+    values = np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
+    period = _period_of(profile_y, period)
+    if period is None or source_x.size < 2:
+        return values
+    from pyathina.image_operations import mean_direction
+
+    positive = not np.any(profile_y < 0.0)
+    if source_x.size < inverse.size:
+        turn = 2.0 * np.pi / period
+        c, s = (
+            np.bincount(inverse, weights=part(turn * profile_y[placed]), minlength=source_x.size) / counts
+            for part in (np.cos, np.sin)
+        )
+        source_y = np.where(counts > 1, mean_direction(c, s, period, positive=positive), source_y)
+        values = np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
+    # Only where the two neighbours are on both sides of the fold.
+    after = np.clip(np.searchsorted(source_x, x), 1, source_x.size - 1)
+    low, high = source_y[after - 1], source_y[after]
+    over = np.isfinite(values) & (np.abs(high - low) > 0.5 * period)
+    share = (x - source_x[after - 1]) / (source_x[after] - source_x[after - 1])
+    turned = low + share * (high - low - np.sign(high - low) * period)
+    if positive:
+        turned = np.mod(turned, period)
+    else:
+        turned = np.where(turned > 0.5 * period, turned - period, turned)
+        turned = np.where(turned <= -0.5 * period, turned + period, turned)
+    return np.where(over, turned, values)
 
 
 def on_same_points(x, own_x) -> np.ndarray:
@@ -701,8 +743,13 @@ def smooth_profile(
     robust_iterations: int = 2,
     coefficients: str | list[float] | tuple[float, ...] | np.ndarray = "",
     energies: bool = False,
+    angle_period: float | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """Smooth a one-dimensional profile and return result plus provenance."""
+    """Smooth a one-dimensional profile and return result plus provenance.
+
+    ``angle_period``: that of a profile of angles. The algorithms that take
+    means smooth their unit vectors then, as the filters of a map of angles do
+    (the mean of 88° and -88° was 0°)."""
     from scipy.signal import savgol_filter
     algorithm_key = str(algorithm)
     y = np.asarray(y_values, dtype=np.float64)
@@ -715,6 +762,21 @@ def smooth_profile(
         "algorithm": algorithm_key,
         "algorithm_label": _algorithm_label(algorithm_key),
     }
+    period = _period_of(y, angle_period) if algorithm_key in _AVERAGING_ALGORITHMS else None
+    if period is not None:
+        from pyathina.image_operations import mean_direction, period_record
+
+        turn = 2.0 * np.pi / period
+        (c, details), (s, _details) = (
+            smooth_profile(
+                x_values, part(turn * y), algorithm=algorithm_key, window=window, passes=passes, sigma=sigma,
+                polynomial_order=polynomial_order, span_percent=span_percent,
+                robust_iterations=robust_iterations, coefficients=coefficients, energies=energies,
+            )
+            for part in (np.cos, np.sin)
+        )
+        positive = not np.any(y < 0.0)
+        return mean_direction(c, s, period, positive=positive), {**details, **period_record(period)}
     if algorithm_key == "binomial":
         effective_passes = max(1, int(passes))
         result = _centered_kernel_filter(y, _binomial_kernel(effective_passes))
@@ -851,9 +913,12 @@ def _region_on(operation: dict, x_label: str | None) -> tuple[float, float]:
     return float(region[0]), float(region[1])
 
 
-def repeat_operation(operation: dict, x, y, x_label: str | None = None) -> tuple[np.ndarray, str, dict]:
+def repeat_operation(
+    operation: dict, x, y, x_label: str | None = None, *, angle_period: float | None = None
+) -> tuple[np.ndarray, str, dict]:
     """An operation of the 1D operations (``last_operation``) made again on
-    another spectrum, whose x axis is called ``x_label``: (values, the
+    another spectrum, whose x axis is called ``x_label`` and whose values, if
+    they are angles, have a period of ``angle_period``: (values, the
     result's name, the record the operation keeps). ValueError when it
     cannot be made on it."""
     x = np.asarray(x, dtype=np.float64)
@@ -863,7 +928,8 @@ def repeat_operation(operation: dict, x, y, x_label: str | None = None) -> tuple
     kind = operation.get("kind")
     if kind == "smoothing":
         result, details = smooth_profile(
-            x, y, **_smoothing_arguments(operation["parameters"]), energies=bool(operation.get("energies"))
+            x, y, **_smoothing_arguments(operation["parameters"]), energies=bool(operation.get("energies")),
+            angle_period=angle_period,
         )
         return result, "smooth_" + str(details.get("algorithm", "profile")), details
     if kind == "whole_line_mean":
@@ -1351,6 +1417,14 @@ class ProfileOperationsBar(QWidget):
             ],
         )
 
+    def _angle_periods(self, count: int) -> list[float | None]:
+        """For the first ``count`` of w1, w2 …: the period of a curve of
+        angles, else None. The window that gives the curves knows them."""
+        window = getattr(self.data_provider, "__self__", None)
+        periods = getattr(window, "_operation_angle_periods", None)
+        known = periods() if callable(periods) else []
+        return [*known, *[None] * count][:count]
+
     def _unlike_units(self) -> list[tuple[str, str] | None]:
         """For w2 and on: the units of a curve that is in another quantity
         than the graph (its own, the graph's), else None."""
@@ -1435,12 +1509,13 @@ class ProfileOperationsBar(QWidget):
         dialog = FormulaDialog(
             profile_labels, self, expression=expression, name=name
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         aligned_profiles = {}
         line_labels = {}
         unlike_units = self._unlike_units()
         energies = self._over_energies()
+        periods = self._angle_periods(1 + len(extra_profiles))
         for index, (label, profile_x, profile_y) in enumerate(
             extra_profiles,
             start=2,
@@ -1463,7 +1538,7 @@ class ProfileOperationsBar(QWidget):
                 return
             try:
                 aligned_profiles[f"w{index}"] = aligned_profile_values(
-                    x, profile_x, profile_y, energies=energies
+                    x, profile_x, profile_y, energies=energies, period=periods[index - 1]
                 )
             except ValueError as exc:
                 if not wanted:
@@ -1510,7 +1585,7 @@ class ProfileOperationsBar(QWidget):
             )
             return
         dialog = SmoothingDialog(self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         self.apply_smoothing(dialog.smoothing_parameters())
 
@@ -1525,7 +1600,9 @@ class ProfileOperationsBar(QWidget):
             return
         try:
             energies = self._over_energies()
-            result, details = smooth_profile(x, w1, **_smoothing_arguments(parameters), energies=energies)
+            result, details = smooth_profile(
+                x, w1, **_smoothing_arguments(parameters), energies=energies, angle_period=self._angle_periods(1)[0]
+            )
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot smooth profile", str(exc))
             return

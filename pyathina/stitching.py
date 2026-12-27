@@ -32,7 +32,7 @@ from scipy.ndimage import maximum_filter
 from pyathina import drift
 from pyathina.formatting import no_unit, same_unit
 from pyathina.image_operations import _IMAGE_SPACE_METADATA_KEYS, PER_LAYER_METADATA_KEYS, subset_layer_metadata
-from pyathina.models import ImageStack, even_grid, scanned_oppositely
+from pyathina.models import ImageStack, even_grid
 from pyathina.overlay import Layer, layer_of
 from pyathina.processing import apply_shift
 from pyathina.shift_measurement import dark_surroundings, in_pixels
@@ -1131,10 +1131,8 @@ def layers_side_by_side(stacks: Sequence[ImageStack], first: int = 0) -> list[li
     stacks that have equally many: by number, and of a stack scanned the other
     way than the ``first`` (energies down, not up) from its end, as XMCD takes
     it."""
-    axis = stacks[first].z_coords, stacks[first].axis_units("z")
-    turned = [scanned_oppositely(stack.z_coords, stack.axis_units("z"), *axis) for stack in stacks]
     count = min(stack.n_images for stack in stacks)
-    return [[count - 1 - layer if other_way else layer for other_way in turned] for layer in range(count)]
+    return np.transpose([stack.layers_along(stacks[first])[:count] for stack in stacks]).tolist()
 
 
 def map_of(

@@ -7,7 +7,6 @@ folder."""
 
 from __future__ import annotations
 
-import warnings
 
 import numpy as np
 from PyQt6.QtCore import QTimer
@@ -91,7 +90,10 @@ class STXMFitMixin:
     # ------------------------------------------------- what it asks for
     def _reference_fit_roi(self, item_id: str) -> tuple[np.ndarray, dict] | None:
         """The mean OD spectrum of the area ROI on ``item_id``'s window,
-        and how many pixels it holds; None without one."""
+        and how many pixels it is the mean of; None without one. A pixel
+        with no value at some energy (no light came through) is left out at
+        all of them, as Fit all leaves it empty: the others alone made the
+        peak too low. With no pixel left, those energies have no value."""
         item, display = self._target_for_id(item_id)
         if item is None or item.stack is None or not isinstance(display, StackDisplayWindow):
             return None
@@ -107,11 +109,13 @@ class STXMFitMixin:
         data = item.stack.data
         if mask.shape != tuple(data.shape[-2:]) or not np.any(mask):
             return None
-        selected = np.asarray(data)[:, mask]
-        with warnings.catch_warnings():  # an energy with no value in the ROI
-            warnings.simplefilter("ignore", RuntimeWarning)
-            spectrum = np.nanmean(selected.astype(np.float64), axis=1)
-        return spectrum, {"geometry": geometry, "pixels": int(np.count_nonzero(mask))}
+        selected = np.asarray(data)[:, mask].astype(np.float64)
+        known = ~np.isnan(selected)
+        # (An energy with no value in the whole ROI leaves no pixel out.)
+        whole = np.all(known[np.any(known, axis=1)], axis=0)
+        if np.any(whole):
+            selected = selected[:, whole]
+        return np.mean(selected, axis=1), {"geometry": geometry, "pixels": int(selected.shape[1])}
 
     def _reference_fit_spectra(self) -> list[tuple[str, str]]:
         """The saved spectra (1D datasets), by their place in the Data

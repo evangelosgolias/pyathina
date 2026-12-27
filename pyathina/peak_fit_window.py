@@ -92,6 +92,7 @@ from pyathina.ui_features import (
     FlowLayout,
     menu_text,
     wrap_without_widening,
+    run_dialog,
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.window_titles import OwnTitle
@@ -192,7 +193,8 @@ def _fmt_fitted(value, error) -> tuple[str, str]:
     fitted."""
     if error is None:
         return _fmt(value), ""
-    if not np.isfinite(error) or error < 1e-6:  # (no noise, or an axis in m)
+    # (No noise, or an axis in m. One in keV has its ± below 1e-6 as well.)
+    if not np.isfinite(error) or (error < 1e-6 and (error < 1e-9 * abs(value) or abs(value) < 1e-4)):
         return _fmt(value), _fmt(error, 2)
     decimals = max(0, 1 - int(f"{error:.1e}".split("e")[1]))
     return f"{value:.{decimals}f}", f"{error:.{decimals}f}"
@@ -1120,6 +1122,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
     def _restore(self, state: _State) -> None:
         """Show a kept state: the model as it was, on the axis and the
         (normalized or measured) data it was made for."""
+        shown = self._x, self._y
         if state.energy_shift != self._energy_shift:
             kept = self._set_fits.get(self.member_id)
             if kept is not None:  # its fit as well, if the model was changed since
@@ -1152,6 +1155,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._rebuild_cards()
         self._update_history_buttons()
         self.refresh()
+        if not (np.array_equal(shown[0], self._x) and np.array_equal(shown[1], self._y)):
+            self.plot.autoRange()  # other energies or another unit: the graph was left empty
         self._keep_member_fit()
         self.fit_changed.emit()
 
@@ -1793,7 +1798,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
 
     def _add_element_line_clicked(self) -> None:
         dialog = ElementLineDialog(self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         line = dialog.line()
         if line is None:
@@ -2245,10 +2250,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
 
     def _kept(self, item_id: str) -> _SetFit | None:
         """What is kept of a spectrum of a set, on its dataset's axis as it
-        is now (it may have been calibrated since)."""
+        is now (it may have been calibrated since). That of the spectrum
+        shown is on the window's energies: they moved with them, and stay
+        when the calibration is taken back in another window."""
         entry = self._set_fits.get(item_id)
-        if entry is None:
-            return None
+        if entry is None or item_id == self.member_id:
+            return entry
         return entry.moved(self._axis_shift_of(item_id) - entry.axis_shift)
 
     def _keep_member_fit(self) -> None:

@@ -30,7 +30,7 @@ from scipy.special import erfc
 
 from pyathina import peak_fit as pf
 from pyathina.formatting import axis_unit, no_unit
-from pyathina.models import ev_in, fit_unit
+from pyathina.models import ev_in, fit_unit, within
 
 # Lines often used to calibrate (their energies come from the XPS table).
 REFERENCE_LINES = (("Au", "4f7/2"), ("Ag", "3d5/2"), ("Cu", "2p3/2"), ("C", "1s"))
@@ -226,7 +226,7 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
     keep = np.isfinite(x) & np.isfinite(y)
     if fit_range is not None:
         low, high = sorted(float(v) for v in fit_range)
-        keep &= (x >= low) & (x <= high)
+        keep &= within(x, low, high)
     xs, ys = x[keep], y[keep]
     order = np.argsort(xs, kind="stable")
     xs, ys = xs[order], ys[order]
@@ -236,13 +236,20 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
         rise, error = background_rise(xs, ys)
         if abs(rise) > 3.0 * error:
             binding_energy = rise > 0.0
+    # Where to start: the steepest place, on even steps of the energy. (An
+    # energy measured twice, or two that nearly agree, as in a spectrum
+    # scanned up and down, had an endless slope there, and the fit no end.)
+    once, mean = each_energy_once(xs, ys)
+    if once.size < 5:
+        raise ValueError("The Fermi edge needs at least five different energies.")
     kernel = np.ones(5) / 5.0
-    smooth = np.convolve(np.pad(ys, 2, mode="edge"), kernel, mode="valid")
-    slope = np.gradient(smooth, xs)
+    smooth = np.convolve(np.pad(mean, 2, mode="edge"), kernel, mode="valid")
+    even = np.linspace(once[0], once[-1], min(once.size, 101))
+    slope = np.gradient(np.interp(even, once, smooth), even)
     steepest = int(np.argmax(slope if binding_energy else -slope))
-    edge = float(xs[steepest])
+    edge = float(even[steepest])
     span = float(xs[-1] - xs[0])
-    step = float(np.median(np.diff(xs)))
+    step = float(np.median(np.diff(once)))
     tenth = max(xs.size // 10, 2)
     low_side, high_side = float(np.mean(ys[:tenth])), float(np.mean(ys[-tenth:]))
     occupied, empty = (high_side, low_side) if binding_energy else (low_side, high_side)
@@ -302,6 +309,13 @@ def _sorted_curve(x, y) -> tuple[np.ndarray, np.ndarray]:
     return x[keep][order], y[keep][order]
 
 
+def each_energy_once(xs, ys) -> tuple[np.ndarray, np.ndarray]:
+    """A curve in order of its energies with each of them once, at the mean of
+    its values: a spectrum scanned up and down has each twice."""
+    once, first, counts = np.unique(xs, return_index=True, return_counts=True)
+    return once, np.add.reduceat(ys, first) / counts
+
+
 def find_line(
     x,
     y,
@@ -321,11 +335,17 @@ def find_line(
     xs, ys = _sorted_curve(x, y)
     if xs.size < 5:
         raise ValueError("The curve needs at least five points to find a peak.")
-    smooth = pf.smooth3(ys)
+    # The peak and its width are looked for with each energy once (twice, their
+    # median step was 0, taken as 1 eV, and one line was fitted over both of a
+    # doublet); the fit has all points.
+    once, mean = each_energy_once(xs, ys)
+    if once.size < 5:
+        raise ValueError("The curve needs at least five points to find a peak.")
+    smooth = pf.smooth3(mean)
     peaks, properties = find_peaks(smooth, prominence=0.0)
     if near is not None:
         near = float(near)
-        inside = np.abs(xs[peaks] - near) <= float(search)
+        inside = np.abs(once[peaks] - near) <= float(search)
         peaks = peaks[inside]
         prominences = properties["prominences"][inside]
         where = f"within ± {float(search):g} eV of {near:.2f} eV"
@@ -334,22 +354,22 @@ def find_line(
         where = "in the curve"
     # Not a peak of the noise (those stay below about 4.5 σ): σ from the
     # point-to-point steps.
-    noise = 1.4826 * float(np.median(np.abs(np.diff(ys)))) / math.sqrt(2.0)
+    noise = 1.4826 * float(np.median(np.abs(np.diff(mean)))) / math.sqrt(2.0)
     strong = prominences > 6.0 * noise
     peaks, prominences = peaks[strong], prominences[strong]
     if not peaks.size:
         raise ValueError(f"No peak {where}.")
     top = int(peaks[int(np.argmax(prominences))])
     _widths, _heights, left, right = peak_widths(smooth, [top], rel_height=0.5)
-    indices = np.arange(xs.size, dtype=np.float64)
-    step = float(np.median(np.diff(xs))) or 1.0
-    fwhm = float(np.interp(right[0], indices, xs) - np.interp(left[0], indices, xs))
+    indices = np.arange(once.size, dtype=np.float64)
+    step = float(np.median(np.diff(once)))
+    fwhm = float(np.interp(right[0], indices, once) - np.interp(left[0], indices, once))
     fwhm = max(fwhm, 3.0 * step)
-    center = float(xs[top])
+    center = float(once[top])
     low, high = center - 1.5 * fwhm, center + 1.5 * fwhm
-    if np.count_nonzero((xs >= low) & (xs <= high)) < 7:  # at least seven points
-        first, last = max(top - 3, 0), min(top + 3, xs.size - 1)
-        low, high = min(low, float(xs[first])), max(high, float(xs[last]))
+    if np.count_nonzero((once >= low) & (once <= high)) < 7:  # at least seven energies
+        first, last = max(top - 3, 0), min(top + 3, once.size - 1)
+        low, high = min(low, float(once[first])), max(high, float(once[last]))
     line_model = pf.FitModel(background="linear", fit_range=(low, high))
     pf.initialize_background(line_model, xs, ys)
     base = line_model.offset.value + line_model.slope.value * (center - low)

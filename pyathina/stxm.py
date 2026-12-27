@@ -34,7 +34,8 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
-from pyathina.models import ImageStack, ev_in, unit_scale
+from pyathina.energy_calibration import unlike_energies
+from pyathina.models import SAME_ENERGY, ImageStack, ev_in, layers_turned_round, unit_scale
 
 STXM_METADATA_KEY = "pyathina_stxm"
 OD_KIND = "optical density"
@@ -78,12 +79,43 @@ def broadcast_i0(i0, shape) -> np.ndarray:
     )
 
 
-def match_i0_spectrum(values, energies, units: str, stack: ImageStack, what: str = "I₀ spectrum") -> np.ndarray:
+def _half_steps(layers: np.ndarray, is_energy: bool) -> np.ndarray:
+    """How far off a value may be to be still that of each layer: half the
+    smaller step beside it, and never more than half the median step (alone,
+    that was five of the fine steps over an edge), or than what a monochromator
+    can tell apart (0.07 eV at 700 eV) where that is more: with most energies
+    measured twice the median step is 0. In a scan that is no more than half
+    its largest step, or the next layer of a fine one passed. Layers so near
+    each other, or by a tenth of the mean step, are one energy as it was read
+    back; more of them in a row are a scan in fine steps
+    (four fifths of its steps are no larger: some may be such pairs, or a gap)."""
+    steps = np.abs(np.diff(layers))
+    most, same = 0.5 * float(np.median(steps)), 0.0
+    if is_energy:
+        same = SAME_ENERGY * float(np.max(np.abs(layers)))
+        if float(np.ptp(layers)) > same:  # (else one energy, read back)
+            same = min(same, 0.5 * float(np.max(steps)))
+        most = max(most, same)
+    same = max(same, 0.1 * float(np.ptp(layers)) / steps.size)
+    allowed = np.full(layers.size, most)
+    beside = np.concatenate([[np.inf], steps, [np.inf]])
+    starts = np.append(0, np.flatnonzero(steps > same) + 1)
+    for start, end in zip(starts, np.append(starts[1:], layers.size)):
+        one = np.ptp(layers[start:end]) <= same
+        step = min(beside[start], beside[end]) if one else float(np.percentile(steps[start : end - 1], 80))
+        allowed[start:end] = min(most, 0.5 * step)
+    return np.maximum(allowed, 1e-9)
+
+
+def match_i0_spectrum(
+    values, energies, units: str, stack: ImageStack, what: str = "I₀ spectrum", *, name: str = ""
+) -> np.ndarray:
     """An I₀ spectrum in the order of the stack's layers. When the spectrum
     and the stack both give energies in one unit (meV, eV, keV are converted),
     they must agree (a spectrum running the other way is reversed); otherwise
     the values are taken in order. ValueError when the energies differ, which
-    calls the spectrum ``what``."""
+    calls the spectrum ``what``, or when its axis, by its ``name``, has binding
+    energies and the stack kinetic ones, or the other way round."""
     values = np.asarray(values, dtype=np.float64).ravel()
     z_units = str(stack.axis_units("z") or "").strip()
     units = str(units or "").strip()
@@ -97,23 +129,17 @@ def match_i0_spectrum(values, energies, units: str, stack: ImageStack, what: str
         return values
     if not (np.all(np.isfinite(energies)) and np.all(np.isfinite(layers))):
         return values
-    # Half a step, or what a monochromator can tell apart (0.07 eV at 700 eV):
-    # where most energies were measured twice the median step is 0, and the
-    # last digit read back kept such a pair apart. In a scan never more than
-    # half its largest step: with steps of 0.05 eV, the I₀ of the next layer
-    # passed as that of this one.
-    steps = np.abs(np.diff(layers))
-    tolerance = 0.5 * float(np.median(steps))
-    if ev_in(z_units) is not None:
-        allowed = 1e-4 * float(np.max(np.abs(layers)))
-        if float(np.ptp(layers)) > allowed:  # (else one energy, read back)
-            allowed = min(allowed, 0.5 * float(np.max(steps)))
-        tolerance = max(tolerance, allowed)
-    tolerance = tolerance or 1e-9
-    if np.allclose(energies, layers, rtol=0.0, atol=tolerance):
+    unlike = unlike_energies(name, stack.axis_label("z"))
+    if unlike is not None:  # equal numbers are other energies
+        raise ValueError(
+            f"The {what} is over {unlike[0]}, the stack over {unlike[1]}: use one over the stack's energies."
+        )
+    allowed = _half_steps(layers, ev_in(z_units) is not None)
+    if np.all(np.abs(energies - layers) <= allowed):
         return values
-    if np.allclose(energies[::-1], layers, rtol=0.0, atol=tolerance):
-        return values[::-1].copy()
+    turned = layers_turned_round(energies, z_units)
+    if np.all(np.abs(energies[turned] - layers) <= allowed):
+        return values[turned].copy()
     apart = int(np.argmax(np.abs(energies - layers)))
     raise ValueError(
         f"The {what} runs from {given[0]:.6g} to {given[-1]:.6g} "
@@ -201,7 +227,9 @@ def element_map(
     """OD(on-edge) − OD(pre-edge) of an OD stack; each side is the mean of
     its layer ± ``width`` layers. With ``intensities`` the stack holds
     intensities and the map is −ln(I_on / I_pre) (NaN where either side is
-    not positive)."""
+    not positive). A pixel without a value on one of the layers used has
+    none in the map: the mean of the others is that of other energies, and
+    where no light came through at the peak the sample looked thin."""
     data = np.asarray(data)
     if data.ndim != 3 or data.shape[0] < 2:
         raise ValueError("An element map needs a stack of at least two layers.")
@@ -224,9 +252,7 @@ def element_map(
 
     def mean(index: int) -> np.ndarray:
         first, last = layer_range(index, width, count)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            return np.nanmean(np.asarray(data[first:last + 1], dtype=np.float64), axis=0)
+        return np.mean(np.asarray(data[first:last + 1], dtype=np.float64), axis=0)
 
     on_values, pre_values = mean(int(on)), mean(int(pre))
     if not intensities:

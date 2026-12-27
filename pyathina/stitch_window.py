@@ -74,6 +74,11 @@ class StitchSource:
     notes: list[str] = field(default_factory=list)
     record: dict = field(default_factory=dict)  # for the history: the line and its calibration
     keep: object = None  # what the caller needs to save the result
+    ids: list = field(default_factory=list)  # which spectrum each window is, wherever it stands
+
+    def __post_init__(self) -> None:
+        if not self.ids:  # by their number
+            self.ids = list(range(len(self.windows)))
 
     def same_as(self, other: StitchSource | None) -> bool:
         return (
@@ -86,6 +91,19 @@ class StitchSource:
                 for one, two in zip(self.windows, other.windows)
             )
         )
+
+
+def places_before(ids: list, before: list) -> list[int | None]:
+    """Where each of ``ids`` stood in ``before``. Of as many as before, one
+    that is not found was changed and keeps its place; None: a new one."""
+    at = {one: place for place, one in enumerate(before)}
+    places = [at.get(one) for one in ids]
+    if len(ids) != len(before):
+        return places
+    found = set(places)
+    return [
+        index if place is None and index not in found else place for index, place in enumerate(places)
+    ]
 
 
 def with_error(value: float, error: float) -> str:
@@ -311,13 +329,15 @@ class StitchWindow(QMainWindow):
         if source.same_as(self.source) and self.result is not None:
             self.source = source  # its record can be another one
             return False
+        # The tick and the choice of the fixed window go with their spectrum.
+        places = places_before(source.ids, self.source.ids if self.source is not None else [])
+        self._ticked = [place is None or self._ticked[place] for place in places]
+        chosen = self.cmb_fixed.currentData()
+        chosen = places.index(chosen) if chosen is not None and chosen in places else None
         self.source = source
-        if len(self._ticked) != len(source.windows):
-            self._ticked = [True] * len(source.windows)
         self.lbl_source.setText(source.title)
         self.lbl_source.setToolTip(source.title)
         self.plot_difference.setLabel("bottom", source.axis)
-        chosen = self.cmb_fixed.currentData()
         self._filling = True
         try:
             self.cmb_fixed.clear()

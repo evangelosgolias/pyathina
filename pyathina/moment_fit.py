@@ -79,6 +79,16 @@ NOISE_PIXELS = 4000
 CHANCE = 1000
 MISFIT = 0.1
 SURE = 5.0
+# Pixels of another shape in more than half of a square of so many pixels a
+# side are a particle, not chance (noise shared by neighbours included).
+TOGETHER = 5
+# w1 and w2 are not on top of each other: by more than so many pixels.
+APART = 0.1
+# An edge of the sample is this many times steeper than the image is elsewhere.
+EDGE_SLOPE = 4.0
+# Another exposure of w2 than of w1, by more than this share: the dark level of
+# the camera, which has no part in it, then bends the light.
+EXPOSURE = 0.1
 
 
 @dataclass
@@ -112,6 +122,12 @@ class FittedMaps(mm.MomentMaps):
     reference_error: dict = field(default_factory=dict)
     # The same region as the window shows it, not corrected for the light.
     window_moments: dict = field(default_factory=dict)
+    # The scatter of the difference of the two, by the noise.
+    window_error: dict = field(default_factory=dict)
+    # What w2 of the reference was multiplied by, the mean over the energies.
+    light_scale: float = 1.0
+    # How far w2 lies beside w1, in pixels of the maps (0: nothing tells it).
+    apart: float = 0.0
     # How far the moments of the reference move when the straight line of the
     # light is that of w2 / w1, not of w1 / w2 (what a line cannot tell).
     light_doubt: dict = field(default_factory=dict)
@@ -123,10 +139,41 @@ class FittedMaps(mm.MomentMaps):
     def others(self) -> int:
         """The kept pixels whose spectra have another shape than those of the
         reference; 0 when chance can make as many (it makes a few more than
-        one in CHANCE, as the noise is not known better than that)."""
-        count = int(np.count_nonzero(self.other_shape & self.kept))
+        one in CHANCE, as the noise is not known better than that). In a large
+        image that is more than a small particle: those side by side count."""
+        others = self.other_shape & self.kept
+        count = int(np.count_nonzero(others))
         by_chance = 5.0 * np.count_nonzero(self.kept) / CHANCE
-        return count if count > by_chance + 3.0 * math.sqrt(by_chance) else 0
+        if count > by_chance + 3.0 * math.sqrt(by_chance):
+            return count
+        return int(np.count_nonzero(others & _side_by_side(others)))
+
+    def _light_remark(self) -> str | None:
+        """That the window shows other moments of the reference than the fit,
+        which corrects the light."""
+        moments, shown = self.reference_moments, self.window_moments
+        spin = abs(moments.get("spin", 0.0))
+        least = {"spin": 0.05 * spin, "orbital": max(0.1 * abs(moments.get("orbital", 0.0)), 0.01 * spin)}
+        if not self.reference_error or not any(
+            abs(shown.get(key, moments[key]) - moments[key])
+            > max(least[key], 2.0 * self.reference_error[key], 3.0 * self.window_error.get(key, 0.0))
+            for key in least
+        ):
+            return None
+        numbers = (
+            f"m_spin^eff is {moments['spin']:.3g} there, not {shown['spin']:.3g} as in the window, "
+            f"and m_orb {moments['orbital']:.2g}, not {shown['orbital']:.2g}"
+        )
+        if abs(math.log(abs(self.light_scale) or 1.0)) > EXPOSURE:
+            return (
+                f"w2 was multiplied by about {self.light_scale:.2g} to bring it to w1, by a line in energy: with it, "
+                f"{numbers}. If the images hold the dark level of the camera, this is wrong in all pixels, and the "
+                "window with Match w2 to w1 is right: take the dark level off w1 and w2 first."
+            )
+        return (
+            "The light of w1 and w2 changes over the energies in the region of the reference, too: with it "
+            f"corrected, {numbers}."
+        )
 
     def remarks(self) -> list[str]:
         """What to know about these maps, in words."""
@@ -134,10 +181,19 @@ class FittedMaps(mm.MomentMaps):
         kept = int(np.count_nonzero(self.kept))
         if self.against_the_step:
             said.append("r of the reference is negative (a falling background?): the moments mean nothing.")
-        if self.others:
+        if self.apart:
             said.append(
-                f"In {self.others} of {kept} pixels the spectra do not have the shape of the reference "
-                "(another oxidation state, a shifted line?): their moments are uncertain."
+                f"w2 lies about {self.apart:.1f} pixels beside w1, by the steepest edges in the images: there that "
+                "makes a false m_orb, of opposite sign on opposite sides, which is not in the ±. If they are edges "
+                "of the sample, correct the drift of w2 against w1 first. (The rim of the field of view is such an "
+                "edge, too, and a drift correction moves it: then the sample may lie right, and only the rim is "
+                "false.)"
+            )
+        if others := self.others:
+            said.append(
+                f"In {others} of {kept} pixels the spectra do not have the shape of the reference "
+                "(another oxidation state, a shifted line? At edges: images not on top of each other. All over: "
+                "a pattern of the camera, moved by the drift correction?): their moments, and the ±, are uncertain."
             )
         if kept and np.median(np.abs(self.strengths[0][self.kept])) > 3.0:
             said.append(
@@ -155,12 +211,8 @@ class FittedMaps(mm.MomentMaps):
                 "over the energies cannot be corrected then. The images as measured are better."
             )
         spin, error = self.reference_moments.get("spin", 0.0), self.reference_error.get("spin", 0.0)
-        shown = self.window_moments.get("spin", spin)
-        if abs(shown - spin) > max(0.05 * abs(spin), 2.0 * error):
-            said.append(
-                "The light of w1 and w2 changes over the energies in the region of the reference, too: with it "
-                f"corrected, m_spin^eff is {spin:.3g} there, not {shown:.3g} as in the window."
-            )
+        if light := self._light_remark():
+            said.append(light)
         doubt = self.light_doubt
         if any(
             doubt.get(key, 0.0) > max(0.05 * abs(spin), 2.0 * self.reference_error.get(key, 0.0))
@@ -171,7 +223,12 @@ class FittedMaps(mm.MomentMaps):
                 f"m_spin^eff is uncertain by about ± {doubt['spin']:.2g} and m_orb by ± {doubt['orbital']:.2g}, "
                 "in all pixels alike."
             )
-        if error > 0.1 * abs(spin):
+        if self.reference_moments and not self.reference_error:
+            said.append(
+                f"The reference is so noisy that its own ± cannot be told (m_spin^eff {spin:.2f}): the moments of all "
+                "pixels may be far off. Take a larger region."
+            )
+        elif error > 0.1 * abs(spin):
             said.append(
                 f"The reference is noisy (m_spin^eff {spin:.2f} ± {error:.2f}), which moves all pixels "
                 "together: a larger region is better."
@@ -200,6 +257,50 @@ class PixelFit:
     kept: bool  # False: its edge step is below the least one of the maps
 
 
+def _side_by_side(mask: np.ndarray) -> np.ndarray:
+    """The pixels in a square of TOGETHER × TOGETHER pixels, more than half of
+    which are in ``mask``."""
+    out = np.zeros(mask.shape, dtype=bool)
+    if min(mask.shape) < TOGETHER:
+        return out
+    squares = np.lib.stride_tricks.sliding_window_view(mask, (TOGETHER, TOGETHER))
+    for row, column in np.argwhere(np.count_nonzero(squares, axis=(2, 3)) > TOGETHER**2 // 2):
+        out[row : row + TOGETHER, column : column + TOGETHER] = True
+    return out
+
+
+def _pixels_apart(first: np.ndarray, second: np.ndarray) -> float:
+    """How far the image ``second`` lies beside ``first`` (pixels), or 0.0
+    when it is less than APART or no more than chance makes. The second is the
+    first times light that changes smoothly over the image, plus a constant
+    (the dark level), plus the two shifts times the slopes at the edges of the
+    sample: slopes that stand out from those all over the image, where a
+    pattern of the camera may lie, which the drift correction moves."""
+    rows, columns = first.shape
+    if min(rows, columns) < 8:
+        return 0.0
+    first, second = (values / np.nanmean(values) for values in (first, second))
+    slopes = np.array(np.gradient(0.5 * (first + second)))
+    steep = np.hypot(*slopes)
+    edges = steep > EDGE_SLOPE * np.nanmedian(steep)
+    y, x = np.meshgrid(np.linspace(-1.0, 1.0, rows), np.linspace(-1.0, 1.0, columns), indexing="ij")
+    ones = np.ones_like(x)
+    terms = [*(first * term for term in (ones, x, y, x * x, x * y, y * y)), ones, *(slopes * edges)]
+    matrix = np.array([term[1:-1, 1:-1].ravel() for term in terms])
+    target = second[1:-1, 1:-1].ravel()
+    good = np.all(np.isfinite(matrix), axis=0) & np.isfinite(target)
+    matrix, target = matrix[:, good], target[good]
+    if np.count_nonzero(np.any(matrix[-2:] != 0.0, axis=0)) < 30:  # (no edges: nothing tells)
+        return 0.0
+    found, _squares, rank, _sizes = np.linalg.lstsq(matrix.T, target, rcond=1e-9)
+    if rank < matrix.shape[0]:
+        return 0.0
+    # The errors from what is left at the edges themselves.
+    left = (target - found @ matrix) * (np.linalg.inv(matrix @ matrix.T)[-2:] @ matrix)
+    shift = math.hypot(*found[-2:])
+    return shift if shift > max(APART, SURE * math.sqrt(float(np.sum(left**2)))) else 0.0
+
+
 # ------------------------------------------------------------ the reference
 def _runs(mask: np.ndarray, least: int) -> np.ndarray:
     """``mask`` without its runs of fewer than ``least`` points."""
@@ -209,6 +310,30 @@ def _runs(mask: np.ndarray, least: int) -> np.ndarray:
         if stop - start < least:
             out[start:stop] = False
     return out
+
+
+def _rounding(x, x2) -> np.ndarray:
+    """The matrix that rounds w1, measured at ``x``, as much as w2 is rounded
+    by its interpolation from ``x2`` to ``x`` (both ascending).
+
+    A straight line between two points at the distances a and b from an energy
+    cuts a·b/2 times the curvature off a peak. Left in w2 alone, that is a
+    difference of w1 and w2 of the same sign in opposite domains and without
+    magnetism; the reference and the pixels both have it, and it was fitted as
+    dichroism (integrated, it is 0)."""
+    there = np.array([mm._interpolation(x, energy) for energy in x2])
+    back = np.array([mm._interpolation(x2, energy) for energy in x])
+
+    def cut(points, given):  # a·b, 0 at a point of ``given``
+        right = np.clip(np.searchsorted(given, points), 1, given.size - 1)
+        return np.maximum((points - given[right - 1]) * (given[right] - points), 0.0)
+
+    # w1 taken to the energies of w2 and back is rounded twice: as much of it
+    # as makes one time. (Not where that needs w1 beyond its own ends.)
+    twice, once = cut(x, x2) + back @ cut(x2, x), cut(x, x2)
+    share = np.divide(once, twice, out=np.zeros(x.size), where=twice > 0)
+    share[back @ ((x2 < x[0]) | (x2 > x[-1])) > 0] = 0.0
+    return np.eye(x.size) + share[:, np.newaxis] * (back @ there - np.eye(x.size))
 
 
 class _Prepared:
@@ -238,6 +363,7 @@ class _Prepared:
         else:
             self.layers = layers.first[inside], layers.second, layers.resample[inside]
         self.settings, self.growth = settings, float(reference.growth)
+        self.rounding = None if layers.resample is None else _rounding(x, layers.x2)
         self.split = float(np.clip(reference.split, steps.pre, steps.post))
         self.first_part = x <= self.split
         # From −1 to 1, whatever the unit of the energies.
@@ -245,6 +371,9 @@ class _Prepared:
         self.pre = mm._level_weights(x, steps.pre, steps.average)
         self.post = mm._level_weights(x, steps.post, steps.average)
         w1, w2 = (np.interp(x, known, y) for y in (w1, w2))
+        self.pair = w1, w2
+        if self.rounding is not None:
+            w1 = self.rounding @ w1
         self._find_outside(w1, w2, layers)
         self._correct_reference(w1, w2)
 
@@ -259,12 +388,14 @@ class _Prepared:
 
         self.variance = variance(signal)
         self.smooth = np.sqrt(self.variance)
-        self.noise_of_w2 = None
+        self.noise_of_w1 = self.noise_of_w2 = None
         if self.layers[2] is not None:
             # What takes independent noise at the energies of w2 to the noise
             # of w2 as interpolated: neighbouring energies share it.
             self.noise_of_w2 = self.layers[2] * np.sqrt(variance(np.interp(layers.x2, self.x, signal)))
-            self.variance = 0.5 * self.variance + 0.5 * np.sum(self.noise_of_w2**2, axis=1)
+            self.noise_of_w1 = self.rounding * self.smooth
+            both = np.hstack([self.noise_of_w1, self.noise_of_w2])
+            self.variance = 0.5 * np.sum(both**2, axis=1)
 
     def _find_outside(self, w1, w2, layers) -> None:
         """Where the reference has no dichroism: from the difference itself,
@@ -336,6 +467,7 @@ class _Prepared:
         freedom = max(target.size - len(rows), 1)
         noise = math.sqrt(float(left @ left) / freedom)
         ratio = found[: len(self.factors)] @ self.factors
+        self.light_scale = float(np.mean(ratio))
         corrected = ratio * w2 + (found[count - 1] if self.offset else 0.0)
         difference = w1 - corrected
         self.signal = 0.5 * (w1 + corrected)
@@ -359,13 +491,13 @@ class _Prepared:
         if not np.isfinite(self.jump) or abs(self.jump) < 1e-15:
             raise ValueError("The reference has no edge step between the pre- and post-edge points.")
         self.light_doubt = self._light_the_other_way(w1, w2, rows[len(self.factors) + self.offset :], sides)
-        self.pair = w1, w2
         self.noises = noise / math.sqrt(2.0), noise / math.sqrt(2.0) / ratio
         # The two parts, w1 − w2, for an edge step of 1.
         self.parts = np.array([difference * self.first_part, difference * ~self.first_part]) / self.jump
         self.covariance = np.diag(self.smooth**2)
         if self.noise_of_w2 is not None:
-            self.covariance = 0.5 * self.covariance + 0.5 * self.noise_of_w2 @ self.noise_of_w2.T
+            both = np.hstack([self.noise_of_w1, self.noise_of_w2])
+            self.covariance = 0.5 * both @ both.T
         self._weigh_white_lines()
         self.noise_squares = [np.count_nonzero(part) * (noise / self.jump) ** 2 for part in self.parts]
         # (The scatter of the quiet energies alone is a little low.)
@@ -423,6 +555,14 @@ class _Prepared:
         settings.split = self.split
         return settings
 
+    def as_in_window(self) -> dict:
+        """The moments of the reference as the window shows them, without the
+        light line."""
+        try:
+            return sr.analyse(self.x, *self.pair, self._settings_here()).moments
+        except ValueError:
+            return self.result.moments
+
     def _check_dichroism(self, noise: float, freedom: int) -> None:
         """Refuses a reference without a clear dichroism in both parts: with
         squares that ``noise`` (known from ``freedom`` energies) can make."""
@@ -452,6 +592,12 @@ class _Prepared:
         )
 
     # -------------------------------------------------------------- pixels
+    def spectra(self, flat1, flat2, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
+        """w1 and w2 (energies × pixels) of a block of pixels of two stacks
+        (layers × pixels), as :meth:`fit` takes them."""
+        w1, w2 = mm.pixel_spectra(flat1, flat2, self.layers, start, stop)
+        return w1 if self.rounding is None else self.rounding @ w1, w2
+
     def fit(self, w1, w2) -> dict:
         """The fit of pixels: w1 and w2 are energies × pixels, and every
         number that comes out has one value per pixel."""
@@ -600,9 +746,7 @@ def fit_moments(
     pixels = rows * columns
     flat1, flat2 = (stack.reshape(stack.shape[0], pixels) for stack in (first, second))
     some = np.unique(np.linspace(0, pixels - 1, min(pixels, NOISE_PIXELS)).astype(int))
-    growth = prepared.noise_growth(
-        *mm.pixel_spectra(flat1[:, some], flat2[:, some], prepared.layers, 0, some.size)
-    )
+    growth = prepared.noise_growth(*prepared.spectra(flat1[:, some], flat2[:, some], 0, some.size))
     reference = replace(reference, growth=growth)
     prepared = _Prepared(reference, layers)
 
@@ -610,12 +754,15 @@ def fit_moments(
     errors = {key: np.full(pixels, np.nan) for key in ERROR_KEYS}
     strengths = np.full((2, pixels), np.nan)
     other_shape = np.zeros(pixels, dtype=bool)
+    beside = np.full((2, pixels), np.nan)  # w1 and w2 without dichroism
     block = max(256, mm.VALUES_PER_BLOCK // prepared.x.size)
     for start in range(0, pixels, block):
         if cancelled is not None and cancelled():
             raise InterruptedError("The moment maps were stopped.")
         stop = min(start + block, pixels)
-        found = prepared.fit(*mm.pixel_spectra(flat1, flat2, prepared.layers, start, stop))
+        spectra = prepared.spectra(flat1, flat2, start, stop)
+        beside[:, start:stop] = [values[prepared.outside].mean(axis=0) for values in spectra]
+        found = prepared.fit(*spectra)
         for images, numbers in ((values, found["values"]), (errors, found["errors"])):
             for key, image in images.items():
                 image[start:stop] = numbers[key]
@@ -626,7 +773,7 @@ def fit_moments(
 
     jump = values["jump"]
     finite = np.isfinite(jump)
-    median = float(np.median(jump[finite])) if np.any(finite) else 0.0
+    median = mm.usual_step(jump, prepared.jump)
     kept = finite & _enough(jump, median, leave_out)
     for image in (*(values[key] for key in values if key != "jump"), *errors.values(), *strengths):
         image[~kept] = np.nan
@@ -636,10 +783,8 @@ def fit_moments(
 
     result = prepared.result
     names = ("orbital", "spin", "ratio")
-    try:
-        shown = sr.analyse(prepared.x, *prepared.pair, prepared._settings_here()).moments
-    except ValueError:
-        shown = result.moments
+    shown = prepared.as_in_window()
+    reference_error, window_error = _reference_error(prepared, reference, layers)
     return FittedMaps(
         **{key: image(numbers) for key, numbers in values.items()},
         r=image(np.where(kept, result.r, np.nan)),
@@ -655,18 +800,23 @@ def fit_moments(
         light=prepared.light,
         median_step=median,
         reference_moments={key: float(result.moments[key]) for key in names},
-        reference_error=_reference_error(prepared, reference, layers),
+        reference_error=reference_error,
         window_moments={key: float(shown[key]) for key in names},
+        window_error=window_error,
+        light_scale=prepared.light_scale,
+        apart=_pixels_apart(*image(beside)),
         light_doubt=prepared.light_doubt,
     )
 
 
-def _reference_error(prepared: _Prepared, reference: Reference, layers: mm.PairedLayers) -> dict:
+def _reference_error(prepared: _Prepared, reference: Reference, layers: mm.PairedLayers) -> tuple[dict, dict]:
     """What the noise of the reference does to its moments, and so to all
     pixels alike: the scatter over copies with as much noise again (as
-    :func:`sum_rules.noise_uncertainty`, with the light line in it)."""
+    :func:`sum_rules.noise_uncertainty`, with the light line in it); and to
+    their difference from those of the window. Both are empty when nearly all
+    copies are refused: the noise hides the dichroism."""
     generator = np.random.default_rng(0)
-    found = []
+    names, found = ("orbital", "spin", "ratio"), []
     for _ in range(REFERENCE_RUNS):
         noises = [prepared.smooth * generator.normal(0.0, 1.0, prepared.x.size) for _w in prepared.pair]
         if prepared.noise_of_w2 is not None:
@@ -676,10 +826,13 @@ def _reference_error(prepared: _Prepared, reference: Reference, layers: mm.Paire
             copy = _Prepared(replace(reference, x=prepared.x, w1=noisy[0], w2=noisy[1]), layers)
         except ValueError:
             continue
-        found.append([copy.result.moments[key] for key in ("orbital", "spin", "ratio")])
+        shown = copy.as_in_window()
+        found.append([[copy.result.moments[key], copy.result.moments[key] - shown[key]] for key in names])
     if len(found) < 5:
-        return {}
-    return dict(zip(("orbital", "spin", "ratio"), (float(v) for v in np.std(found, axis=0, ddof=1))))
+        return {}, {}
+    return tuple(
+        {key: float(error) for key, error in zip(names, errors)} for errors in np.std(found, axis=0, ddof=1).T
+    )
 
 
 def _enough(jump, median: float, leave_out: float):
@@ -723,7 +876,7 @@ def fit_pixel(
         for piece, empty in zip(pieces, empty_layers)
     ]
     prepared = _Prepared(reference, mm.paired_layers(x, x2, *filled))
-    w1, w2 = mm.pixel_spectra(*pieces, prepared.layers, 0, 1)
+    w1, w2 = prepared.spectra(*pieces, 0, 1)
     found = prepared.fit(w1, w2)
     jump = float(found["values"]["jump"][0])
     if not np.isfinite(jump):

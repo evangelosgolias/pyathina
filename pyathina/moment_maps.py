@@ -53,6 +53,9 @@ DEFAULT_MAPS = ("orbital", "spin", "ratio")
 # Pixels worked out together: about 2 million values per array (16 MB),
 # whatever the number of energies; a dozen such arrays are alive at once.
 VALUES_PER_BLOCK = 2_000_000
+# A pixel has an edge when its step is more than this share of the one of the
+# window's spectra: less is noise, or light that changes over the energies.
+EDGE = 0.2
 
 
 @dataclass
@@ -189,9 +192,15 @@ def paired_layers(x, x2, filled1, filled2) -> PairedLayers:
             # The energies of w1 that w2 covers (as sum_rules.common_grid).
             overlap = (x >= own[0] - 1e-9) & (x <= own[-1] + 1e-9)
             x, layers1 = x[overlap], layers1[overlap]
+            both = sr.not_missing(x, own)
+            x, layers1 = x[both], layers1[both]
             if x.size < 8:
                 raise ValueError("w1 and w2 have too few energies in common.")
-            resample = _resampling(own, x)
+            nearest = np.argmin(np.abs(own[:, np.newaxis] - x), axis=0)
+            if np.allclose(own[nearest], x, rtol=0.0, atol=1e-9):
+                layers2, own = layers2[nearest], x  # (the energies both have)
+            else:
+                resample = _resampling(own, x)
     return PairedLayers(x, layers1, layers2, own, resample, empty)
 
 
@@ -285,6 +294,20 @@ def _grid(x, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
     return grid, matrix
 
 
+def usual_step(jump, expected: float | None = None) -> float:
+    """The edge step that ``leave_out`` is a fraction of: the median of the
+    pixels that have an edge at all, which is at least EDGE of the
+    ``expected`` step (the one of the window's spectra) and of its sign. With
+    None expected, or in no pixel, the median of all: where most of the image
+    holds none of the element, that is noise, or the slope of the light."""
+    jump = np.asarray(jump)
+    jump = jump[np.isfinite(jump)]
+    if expected is not None and np.isfinite(expected) and abs(expected) > 1e-15:
+        with_edge = jump[jump * math.copysign(1.0, expected) > EDGE * abs(expected)]
+        jump = with_edge if with_edge.size else jump
+    return float(np.median(jump)) if jump.size else 0.0
+
+
 def pixel_moments(
     x,
     stack1,
@@ -298,12 +321,14 @@ def pixel_moments(
     progress=None,
     cancelled=None,
     match_once: bool = False,
+    step: float | None = None,
 ) -> MomentMaps:
     """The sum rules in every pixel of two stacks (energies × rows ×
     columns) at the energies ``x`` (``x2``: those of the second stack, when
     they differ). ``split``: where the first integral (p) ends, for all
     pixels. ``leave_out``: pixels whose edge step is below this fraction of
-    the median edge step come out NaN. ``progress(done, total)`` is called
+    :func:`usual_step` come out NaN (``step``: the edge step of a region that
+    has the element). ``progress(done, total)`` is called
     after each block of pixels; ``cancelled()`` true stops the work
     (InterruptedError). ``match_once``: w2 is matched to w1 with one scale and
     one offset, from the mean of all pixels, not in each pixel."""
@@ -446,9 +471,9 @@ def pixel_moments(
 
     jump = results["jump"]
     finite = np.isfinite(jump)
-    reference = float(np.median(jump[finite])) if np.any(finite) else float("nan")
-    kept = finite & np.isfinite(reference) & (abs(reference) > 1e-15)
-    if np.isfinite(reference) and abs(reference) > 1e-15:
+    reference = usual_step(jump, step)
+    kept = finite & (abs(reference) > 1e-15)
+    if abs(reference) > 1e-15:
         kept &= jump * math.copysign(1.0, reference) > float(leave_out) * abs(reference)
     r = results["r"]
     kept &= np.isfinite(r) & (np.abs(r) > 1e-12)

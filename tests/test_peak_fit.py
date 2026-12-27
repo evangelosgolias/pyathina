@@ -103,13 +103,119 @@ class LineShapeTests(unittest.TestCase):
             return convolve(line, kernel, mode)
 
         with patch.object(np, "convolve", counted):
-            broad = pf.doniach_sunjic(x, 2.5, 1.0, 2.0, 0.01, 0.12)
-            self.assertEqual(longest, [])
-            narrow = pf.doniach_sunjic(x, 2.5, 1.0, 0.3, 0.2, 0.12)
-            self.assertEqual(len(longest), 1)  # as it was
-        with patch.object(pf, "_convolve", lambda line, kernel: convolve(line, kernel, mode="same")):
-            np.testing.assert_allclose(broad, pf.doniach_sunjic(x, 2.5, 1.0, 2.0, 0.01, 0.12), rtol=0, atol=1e-12)
-            np.testing.assert_array_equal(narrow, pf.doniach_sunjic(x, 2.5, 1.0, 0.3, 0.2, 0.12))
+            for fwhm_g, fwhm_l in ((2.0, 0.01), (0.3, 0.2), (1e-4, 1e-4), (12.0, 6e-5), (6e-5, 12.0)):
+                pf.doniach_sunjic(x, 2.5, 1.0, fwhm_g, fwhm_l, 0.12)
+        self.assertEqual(len(longest), 5)
+        self.assertLess(max(longest), 3_000_000)  # some milliseconds
+
+    def test_doniach_sunjic_changes_evenly_with_its_values(self) -> None:
+        # Where the Gaussian is the narrower one, the last digit of its width
+        # decided between 60 and 61 points of the broadening: the line jumped
+        # by 3e-6, and a fit, which takes derivatives with steps of 1e-8, gave
+        # FWHM G with a ± 25 times too small.
+        x = np.linspace(700.0, 730.0, 241)
+
+        def slope(width, step):
+            line = [pf.doniach_sunjic(x, 707.0, 1.0, at, 0.5, 0.1) for at in (width - step, width + step)]
+            return (line[1] - line[0]) / (2.0 * step)
+
+        for width in np.random.default_rng(3).uniform(0.2, 0.45, 60):
+            np.testing.assert_allclose(slope(width, 1e-8), slope(width, 1e-6), rtol=0, atol=1e-4)
+
+    def test_doniach_sunjic_errors_are_the_scatter_of_repeats(self) -> None:
+        x = np.linspace(700.0, 730.0, 241)
+        truth = pf.FitModel(background="linear", fit_range=(700.0, 730.0), offset=pf.Parameter(300.0))
+        truth.components.append(
+            pf.Component(
+                shape="doniach_sunjic", position=pf.Parameter(707.0), height=pf.Parameter(5000.0),
+                fwhm_g=pf.Parameter(0.4), fwhm_l=pf.Parameter(0.5), asymmetry=pf.Parameter(0.1),
+            )
+        )
+        exact = pf.evaluate(truth, x).total
+        widths, errors = [], []
+        for seed in range(40):
+            y = np.random.default_rng(seed).poisson(exact).astype(float)
+            fitted = pf.fit_spectrum(truth, x, y)
+            turned = pf.fit_spectrum(truth, x[::-1], y[::-1])
+            self.assertAlmostEqual(turned.rse / fitted.rse, 1.0, places=5)
+            widths.append(fitted.model.components[0].fwhm_g.value)
+            errors.append(fitted.model.components[0].fwhm_g.error)
+        self.assertGreater(min(errors), 0.5 * np.std(widths))
+        self.assertLess(np.median(errors), 1.6 * np.std(widths))
+
+    def test_doniach_sunjic_sharper_than_its_grid(self) -> None:
+        # Taken at the points of the grid, a line without a lifetime width had
+        # an area from 1.06 to 1.94 (right: 1.498), as the grid happened to lie.
+        x = np.linspace(700.0, 730.0, 241)
+        # Its Fourier transform is t^-0.1 (α = 0.1) times that of the Gaussian.
+        sigma = pf.SIGMA_PER_FWHM
+        nodes, weights = np.polynomial.legendre.leggauss(1500)
+        end = (9.0 / sigma) ** 0.9
+        t = (0.5 * end * (nodes + 1.0)) ** (1.0 / 0.9)
+
+        def line(offset):
+            waves = np.exp(1j * np.multiply.outer(offset, t) - 0.5 * (sigma * t) ** 2 + 0.05j * math.pi)
+            return np.real(waves @ weights)
+
+        expected = line(715.0 - x) / line(np.linspace(-0.5, 0.5, 5001)).max()
+        for begin in np.linspace(0.0, 0.01, 11):
+            found = pf.doniach_sunjic(np.r_[700.0 - begin, x], 715.0, 1.0, 1.0, 0.0, 0.1)[1:]
+            np.testing.assert_allclose(found, expected, rtol=0, atol=3e-5)
+        # The other limits: a Gaussian, and a sharp Voigt line.
+        for lifetime in (0.0, 1e-4, 0.003, 0.02):
+            np.testing.assert_allclose(
+                pf.doniach_sunjic(x, 715.03, 1.0, 1.0, lifetime, 0.0),
+                pf.voigt(x, 715.03, 1.0, 1.0, lifetime), rtol=0, atol=1e-5,
+            )
+
+    def test_a_metal_line_on_a_doublet_does_not_wander(self) -> None:
+        # One line on a 2p doublet: FWHM L goes to its limit, where the line
+        # depended on the grid. 4000 evaluations, half a minute, not converged.
+        x = np.linspace(700.0, 730.0, 241)
+        truth = pf.FitModel(offset=pf.Parameter(300.0), shirley=pf.Parameter(0.04))
+        truth.components += [
+            pf.Component(
+                position=pf.Parameter(707.0), height=pf.Parameter(1500.0), doublet=True,
+                splitting=pf.Parameter(13.1), ratio=pf.Parameter(0.5),
+            ),
+            pf.Component(position=pf.Parameter(710.5), height=pf.Parameter(500.0), fwhm_g=pf.Parameter(1.8)),
+        ]
+        for seed in (35, 53):
+            rng = np.random.default_rng(seed)
+            truth.components[0].height.value = rng.uniform(800.0, 3000.0)
+            y = rng.poisson(pf.evaluate(truth, x).total).astype(float)
+            model = pf.FitModel(background="shirley", fit_range=(700.0, 730.0))
+            model.components.append(pf.suggest_component(model, x, y, shape="doniach_sunjic"))
+            pf.initialize_background(model, x, y)
+            model.components[0].doublet = True
+            model.components[0].splitting = pf.Parameter(13.1, True)
+            result = pf.fit_spectrum(model, x, y)
+            self.assertTrue(result.success)
+            self.assertLess(result.evaluations, 200)
+
+    def test_a_fit_keeps_the_metal_lines_that_do_not_change(self) -> None:
+        # Each step of one value calculated every line again.
+        x = np.linspace(700.0, 730.0, 241)
+        model = pf.FitModel(background="constant", fit_range=(700.0, 730.0), offset=pf.Parameter(100.0))
+        for position in (706.0, 713.0, 722.0):
+            model.components.append(
+                pf.Component(
+                    shape="doniach_sunjic", position=pf.Parameter(position), height=pf.Parameter(900.0),
+                    fwhm_g=pf.Parameter(1.0), fwhm_l=pf.Parameter(0.5),
+                )
+            )
+        y = np.random.default_rng(1).poisson(pf.evaluate(model, x).total).astype(float)
+        calls, line = [], pf.doniach_sunjic
+
+        def counted(*args, **kwargs):
+            calls.append(args[1])
+            return line(*args, **kwargs)
+
+        with patch.object(pf, "doniach_sunjic", counted):
+            result = pf.fit_model(model, x, y)
+        # Three lines, and one more for each of their 12 values but heights.
+        self.assertLessEqual(len(calls), 15 * (result.evaluations + 1) + 6)
+        np.testing.assert_allclose(result.evaluation.total, pf.evaluate(result.model, x).total, rtol=1e-12)
 
     def test_doniach_sunjic_is_accurate_at_its_top(self) -> None:
         # Without asymmetry the line is a Lorentzian, or a Voigt with a
@@ -563,6 +669,8 @@ class PeakFitWindowTests(unittest.TestCase):
             (84.5, math.nan, "84.5 ± —"),
             (84.5, 0.0, "84.5 ± 0"),
             (8.30179e-07, 2.31e-10, "8.30179e-07 ± 2.3e-10"),  # an axis in m
+            (1.2534568024, 1.72e-7, "1.25345680 ± 0.00000017"),  # in keV: 1.25346 ± 1.7e-07 before
+            (84.0, 3e-14, "84 ± 3e-14"),  # no noise
         ):
             self.assertEqual(_fmt_error(value, error), text)
         x = np.linspace(1395.0, 1410.0, 301)
@@ -576,6 +684,77 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertGreater(position.error, 0.0001)
         self.assertLess(position.error, 0.00099)
         self.assertEqual(window.table_rows()[1][1], expected)
+
+    def test_calibrating_twice_keeps_every_point_and_the_edge_step(self) -> None:
+        # The energies moved by the sum of the shifts, the fit range and the
+        # regions by one after the other: a last digit left the point at an end
+        # out, and the edge step changed by 10 % under the old fit.
+        x = np.linspace(695.0, 735.0, 201)
+        curve = 1000.0 + pf.step_arctan(x, 709.0, 300.0, 1.0) + pf.voigt(x, 708.0, 900.0, 1.0, 0.8)
+        rng = np.random.default_rng(4)
+        y = rng.poisson(curve).astype(float)
+        window = PeakFitWindow(x, y, source_name="Fe L", x_label="Photon energy (eV)")
+        window.set_background("linear")
+        window.chk_normalize.setChecked(True)
+        window.add_component("voigt")
+        window.add_component("step_arctan")
+        points = window.run_fit().points
+        step = window._normalization["edge_step"]
+        for shift in rng.uniform(-0.6, 0.6, 40).round(2):
+            window.shift_energies(float(shift))
+            self.assertAlmostEqual(window._normalization["edge_step"] / step, 1.0, places=9)
+            self.assertEqual(pf.in_range(window.model, window._x, window._y)[0].size, points)
+
+    def test_calibrating_twice_keeps_the_ends_of_a_background_from_the_data(self) -> None:
+        # The fit kept the point at an end of its range, the Shirley or
+        # Tougaard background of the data left it out: another background
+        # under the same points, and the height of the line 0.4 % off.
+        x = np.linspace(280.0, 295.0, 151)
+        truth = pf.FitModel(offset=pf.Parameter(200.0), shirley=pf.Parameter(0.05), fit_range=(280.0, 295.0))
+        truth.components.append(
+            pf.Component(
+                position=pf.Parameter(286.0), height=pf.Parameter(4000.0),
+                fwhm_g=pf.Parameter(1.0), fwhm_l=pf.Parameter(0.3),
+            )
+        )
+        rng = np.random.default_rng(2)
+        y = rng.poisson(pf.evaluate(truth, x).total).astype(float)
+        for background in ("shirley_data", "tougaard_data"):
+            window = PeakFitWindow(x, y, source_name="C 1s", x_label="Binding energy (eV)")
+            window.set_background(background)
+            window.add_component("voigt")
+            first = window.run_fit()
+            ends = first.evaluation.background[[0, -1]]
+            for shift in rng.uniform(-0.6, 0.6, 12).round(2):
+                window.shift_energies(float(shift))
+                again = window.run_fit()
+                self.assertEqual(again.points, first.points)
+                np.testing.assert_allclose(again.evaluation.background[[0, -1]], ends, rtol=1e-9)
+                self.assertAlmostEqual(again.rse / first.rse, 1.0, places=6)
+
+    def test_undo_of_the_normalization_shows_the_data(self) -> None:
+        # The data came back in counts on an axis from 0 to 2: an empty graph.
+        x = np.linspace(695.0, 735.0, 201)
+        y = 1000.0 + pf.step_arctan(x, 709.0, 1300.0, 1.0) + pf.voigt(x, 708.0, 2900.0, 1.0, 0.8)
+        window = PeakFitWindow(x, y, source_name="Fe L", x_label="Photon energy (eV)")
+
+        def on_the_graph() -> bool:
+            window._finish_refresh()
+            low, high = window.plot.getViewBox().viewRange()[1]
+            within = (window._y >= low) & (window._y <= high)
+            return bool(np.all(within)) and np.ptp(window._y) > 0.5 * (high - low)
+
+        window.chk_normalize.setChecked(True)
+        self.assertTrue(on_the_graph())
+        for step in (window.undo, window.redo, window.undo):
+            step()
+            self.assertTrue(on_the_graph())
+        # And of a calibration: on the energies it goes back to.
+        window.shift_energies(-700.0)
+        window.undo()
+        low, high = window.plot.getViewBox().viewRange()[0]
+        self.assertLess(low, 700.0)
+        self.assertGreater(high, 730.0)
 
     def test_an_undetermined_position_shows_no_number(self) -> None:
         x = np.linspace(80.0, 92.0, 121)

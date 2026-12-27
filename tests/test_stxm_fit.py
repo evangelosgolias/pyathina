@@ -139,6 +139,20 @@ class FitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shift"):
             sf.Reference("x", E, R1.values, shift=float("nan"))
 
+    def test_the_ends_of_a_reference_count_in_spite_of_rounding(self) -> None:
+        # 708.2 - 0.3 is 1e-13 above 707.9: the energy of the peak was left out.
+        energies = np.array([700.0, 705.0, 708.2])
+        values = np.array([0.002, 0.0021, 0.03])
+        shifted = sf.Reference("A", [699.7, 704.7, 707.9], values, shift=0.3)
+        np.testing.assert_allclose(shifted.at(energies), values)
+        grid = np.linspace(700.0, 730.0, 301)
+        spectrum = 1.0 + np.arange(grid.size)
+        in_kev = sf.Reference("A", np.array([float(f"{e:.1f}") for e in grid]) / 1000.0, spectrum)
+        np.testing.assert_allclose(in_kev.at(grid * 1e-3), spectrum, rtol=1e-6)
+        single = sf.Reference("A", energies.astype(np.float32), values)
+        np.testing.assert_allclose(single.at(energies), values, rtol=1e-4)
+        self.assertTrue(np.isnan(shifted.at([699.99, 708.21])).all())  # outside it stays
+
     def test_pixels_without_a_value(self) -> None:
         od = od_stack(np.full((2, 2), 10.0), np.full((2, 2), 4.0))
         od[3, 0, 1] = np.nan

@@ -35,6 +35,7 @@ from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
     SmoothingDialog,
+    aligned_profile_values,
     evaluate_profile_expression,
     smooth_profile,
 )
@@ -245,6 +246,57 @@ class ProfileOperationTests(unittest.TestCase):
         for value, kept in ((12.8, 12.8), (13.0, 4.0)):
             y = np.array([1.0, 2.0, value, 4.0, 5.0])
             self.assertEqual(smooth_profile(x[:5], y, algorithm="hampel", window=5, sigma=3.0)[0][2], kept)
+
+    def test_angles_are_smoothed_across_the_fold(self) -> None:
+        # The mean of 88 and -88 degrees of an axis was 0 (2026-12-26).
+        x = np.arange(31.0)
+        for period, start, factor in ((180.0, 60.0, 1.0), (360.0, 150.0, 1.0), (2.0 * np.pi, 150.0, np.pi / 180.0)):
+            turning = (start + 2.0 * x) * factor  # evenly: its own mean, off the ends
+            folded = (turning + period / 2.0) % period - period / 2.0
+            for parameters in (
+                {"algorithm": "binomial", "passes": 2}, {"algorithm": "box", "window": 5},
+                {"algorithm": "gaussian", "sigma": 1.0}, {"algorithm": "savitzky_golay", "window": 7},
+                {"algorithm": "loess", "span_percent": 25.0, "robust_iterations": 0},
+                {"algorithm": "custom", "coefficients": "1, 2, 1"},
+            ):
+                with self.subTest(period=period, **parameters):
+                    result, details = smooth_profile(x, folded, **parameters, angle_period=period)
+                    off = (result - turning + period / 2.0) % period - period / 2.0
+                    np.testing.assert_allclose(off[6:-6], 0.0, atol=2e-3 * factor)
+                    self.assertTrue(np.all(np.abs(result) <= period / 2.0))
+                    self.assertEqual((details["mean"], details["angle_period"]), ("circular", period))
+        # Angles from 0 on stay so; a missing one is left out, as ever.
+        ring = np.array([350.0, 350.0, 20.0, np.nan, 20.0])
+        result, _details = smooth_profile(None, ring, algorithm="box", window=3, angle_period=360.0)
+        np.testing.assert_allclose(result, [350.0, 359.896, 5.0, 20.0, 20.0], atol=1e-3)
+        # A median is one of the values, and values over more than a period are no angles.
+        for values, parameters in (
+            (np.array([88.0, 89.0, -90.0, -89.0]), {"algorithm": "median", "window": 3}),
+            (np.array([0.0, 200.0, 400.0]), {"algorithm": "box", "window": 3}),
+        ):
+            result, details = smooth_profile(None, values, **parameters, angle_period=180.0)
+            np.testing.assert_array_equal(result, smooth_profile(None, values, **parameters)[0])
+            self.assertNotIn("mean", details)
+
+    def test_angles_of_another_curve_go_the_short_way(self) -> None:
+        # Halfway between 89 and -89 degrees of an axis was 0 (2026-12-26).
+        x, axis = np.array([0.0, 1.0, 2.0, 3.0]), np.array([80.0, 89.0, -89.0, -80.0])
+        places = np.array([0.5, 1.25, 1.75, 2.0, 2.5, 3.5])
+        np.testing.assert_allclose(
+            aligned_profile_values(places, x, axis, period=180.0), [84.5, 89.5, -89.5, -89.0, -84.5, np.nan]
+        )
+        np.testing.assert_allclose(
+            aligned_profile_values([0.25, 0.75], [0.0, 1.0], [350.0, 10.0], period=360.0), [355.0, 5.0]
+        )
+        # A place measured twice: the mean of the two.
+        twice = aligned_profile_values([0.0, 1.0], [0.0, 1.0, 1.0, 2.0], [80.0, 88.0, -88.0, -80.0], period=180.0)
+        np.testing.assert_allclose(np.abs(twice), [80.0, 90.0])
+        # Not over the fold, and other values than angles: as ever.
+        wall = np.array([10.0, 60.0, 5.0, np.nan])
+        for period in (None, 180.0):
+            np.testing.assert_array_equal(
+                aligned_profile_values(places, x, wall, period=period), np.interp(places, x, wall, right=np.nan)
+            )
 
     def test_robust_loess_damps_outlier(self) -> None:
         x = np.linspace(0.0, 1.0, 21)

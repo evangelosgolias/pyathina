@@ -294,6 +294,30 @@ class SumRuleTests(unittest.TestCase):
         xs, first, _second = sr.common_grid(x, values, x, w2)
         self.assertEqual(xs.size, x.size - 1)
 
+    def test_an_energy_lost_in_one_of_the_two_is_not_made_up(self) -> None:
+        # Lost in w2 alone, a straight line stood for the top of its white
+        # line, and passed for dichroism; lost in w1 alone, all was well.
+        x = np.arange(698.0, 736.01, 0.5)
+        peak = np.exp(-(((x - 708.0) / 0.9) ** 2))
+        for beside in (0.0, 0.1):  # (w2 also measured a little beside w1)
+            for lost in ([20], [19, 20], [20, 24]):
+                x2, w2 = np.delete(x, lost) + beside, np.delete(peak, lost)
+                with self.subTest(lost=lost, beside=beside):
+                    xs, first, _second = sr.common_grid(x, peak, x2, w2)
+                    kept = np.setdiff1d(np.arange(1 if beside else 0, x.size), lost)
+                    np.testing.assert_array_equal(xs, x[kept])
+                    np.testing.assert_array_equal(first, peak[kept])
+            xs, first, second = sr.common_grid(np.delete(x, 20), np.delete(peak, 20), x, peak)
+            np.testing.assert_array_equal(first, second)
+        # w2 in steps twice as large, with 708 eV measured twice (the border of
+        # two regions): four energies of w1 beside it counted as lost.
+        for again in (708.0, 708.001):
+            x2 = np.sort(np.append(x[::2], again))
+            xs, _first, _second = sr.common_grid(x, peak, x2, np.interp(x2, x, peak))
+            np.testing.assert_array_equal(xs, x)
+        with self.assertRaisesRegex(ValueError, "fewer than eight energies"):
+            sr.common_grid(x, peak, np.full(9, 708.0), np.ones(9))
+
     def test_energies_some_mev_apart_are_not_the_same(self) -> None:
         # Up to 7 meV apart at 700 eV they were, and the XMCD had the slope of
         # the white lines in it: the window gave another m_orb than its maps

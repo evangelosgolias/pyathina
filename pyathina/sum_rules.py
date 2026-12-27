@@ -148,9 +148,32 @@ def edge_guide(symbol: str, edge: str) -> tuple[float, float] | None:
 
 
 # ----------------------------------------------------------------- spectra
+def not_missing(x, x2) -> np.ndarray:
+    """Which of the energies ``x`` are not missing among the energies ``x2``
+    (both ascending). Missing: ``x2`` has a gap there, wider than its steps
+    beside it (an image was lost), and no energy that is nearer to this one than
+    to the others of ``x``. A straight line across such a gap cuts the top off
+    a white line, and the difference passes for dichroism. An energy measured
+    twice, or read back a little apart, is one: beside a step of 0 every other
+    one was a gap."""
+    x, x2 = np.asarray(x, dtype=np.float64), np.asarray(x2, dtype=np.float64)
+    middle = 0.5 * (x[1:] + x[:-1])
+    low, high = np.append(-np.inf, middle - 1e-9), np.append(middle + 1e-9, np.inf)
+    beside = np.searchsorted(x2, high, side="right") > np.searchsorted(x2, low, side="left")
+    x2 = x2[np.append(True, np.diff(x2) > 0.1 * (x2[-1] - x2[0]) / max(x2.size - 1, 1))]
+    if x2.size < 2:
+        return beside
+    steps = np.diff(x2)
+    around = np.pad(steps, 2, constant_values=np.inf)
+    usual = np.min([around[:-4], around[1:-3], around[3:-1], around[4:]], axis=0)
+    gap = np.clip(np.searchsorted(x2, x) - 1, 0, steps.size - 1)
+    return beside | (steps[gap] <= 1.5 * usual[gap])
+
+
 def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Both spectra on the x of the first (sorted, finite), the second
-    interpolated where the two overlap."""
+    """Both spectra on the x of the first (sorted, finite) where the two
+    overlap, without the energies missing in the second (:func:`not_missing`).
+    The second is interpolated where it was measured beside the first."""
     x1 = np.asarray(x1, dtype=np.float64).reshape(-1)
     y1 = np.asarray(y1, dtype=np.float64).reshape(-1)
     x2 = np.asarray(x2, dtype=np.float64).reshape(-1)
@@ -171,10 +194,12 @@ def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     xs2, ys2 = x2[keep2][order2], y2[keep2][order2]
     keep = keep1 & (x1 >= xs2[0] - 1e-9) & (x1 <= xs2[-1] + 1e-9)
     order = np.argsort(x1[keep], kind="stable")
-    xs = x1[keep][order]
+    xs, ys = x1[keep][order], y1[keep][order]
+    both = not_missing(xs, xs2)
+    xs, ys = xs[both], ys[both]
     if xs.size < 8:
         raise ValueError("w1 and w2 overlap on fewer than eight energies.")
-    return xs, y1[keep][order], np.interp(xs, xs2, ys2)
+    return xs, ys, np.interp(xs, xs2, ys2)
 
 
 def as_measured(x, x2, y2) -> tuple[np.ndarray, np.ndarray] | None:

@@ -320,8 +320,10 @@ class XPSProfileWindow(LineProfileWindow):
         # Of the last profile: the image's size in pixels, Low KE and High KE,
         # the energy per pixel and the markers' distance in pixels it is for.
         self.marked_pixels: tuple | None = None
-        # Of each layer, for Stitch Layers…, where the file does not say them.
-        self.typed_start_voltages: list[float] | None = None
+        # For Stitch Layers…, where the file does not say them: of each layer,
+        # whatever its number is now, and the layers as they stood.
+        self.typed_start_voltages: dict[tuple, float] | None = None
+        self.typed_layers: list[tuple] = []
         self._scale_markers_visible = False
         self._syncing_layer = False
         self._trace_fraction: float | None = None

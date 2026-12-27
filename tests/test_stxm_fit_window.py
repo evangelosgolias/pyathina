@@ -146,6 +146,31 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         self.window.set_item_chunk(item_id, 1)
         self.assertTrue(self._wait_until(lambda: "A × 3;" in window.lbl_try.text()), window.lbl_try.text())
 
+    def test_the_try_leaves_out_pixels_without_light_at_the_peak(self) -> None:
+        # The mean at the peak was that of the thin pixels alone, the other
+        # energies had them all: the ROI's peak was too low.
+        spectrum = 0.1 + np.exp(-((E - E.mean()) ** 2))
+        od = spectrum[:, None, None] * np.where(np.arange(8) < 4, 1.0, 2.0) * np.ones((E.size, 6, 8))
+        peak = int(np.argmax(spectrum))
+        od[peak, :, 4:] = np.nan
+        od[0] = np.nan  # an energy without any value leaves no pixel out
+        stack = ImageStack(od, name="film_od")
+        stack.data_array = stack.data_array.assign_coords(z=("z", E, {"units": "eV"}))
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.activate(item_id)
+        viewer = self.window.stack_display_windows[item_id].viewer
+        viewer.set_rectangle_roi(QRectF(-0.5, -0.5, 8, 6))
+        values, info = self.window._reference_fit_roi(item_id)
+        np.testing.assert_allclose(values[1:], spectrum[1:])
+        self.assertTrue(np.isnan(values[0]))
+        self.assertEqual(info["pixels"], 24)
+        # Only thick pixels: no value at the peak, the mean of all elsewhere.
+        viewer.set_rectangle_roi(QRectF(4.5, 0.5, 2, 3))
+        values, info = self.window._reference_fit_roi(item_id)
+        self.assertEqual(np.flatnonzero(np.isnan(values)).tolist(), [0, peak])
+        self.assertEqual(info["pixels"], int(viewer.selection_mask().sum()))
+
     def test_the_try_follows_the_appearance_at_its_zoom(self) -> None:
         self.addCleanup(apply_appearance, "system")
         apply_appearance("light")

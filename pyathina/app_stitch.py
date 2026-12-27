@@ -8,6 +8,7 @@ window is :mod:`pyathina.stitch_window`, the calculation
 from __future__ import annotations
 
 import math
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
@@ -26,10 +27,11 @@ from pyathina.app_xps_profiles import XPS_MIN_BINDING_ENERGY_EV
 from pyathina.energy_calibration import energy_axis_kind, ev_per_unit, from_fermi_level
 from pyathina.experiment import ExperimentItem
 from pyathina.formatting import axis_unit, no_unit
+from pyathina.layer_places import layer_ids
 from pyathina.models import ev_in
 from pyathina.profile_sampling import sample_xps_profile_from_points
 from pyathina.stitch_spectra import MOST_WINDOWS, Stitched, Window
-from pyathina.stitch_window import StartVoltagesDialog, StitchSource, StitchWindow
+from pyathina.stitch_window import StartVoltagesDialog, StitchSource, StitchWindow, places_before
 from pyathina.ui_features import run_dialog
 from pyathina.window_placement import place_beside
 from pyathina.xpsprofile import XPSProfileWindow, xps_axis_label, xps_binding_energy_axis
@@ -131,8 +133,8 @@ class StitchMixin:
         the same."""
         count = item.stack.n_images
         shown, stv = min(profile.spin_layer.value(), count - 1), profile.xps_scale().start_voltage
-        typed = profile.typed_start_voltages
-        if typed is not None and len(typed) == count:
+        typed = self._typed_start_voltages(profile, item)
+        if typed is not None:
             said = "The start voltages were typed."
             if not math.isclose(typed[shown], stv, abs_tol=1e-6):
                 said += f" STV in the XPS profile is another one for layer {shown} ({stv:.6g} V): it does not count here."
@@ -149,6 +151,26 @@ class StitchMixin:
             f"STV was typed, {moved:+.4g} V from the recorded one: every layer is moved by that.".replace("-", "−")
         )
 
+    def _typed_start_voltages(self, profile: XPSProfileWindow, item: ExperimentItem) -> list[float] | None:
+        """The start voltages typed for the layers as they stand now: each
+        goes with its layer. None: not typed, or not for every layer."""
+        voltages = profile.typed_start_voltages
+        if voltages is None:
+            return None
+        ids = layer_ids(item.stack)
+        # Layers that are alike are told apart by their order only: with
+        # fewer or more of them, which one has which voltage is not known.
+        now, then = (Counter(values for values, _number in some) for some in (ids, profile.typed_layers))
+        if any(now[values] != then[values] > 0 and max(now[values], then[values]) > 1 for values in now):
+            return None
+        for one, place in zip(ids, places_before(ids, profile.typed_layers)):
+            if one not in voltages and place is not None:  # its values were changed
+                voltages[one] = voltages[profile.typed_layers[place]]
+        if not all(one in voltages for one in ids):
+            return None
+        profile.typed_layers = ids
+        return [voltages[one] for one in ids]
+
     def _ask_start_voltages(self, profile: XPSProfileWindow) -> bool:
         item = self.experiment.get(self._profile_window_source_id(profile))
         if item is None or item.stack is None:
@@ -159,7 +181,8 @@ class StitchMixin:
         )
         if not run_dialog(dialog):
             return False
-        profile.typed_start_voltages = dialog.voltages()
+        profile.typed_layers = layer_ids(item.stack)
+        profile.typed_start_voltages = dict(zip(profile.typed_layers, dialog.voltages()))
         return True
 
     def _layers_to_stitch(self, profile: XPSProfileWindow) -> StitchSource:
@@ -212,6 +235,7 @@ class StitchMixin:
                 "work_function_eV": float(scale.work_function),
             },
             (item.item_id, mode, scales, samples, self._part_name(item, self._display_for_profile_window(profile))),
+            layer_ids(item.stack),
         )
 
     def _save_stitched_layers(self, source: StitchSource, result: Stitched, record: dict) -> str:
@@ -273,6 +297,7 @@ class StitchMixin:
         return StitchSource(
             f"{names[0]} and {len(names) - 1} more" if len(names) > 2 else " and ".join(names),
             windows, f"{label} (eV)", warnings, keep=[item.item_id for item in items],
+            ids=[item.item_id for item in items],
         )
 
     def _save_stitched_spectra(self, source: StitchSource, result: Stitched, record: dict) -> str:

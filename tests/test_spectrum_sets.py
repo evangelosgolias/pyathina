@@ -672,6 +672,35 @@ class PeakFitMemberTests(unittest.TestCase):
         self.assertAlmostEqual(window.model.components[0].position.value, 83.5, places=6)
         np.testing.assert_allclose(window._evaluation.total, y, rtol=1e-6)
 
+    def test_a_calibration_taken_back_elsewhere_leaves_the_fit_shown(self) -> None:
+        # The other window's Undo moves the dataset's axis back, not this
+        # window: its table of the set gave the fit another position than its
+        # graph, until another spectrum was shown.
+        y = pf.evaluate(doublet_model(900.0, 0.0), X).total
+        shifts = {"A": 0.0, "B": 0.0}
+        window = self.open({"A": (X, y), "B": (X, y)}, "Binding energy (eV)")
+        window.spectrum_source = lambda name: SetSpectrum(name, name, X + shifts[name], y)
+        window.follow_dataset_axis(shifts.get)
+        window.set_background("linear")
+        window.add_component("gaussian")
+        window.run_fit()
+
+        def in_the_table() -> float:
+            return float(window.set_results(exact=True)[1][0][1][1])
+
+        shifts["A"] = 0.5
+        window.shift_energies(0.5)
+        self.assertAlmostEqual(in_the_table(), 84.5, places=6)
+        shifts["A"] = 0.0
+        self.assertAlmostEqual(window.line_positions()[0][1], 84.5, places=6)
+        self.assertAlmostEqual(in_the_table(), 84.5, places=6)
+        self.show(window, "B")
+        self.assertAlmostEqual(in_the_table(), 84.5, places=6)
+        self.show(window, "A")
+        self.assertAlmostEqual(in_the_table(), 84.5, places=6)
+        window.shift_energies(-0.5)
+        self.assertAlmostEqual(in_the_table(), 84.0, places=6)
+
     def test_without_data_in_the_fit_range_the_table_is_empty(self) -> None:
         xo, xc = np.linspace(525.0, 537.0, 121), np.linspace(280.0, 292.0, 121)
         window = self.open(

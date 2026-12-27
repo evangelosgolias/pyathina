@@ -97,7 +97,8 @@ class SetsMixin:
             )
             try:
                 values, name, details = repeat_operation(
-                    operation, x, self._profile_values(item), self._profile_axis_label(profile)
+                    operation, x, self._profile_values(item), self._profile_axis_label(profile),
+                    angle_period=self._profile_angle_period(item),
                 )
             except ValueError as exc:
                 failed.append(f"{spectrum_set.name_of(item.item_id)}: {exc}")

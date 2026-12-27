@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from pyathina import peak_fit as pf
-from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, stored_analysis_metadata
+from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, recorded_angle_period, stored_analysis_metadata
 from pyathina.console_lines import calculates_nothing, operation_key
 from pyathina.experiment import ROOT_FOLDER_ID, Experiment, ExperimentItem
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
@@ -128,6 +128,16 @@ def quantity_known(item: ExperimentItem) -> bool:
     name = operation.get("operation")
     # (The sum rules give their curves names of their own.)
     return name == "xmcd_sum_rules" or name != "expression" and operation.get("quantity_known") is not False
+
+
+def curve_angle_period(item: ExperimentItem | None) -> float | None:
+    """The period of the angles a saved curve holds, by its record
+    (analysis.recorded_angle_period); None for other values, and once a line of
+    the console has calculated with them: the cosine of a phase stays within
+    one turn, and its means are ordinary ones."""
+    if item is None or item.profile is None or not quantity_known(item):
+        return None
+    return recorded_angle_period(stored_analysis_metadata(item))
 
 
 def with_quantity(operation: dict, source: ExperimentItem) -> dict:

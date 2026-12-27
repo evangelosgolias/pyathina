@@ -57,7 +57,7 @@ from pyathina.settings import app_settings
 from pyathina.spectrum_sets import SpectrumSet
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox, ElidedLabel, set_spin_box_width, wrap_without_widening
+from pyathina.ui_features import CompactDoubleSpinBox, ElidedLabel, run_dialog, set_spin_box_width, wrap_without_widening
 from pyathina.qt_signals import signals_blocked
 
 PLUS_COLOR = "#d62728"
@@ -824,6 +824,10 @@ class SumRulesWindow(QMainWindow):
         rescaled = self._settings_in_unit_of_axis(unit_before)
         self._names = (str(names[0]), str(names[1]))
         self._sources = dict(sources or {})
+        of_w1, of_w2 = (one or name for one, name in zip(self.source_ids(), self._names))
+        curves = {self.curve_w1: of_w1, self.curve_w2: of_w2}
+        look = self.looks[0]
+        look.curves_of({key: curves.get(curve, f"{of_w1} {of_w2}") for curve, key, _name in look.rows})
         self._show_heading()
         self.lbl_region.setText(region_text)
         self.lbl_region.setToolTip(region_text)
@@ -1937,7 +1941,7 @@ class SumRulesWindow(QMainWindow):
             QMessageBox.Icon.Information, "XMCD sum rules", FORMULAS_HTML, QMessageBox.StandardButton.Ok, self
         )
         box.setTextFormat(Qt.TextFormat.RichText)
-        box.exec()
+        run_dialog(box)
 
     def close_set_results(self) -> None:
         """Close the table of the set. (This window is only hidden when it is

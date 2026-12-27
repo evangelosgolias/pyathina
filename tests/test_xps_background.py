@@ -49,6 +49,27 @@ class XPSBackgroundTests(unittest.TestCase):
         self.assertTrue(details["converged"])
         np.testing.assert_allclose(flat, 3.0)
 
+    def test_tougaard_background_is_the_same_at_every_intensity_scale(self) -> None:
+        # Of a current in A (1e-11 at most) the integral was taken for zero:
+        # the scale to the end point was left out without a word.
+        x = np.linspace(700.0, 740.0, 401)
+        lines = np.exp(-0.5 * ((x - 720.0) / 1.2) ** 2)
+        spectrum = 0.2 + lines + 0.35 * np.cumsum(lines) / np.sum(lines)
+        for to_high in (True, False):
+            usual, how = tougaard_xps_background(x, spectrum, integrate_to_high_x=to_high)
+            far = 0 if to_high else -1
+            self.assertAlmostEqual(usual[far], spectrum[far])
+            for scale in (1e6, 1e-9, 1e-11, 1e-13, 1e-30):
+                with self.subTest(scale=scale, to_high=to_high):
+                    background, details = tougaard_xps_background(x, spectrum * scale, integrate_to_high_x=to_high)
+                    np.testing.assert_allclose(background / scale, usual, rtol=1e-9)
+                    self.assertAlmostEqual(details["scale"] / how["scale"], 1.0, places=9)
+        # Nothing to scale: the B given, and a flat background.
+        for level in (0.0, 3.0, 3e-12):
+            flat, details = tougaard_xps_background(x, np.full_like(x, level))
+            np.testing.assert_array_equal(flat, level)
+            self.assertEqual(details["scale"], 2866.0)
+
     def test_what_the_ends_do_to_a_background(self) -> None:
         x = np.r_[np.arange(0.0, 6.0, 0.1), np.arange(6.0, 14.05, 0.125)]
         line = np.exp(-(((x - 8.0) / 0.8) ** 2))

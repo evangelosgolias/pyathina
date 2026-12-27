@@ -23,6 +23,7 @@ from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.graph_axis import look_axes
 from pyathina.graph_look import GraphLook
 from pyathina.kept_curve import KeepsItsCurve
+from pyathina.models import within
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
@@ -48,7 +49,7 @@ def _finite_region(
     finite = np.isfinite(x) & np.isfinite(y)
     if bounds is not None:
         low, high = sorted(float(value) for value in bounds)
-        finite &= (x >= low) & (x <= high)
+        finite &= within(x, low, high)  # as the fit takes its range (peak_fit.in_range)
     indices = np.flatnonzero(finite)
     if indices.size < 2:
         raise ValueError("Select at least two finite points.")
@@ -206,6 +207,7 @@ def tougaard_xps_background(
     energies = region_x * float(ev_per_unit)
     spacing = np.gradient(energies)
     shape = np.zeros(region_y.shape, dtype=np.float64)
+    weight = 0.0  # what a signal of 1 everywhere would give, at most
     for index, energy in enumerate(energies):
         if integrate_to_high_x:
             slc = slice(index, energies.size)
@@ -224,6 +226,7 @@ def tougaard_xps_background(
         shape[index] = float(
             np.sum(kernel * signal[slc] * np.abs(spacing[slc]))
         )
+        weight = max(weight, float(np.sum(np.abs(kernel * spacing[slc]))))
 
     effective_scale = float(scale)
     if auto_scale:
@@ -232,7 +235,10 @@ def tougaard_xps_background(
         # The mean of "Edge average" at this end too, as at the other end
         # and in Linear and Shirley (one noisy point set the scale).
         numerator = float((left if integrate_to_high_x else right) - endpoint)
-        if abs(denominator) > np.finfo(float).eps:
+        # Relative to the signal, whose unit is not known: below 1e-10 or so (a
+        # current in A) the integral is smaller than any fixed limit.
+        limit = np.finfo(float).eps * weight * float(np.max(np.abs(region_y)))
+        if abs(denominator) > limit:
             effective_scale = numerator / denominator
     background = endpoint + effective_scale * shape
     details = {

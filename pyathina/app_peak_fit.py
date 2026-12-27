@@ -52,7 +52,7 @@ from pyathina.fit_maps_dialog import (
 from pyathina.formatting import plain_digits
 from pyathina.image_operations import LIST_OF_OPERATIONS_METADATA_KEY, append_operation_name
 from pyathina.info_cursor import shown_values
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, within
 from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
 from pyathina.plot_options import shows_own_x
@@ -60,7 +60,7 @@ from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify import parse_line
 from pyathina.quantify_window import FitEntry, QuantifyWindow
 from pyathina.spectrum_sets import SetSpectrum
-from pyathina.ui_features import keys_wait
+from pyathina.ui_features import keys_wait, run_dialog
 from pyathina.window_placement import place_beside
 from pyathina.workers import BackgroundCall, Progress
 from pyathina.xpsprofile import XPSProfileWindow, photon_energy_from_metadata
@@ -569,7 +569,7 @@ class PeakFitMixin:
             dataset_note=note or "The dataset of this spectrum is no longer there.",
             parent=window,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         self.apply_calibration(window, dialog.calibration())
 
@@ -875,7 +875,7 @@ class PeakFitMixin:
             apply_choices=("dataset",),
             parent=target,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         self.apply_profile_calibration(target, dialog.calibration(), dataset_id, per_unit=per_unit)
 
@@ -1029,7 +1029,7 @@ class PeakFitMixin:
             ):
                 continue
             x = self._fit_map_energies(window, item)
-            if np.count_nonzero((x >= low) & (x <= high)) < 3:
+            if np.count_nonzero(within(x, low, high)) < 3:
                 continue
             stacks.append((item, shape))
         labels = self.experiment.list_names(item for item, _shape in stacks)
@@ -1105,7 +1105,7 @@ class PeakFitMixin:
         low, high = sorted(float(v) for v in model.fit_range)
         sums = np.zeros((rows, columns))
         counts = np.zeros((rows, columns))
-        for layer in np.flatnonzero(np.isfinite(x) & (x >= low) & (x <= high)):
+        for layer in np.flatnonzero(np.isfinite(x) & within(x, low, high)):
             values = np.asarray(data[layer], dtype=np.float64)
             good = np.isfinite(values)
             sums += np.where(good, values, 0.0)

@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
-from pyathina.models import ImageStack, ev_in
+from pyathina.models import ImageStack, ev_in, layers_turned_round
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import (
     STXM_METADATA_KEY,
@@ -57,8 +57,8 @@ class STXMMixin:
             turned = reference.stack.along(target.stack, layers=not ev_in(units))
             order = np.arange(turned.n_images)
             if ev_in(units):
-                order = match_i0_spectrum(order, turned.z_coords, units, target.stack, "I₀ stack")
-            values = turned.data if order[0] == 0 else turned.data[::-1]
+                order = match_i0_spectrum(order, turned.z_coords, units, target.stack, "I₀ stack", name=turned.axis_label("z"))
+            values = turned.data if order[0] == 0 else turned.data[layers_turned_round(turned.z_coords, units)]
         else:
             raise ValueError(f"{reference.name} cannot give I₀.")
         record = {
@@ -210,9 +210,11 @@ class STXMMixin:
             result, name=f"{item.name}_map", kind="element map"
         )
         self.display_experiment_item(saved.item_id)
-        self.statusBar().showMessage(
-            f"Saved the element map of {item.name} as {saved.name}."
-        )
+        message = f"Saved the element map of {item.name} as {saved.name}."
+        empty = int(np.count_nonzero(np.isnan(result.data)))
+        if empty:
+            message += f" {empty} pixels are empty: they have no value, or no light, on a layer used."
+        self.statusBar().showMessage(message)
         return saved
 
     def stxm_spectrum(self) -> None:

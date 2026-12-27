@@ -624,7 +624,7 @@ class SumRulesMixin:
             return
         self._run_moment_maps(
             first, second, deepcopy(window.settings), float(window.result.split), options,
-            spectra=window.spectra(), region=window.region_record(),
+            spectra=window.spectra(), region=window.region_record(), step=float(window.result.jump),
         )
 
     def _run_moment_maps(
@@ -637,9 +637,11 @@ class SumRulesMixin:
         *,
         spectra: tuple | None = None,
         region: dict | None = None,
+        step: float | None = None,
     ) -> None:
         """``spectra``: the (x, w1, w2) all pixels are fitted with, and the
-        ``region`` they come from, for ``options.fitted``."""
+        ``region`` they come from, for ``options.fitted``. ``step``: their edge
+        step, for the pixels without an edge."""
         self._moment_map_runs += 1
         task_id = f"moment_maps_{self._moment_map_runs}"
         label = f"Moment maps of {first.name} / {second.name}"
@@ -674,7 +676,7 @@ class SumRulesMixin:
             }
             if reference is None:
                 return mm.pixel_moments(
-                    x1, data1, data2, settings, split=split, match_once=options.match_once, **shared
+                    x1, data1, data2, settings, split=split, match_once=options.match_once, step=step, **shared
                 )
             maps = mf.fit_moments(x1, data1, data2, reference, **shared)
             fit["fingerprints"] = [self._xmld_source_fingerprint(stack) for stack in (first_then, second_then)]

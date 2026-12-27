@@ -103,7 +103,11 @@ class Reference:
         """Its OD at ``energies`` (with its shift); NaN outside its range."""
         energies = np.asarray(energies, dtype=np.float64) - self.shift
         values = np.interp(energies, self.energies, self.od_values())
-        outside = (energies < self.energies[0]) | (energies > self.energies[-1])
+        # 708.2 − 0.3 is above 707.9 by the rounding of the computer: such an
+        # end is in the range (also when a file holds it in single precision).
+        first, last = float(self.energies[0]), float(self.energies[-1])
+        rounding = 1e-7 * max(abs(first), abs(last))
+        outside = (energies < first - rounding) | (energies > last + rounding)
         values[outside] = np.nan
         return values
 

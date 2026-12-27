@@ -24,14 +24,14 @@ from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.formatting import compact_number
 from pyathina.info_cursor import LogModeWatcher, log_axes
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, run_dialog
 from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
     branch_of,
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
-from pyathina.models import is_uneven
+from pyathina.models import is_uneven, runs_one_way
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow, scale_still_holds
 from pyathina.plain_text import html_text, plain_label
@@ -619,9 +619,10 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return compared.copy()
         if raw.size and raw[0] > raw[-1]:
             raw, x = raw[::-1], x[::-1]
-        one_way = raw.size > 1 and raw[0] < raw[-1] and np.all(np.diff(raw) >= 0.0)
+        one_way = raw.size > 1 and raw[0] < raw[-1] and runs_one_way(raw)
         if self._comparison_by_layer or not one_way:
             return (self._x if compared.size == self._x.size else compared).copy()
+        raw = np.maximum.accumulate(raw)  # (energies read back can go back a few meV)
         beyond = np.minimum(compared - raw[0], 0.0) + np.maximum(compared - raw[-1], 0.0)
         return np.interp(compared, raw, x) + beyond * (x[-1] - x[0]) / (raw[-1] - raw[0])
 
@@ -723,7 +724,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             parent=self,
         )
         opened = dialog.scale_values()
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         if dialog.reset_requested():
             self.clear_z_display_scale()
@@ -935,6 +936,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._export_column_name = str(export_column_name)
         self._source_name = str(source_name or stack_name)
         self._analysis_metadata = analysis_metadata
+        self._main_curve_of(analysis_metadata, self._source_name)
         statistic = ((analysis_metadata or {}).get("parameters") or {}).get("statistic")
         self.setWindowTitle(self._TITLES.get(statistic, self._TITLES[None]))
         self.btn_save_profile.setEnabled(self._y.size > 0)
@@ -1079,7 +1081,9 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         x_values,
         *,
         label: str = "Comparison",
+        angle_period: float | None = None,
     ) -> None:
+        self._comparison_angle_period = angle_period
         self._comparison_raw_x = np.asarray(x_values, dtype=np.float64)
         self._comparison_x = self._comparison_on_scale()
         self._comparison_y = np.asarray(profile, dtype=np.float64)
