@@ -20,6 +20,8 @@ opens this page. Every change is listed in the `history of the repository
   saved profiles. The new window looks as the first one, and the copy is named as **Duplicate** in the Data Browser names
   it (:ref:`duplicate-graph`). **⇧D was the manual drift before**: now **D** opens the drift panel for both ways, and its
   button **Manual drift** switches that on.
+* **Layers in the Preview** of the Data Browser: a slider under the picture, or the mouse wheel over it, goes through a stack
+  without opening its window. The number and the value of the layer stand beside it.
 
 Corrections in **Load** of NeXus and HDF5 files, found with the `example files of NeXus
 <https://github.com/nexusformat/exampledata>`_:

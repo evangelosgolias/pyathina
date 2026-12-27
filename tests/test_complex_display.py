@@ -286,7 +286,7 @@ class ComplexWindowTests(MainWindowTestCase):
         ):
             stack.data_array.coords["x"] = np.array(x, dtype=float)
             stack.data_array.coords["y"] = np.array(y, dtype=float)
-            image = stack_thumbnail(stack).toImage()
+            image = stack_thumbnail(stack, 0).toImage()
             shown = [
                 (column, row) for row in range(3) for column in range(4)
                 if image.pixelColor(column, row).red() > 128

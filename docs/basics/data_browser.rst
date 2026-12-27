@@ -27,7 +27,10 @@ appears here, and is saved with **File > Save Experiment**.
 4. **Column titles** — click to sort; right-click to choose the columns
    and the sort order.
 5. **Details** — **Preview**, **Inspector** (axes, units, metadata) and
-   **History** of the selected item.
+   **History** of the selected item. The slider under the preview of a stack, or
+   the mouse wheel over the picture, goes through its layers; beside it stand the
+   number of the layer, counted as in the image window, and its value
+   (``1/3   284.5 eV``). This is only for looking: no window and no data change.
 
 .. _close-data-browser:
 

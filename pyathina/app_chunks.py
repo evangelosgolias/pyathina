@@ -41,6 +41,7 @@ class ChunksMixin:
             return
         item.chunk_index = index
         self._show_stack_in_windows(item)
+        self.workspace.show_chunk_in_preview(item)
         self._refresh_slice_viewers({item.item_id})
         self._refresh_overlays({item.item_id})
         self._refresh_stitching({item.item_id})

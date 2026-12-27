@@ -56,6 +56,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QTabWidget,
     QToolButton,
     QTreeView,
@@ -75,15 +76,17 @@ from pyathina.experiment import (
     format_size,
 )
 from pyathina.analysis import get_analysis_metadata
-from pyathina.formatting import composed
+from pyathina.formatting import composed, no_unit
 from pyathina.data_browser_menu import (
     show_shortcut_hint,
     DataBrowserMenuAction,
     populate_menu,
 )
 from pyathina.metadata_view import MetadataView
+from pyathina.models import ImageStack, format_axis_value
 from pyathina.file_checks import is_file, is_folder, whole_path
 from pyathina.icons import set_icon
+from pyathina.viewer import install_layer_wheel_control
 from pyathina.window_placement import show_remembered
 from pyathina.settings import app_settings
 from pyathina.theme import (
@@ -94,7 +97,7 @@ from pyathina.theme import (
     tokens as theme_tokens,
 )
 from pyathina.qt_signals import signals_blocked
-from pyathina.ui_features import FlowLayout, menu_text
+from pyathina.ui_features import ElidedLabel, FlowLayout, menu_text
 
 # The parts of the Data Browser in their own modules.
 from pyathina.browser_items import (
@@ -225,6 +228,90 @@ class ThumbnailLabel(QLabel):
         )
         self.setFixedSize(scaled.size())
         self.setPixmap(scaled)
+
+
+class PreviewDetails(QLabel):
+    """The text below the picture, in the room that is left there: a long path
+    is cut (the tooltip has all of it). As high as its text, it pushed what is
+    above it onto the picture."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
+        self.setMinimumHeight(self.fontMetrics().height())
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 (Qt's name)
+        return False
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt's name)
+        super().setText(text)
+        self.setToolTip(text)
+
+
+class LayerSlider(QWidget):
+    """Which layer of a stack the Preview shows, its number (from 0, as image
+    windows count) and its value; hidden where there is one image or none. Only
+    the picture follows it: no window and no data."""
+
+    moved = pyqtSignal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.stack: ImageStack | None = None
+        self.item_id = ""
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setAccessibleName("Layer of the preview")
+        self.slider.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # the arrow keys stay with the list
+        self.slider.setFixedWidth(160)
+        self.slider.setPageStep(1)
+        self.label = ElidedLabel()
+        self.label.setMaximumWidth(190)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        # The text has its whole width where there is room, so that the slider
+        # stands still whatever it says; a narrow window shortens it.
+        layout.addStretch(1)
+        layout.addWidget(self.slider)
+        layout.addWidget(self.label, 100)
+        layout.addStretch(1)
+        self.slider.valueChanged.connect(self._moved)
+        self.hide()
+
+    @property
+    def layer(self) -> int:
+        return self.slider.value()
+
+    def show_stack(self, stack: ImageStack | None, item_id: str = "") -> None:
+        """The middle layer, at first; the same dataset again keeps its layer."""
+        count = stack.n_images if stack is not None and not stack.is_empty else 0
+        same = item_id == self.item_id and self.slider.maximum() == count - 1
+        self.stack, self.item_id = stack, item_id
+        with signals_blocked(self.slider):
+            self.slider.setRange(0, max(0, count - 1))
+            if not same:
+                self.slider.setValue(count // 2)
+        self.setVisible(count > 1)
+        self._tell()
+
+    def _moved(self) -> None:
+        self._tell()
+        self.moved.emit()
+
+    def _tell(self) -> None:
+        if self.isHidden():
+            return
+        text, value = f"{self.layer}/{self.slider.maximum()}", self.stack.z_value(self.layer)
+        unit = self.stack.axis_units("z")
+        if not no_unit(unit) or value != self.layer:
+            text += f"   {format_axis_value(value, unit)}"
+        self.label.setText(text)
+
+    def step(self, by: int) -> None:
+        self.slider.setValue(self.layer + by)
 
 
 def _circle_pixmap(color: QColor, size: int = 12) -> QPixmap:
@@ -685,8 +772,7 @@ class WorkspaceDock(QWidget):
         self.thumbnail = ThumbnailLabel()
         self.thumbnail.clear_preview("Select a dataset for a preview")
         set_themed_style(self.thumbnail, "thumbnail")
-        self.preview_details = plain_label("")
-        self.preview_details.setWordWrap(True)
+        self.preview_details = PreviewDetails()
         preview_tab = QWidget()
         preview_layout = QVBoxLayout(preview_tab)
         preview_layout.setContentsMargins(4, 4, 4, 4)
@@ -694,7 +780,11 @@ class WorkspaceDock(QWidget):
             self.thumbnail,
             alignment=Qt.AlignmentFlag.AlignHCenter,
         )
-        preview_layout.addWidget(self.preview_details)
+        self.layer_slider = LayerSlider()
+        self.layer_slider.moved.connect(self._show_preview_layer)
+        install_layer_wheel_control(self.thumbnail, self.layer_slider.step, enabled=self.layer_slider.isVisible)
+        preview_layout.addWidget(self.layer_slider)
+        preview_layout.addWidget(self.preview_details, 1)
 
         self.inspector_view = MetadataView()
         self.inspector_view.setPlaceholderText(
@@ -707,7 +797,9 @@ class WorkspaceDock(QWidget):
             "Select a dataset to inspect its source and processing history."
         )
         self.details_tabs = QTabWidget()
-        self.details_tabs.setMaximumHeight(245)
+        # The same for every dataset, with the slider or without it: a row of
+        # the list does not move away between the two clicks that open it.
+        self.details_tabs.setFixedHeight(245 + self.layer_slider.sizeHint().height())
         self.details_tabs.addTab(preview_tab, "Preview")
         self.details_tabs.addTab(self.inspector_view, "Inspector")
         self.details_tabs.addTab(self.history_text, "History")
@@ -1911,6 +2003,7 @@ class WorkspaceDock(QWidget):
         self.inspector_view.set_metadata(_metadata_dict(item))
         self.history_text.setPlainText(_history_text(item))
         source = _item_source_path(item) or "in memory"
+        self.layer_slider.show_stack(item.stack if item.profile is None else None, item.item_id)
         if item.profile is not None:
             self.thumbnail.set_preview(profile_thumbnail(item.profile))
             values = ", complex" if complex_data.is_complex(item.profile) else ""
@@ -1920,7 +2013,7 @@ class WorkspaceDock(QWidget):
             )
             return
         assert item.stack is not None
-        self.thumbnail.set_preview(stack_thumbnail(item.stack))
+        self._show_preview_layer()
         chunks = (
             f"{item.full_stack.n_chunks} chunks of "
             if item.is_4d
@@ -2063,7 +2156,7 @@ class WorkspaceDock(QWidget):
             row = self._browser_nodes.get(selected)
             self._clear_preview()
             self._set_browser_actions_enabled(True)  # (it can be removed)
-            self.thumbnail.clear_preview("What you wrote")
+            self._no_picture("What you wrote")
             if row is not None:
                 self.preview_details.setText(f"{row.text(0)}\n{row.text(3)}")
             return
@@ -2071,7 +2164,7 @@ class WorkspaceDock(QWidget):
         if folder is None:
             self._clear_preview()
             return
-        self.thumbnail.clear_preview("Data folder")
+        self._no_picture("Data folder")
         child_folders = len(self._experiment.folders(folder.folder_id))
         child_items = len(self._experiment.items(folder.folder_id))
         folder_path = self._experiment.folder_path(folder.folder_id)
@@ -2204,9 +2297,22 @@ class WorkspaceDock(QWidget):
             "" if self.btn_actions_menu.isEnabled() else "Select a dataset or folder."
         )
 
+    def show_chunk_in_preview(self, item: ExperimentItem) -> None:
+        """Another chunk of a 4D dataset is shown now."""
+        if self.layer_slider.item_id == item.item_id:
+            self.layer_slider.show_stack(item.stack, item.item_id)
+            self._show_preview_layer()
+
+    def _show_preview_layer(self) -> None:
+        self.thumbnail.set_preview(stack_thumbnail(self.layer_slider.stack, self.layer_slider.layer))
+
+    def _no_picture(self, text: str) -> None:
+        self.layer_slider.show_stack(None)
+        self.thumbnail.clear_preview(text)
+
     def _clear_preview(self) -> None:
-        self.thumbnail.clear_preview("Select a dataset for a preview")
-        self.preview_details.clear()
+        self._no_picture("Select a dataset for a preview")
+        self.preview_details.setText("")
         self.inspector_view.clear()
         self.history_text.clear()
         self._set_browser_actions_enabled(False)
