@@ -87,6 +87,14 @@ def scan_files(
     return made
 
 
+def later_than_before(folder: Path) -> None:
+    """The time of the folder moves on, as it does from one look of athina to the
+    next. In a test all is one moment: the clock of Windows goes in steps of
+    16 ms, and a file of the same step leaves the folder's time as it was."""
+    at = folder.stat().st_mtime_ns + 20_000_000
+    os.utime(folder, ns=(at, at))
+
+
 class Clock:
     """athina's own clock, as a test sets it."""
 
@@ -514,6 +522,7 @@ class FindingTests(FolderCase):
             self.assertEqual(folders(everything=True), everything)
             self.assertEqual(folders(), ["data", "now"])
             old[0].with_name("one more.dat").write_bytes(b"UKSOFT2001")
+            later_than_before(old[0].parent)
             self.assertEqual(folders(), ["data", "now", "old"])
             self.assertEqual(folders(), ["data", "now", "old"])
             self.clock.now += 100
@@ -785,6 +794,7 @@ class FinishedTests(FolderCase):
         self.assertEqual(self.states(1.5), {"0390": "finished"})
         self.assertEqual(self.states(1), {"0390": "finished"})
         scan_files(folder, "0390", 7, first=6)  # it had only paused
+        later_than_before(folder)
         self.assertEqual(self.states(1), {"0390": "running"})
         self.assertEqual(self.states(16), {"0390": "finished"})
 
@@ -1296,6 +1306,7 @@ class OtherNotesTests(OtherNamesCase):
         self.read_with(folders=True)
         self.type("Gru\u0308n/scan1.tif", "the first")
         self.save("Gru\u0308n/scan2.tif", 2)
+        later_than_before(self.root / "Gru\u0308n")
         notes, found = self.notes()
         self.assertEqual([notes.is_in_a_scan(note) for note in notes.of_nothing(found)], [True])
 
