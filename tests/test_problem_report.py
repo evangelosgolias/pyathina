@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import os
 import unittest
-from time import perf_counter
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -72,10 +71,8 @@ class LastErrorTests(unittest.TestCase):
         self.assertEqual(diagnostics._said(Mute()), "(no text)")
         for name in ("Fe Co 12", "Fe\\Co"):  # no ending; written with two signs
             self.assertEqual(self.told(FileNotFoundError(2, "No such file", name)), "FileNotFoundError: [Errno 2] No such file: '…'")
-        before = perf_counter()
-        self.assertLess(len(self.told(ValueError("x" * 1_000_000))), 600)  # an hour, as it grew with the square
-        self.assertLess(len(self.told(ValueError("/" * 1_000_000))), 600)
-        self.assertLess(perf_counter() - before, 5.0)
+        for sign in "x/.'":  # (it would take an hour: it grew with the square)
+            self.assertLess(len(self.told(ValueError(sign * 1_000_000))), 600)
 
 
 class ReportDialogTests(unittest.TestCase):

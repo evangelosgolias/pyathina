@@ -336,6 +336,7 @@ class DefaultButtonTests(MainWindowTestCase):
             "PreferencesDialog": ((Preferences(),), {}),
             "FormulaDialog": (([("w1", "a"), ("w2", "b")],), {}),
             "SmoothingDialog": ((), {}),
+            "ReportDialog": ((), {}),
             "RepeatProcessingDialog": (([("a", "s", [])], [("b", "s2")]), {}),
             "SaveGraphDialog": (((), "s"), {}),
             "RegionStatisticsDialog": (("mean 1",), {}),
@@ -377,6 +378,7 @@ class DefaultButtonTests(MainWindowTestCase):
     DOES_IT = (
         "OK", "Save", "Apply", "Do It", "Shift", "Convert", "Fit all", "Make maps", "Extract", "Combine",
         "Remove", "Run", "Proceed", "Repeat on", "Save note", "Copy", "Close", "Add to My Macros",
+        "Send E-mail",
     )
 
     def _check_every_dialog(self, order: QDialogButtonBox.ButtonLayout) -> None:

@@ -1130,11 +1130,18 @@ class LinkTests(NexusFileCase):
 class ManyDatasetsTests(NexusFileCase):
     def test_the_time_grows_with_the_number_and_no_faster(self) -> None:
         # The whole file was read again for each dataset: 400 took 20 s.
-        nx.many(self.path, 1500)
-        begun = time.perf_counter()
-        browsed = load_browsable_experiment(self.path)
-        self.assertEqual(len(browsed.items()), 3000)
-        self.assertLess(time.perf_counter() - begun, 60)
+        # (Against a smaller file: how fast the machine is does not matter.)
+        def seconds(number: int) -> float:
+            path = self.folder / f"many_{number}.h5"
+            nx.many(path, number)
+            begun = time.process_time()
+            browsed = load_browsable_experiment(path)
+            taken = time.process_time() - begun
+            self.assertEqual(len(browsed.items()), 2 * number)
+            return taken
+
+        few = min(seconds(100) for _ in range(3))
+        self.assertLess(seconds(800), 24 * few)  # 8 times as many; it would be 64 times
 
     def test_the_file_is_looked_through_once(self) -> None:
         nx.many(self.path, 5)
