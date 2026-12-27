@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from pyathina.band_sharpen import METHODS, PAIRS, largest_squared_slope, preview_plane, sharpen_array
+from pyathina.band_sharpen import METHODS, PAIRS, NothingToScale, largest_squared_slope, preview_plane, sharpen_array
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
@@ -268,7 +268,8 @@ class SharpenDialog(QDialog):
         except ValueError as exc:
             self.image.clear()
             self.lbl_preview.setText(str(exc))
-            self.btn_apply.setEnabled(False)
+            # (An empty layer is no reason: the others may have something, and the calculation says if none has.)
+            self.btn_apply.setEnabled(isinstance(exc, NothingToScale))
             return
         self.btn_apply.setEnabled(True)
         self._show_note(remarks)

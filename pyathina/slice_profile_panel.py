@@ -47,7 +47,9 @@ def _graph() -> pg.PlotWidget:
     item = graph.getPlotItem()
     item.hideButtons()
     item.setMenuEnabled(False)
-    item.getAxis("left").setWidth(40)
+    axis = item.getAxis("left")
+    axis.width_is_the_least = True  # (counts above 9999 had no numbers)
+    axis.setWidth(40)
     return graph
 
 

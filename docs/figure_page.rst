@@ -77,7 +77,8 @@ What the page shows
 
 * **The same as the window**: colors, range, layer, zoom, drawings, the arrows of an
   arrow map, the axes of a graph with their titles and ticks, its frame, its legend and
-  the style of its curves.
+  the style of its curves. The **Average** line of Plot Options is not drawn, and the last
+  line says so.
 * **An image with a length on both axes has a scale bar**: your own, or one of a round
   length in a corner where you drew nothing. Other images, such as band maps, have axes.
   An image whose pixels have no size gets no scale bar, and the last line says so.

@@ -91,13 +91,19 @@ def _slope(x, y) -> np.ndarray:
         return np.diff(y) / np.diff(x)
 
 
+def _between(values) -> np.ndarray:
+    """Where the slope from each point to the next belongs: in their middle.
+    At the first of the two, scans up and down were a whole step apart."""
+    return values[:-1] + np.diff(values) / 2.0
+
+
 def transformed(x, y, modes: dict, log_x: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """The x and y drawn of a curve, before the log10 of log axes."""
     x, y = (values.astype(np.float64) if values.dtype.kind in "biu" else values for values in map(np.asarray, (x, y)))
     if modes["phasemapMode"]:
-        return y[:-1], _slope(x, y)
+        return _between(y), _slope(x, y)
     if modes["derivativeMode"] and not modes["fftMode"]:
-        return x[:-1], _slope(x, y)
+        return _between(x), _slope(x, y)
     if modes["subtractMeanMode"] and (finite := np.isfinite(y)).any():
         y = y - np.mean(y[finite])
     if modes["fftMode"]:
@@ -107,7 +113,7 @@ def transformed(x, y, modes: dict, log_x: bool = False) -> tuple[np.ndarray, np.
         if log_x:  # the constant part, at frequency 0
             x, y = x[1:], y[1:]
         if modes["derivativeMode"]:
-            x, y = x[:-1], _slope(x, y)
+            x, y = _between(x), _slope(x, y)
     return x, y
 
 
@@ -215,5 +221,21 @@ def _display_clipped(curve):
         options["clipToView"] = True
 
 
+_add_item = pg.PlotItem.addItem
+
+
+def _item_added(plot, item, *args, **kwargs) -> None:
+    """In place of pyqtgraph's addItem, which hands a new curve FFT and Subtract
+    Mean but not these two: with dy/dx on, a curve added to the graph and the
+    Average line were the signal itself among slopes."""
+    _add_item(plot, item, *args, **kwargs)
+    modes = modes_on(plot)
+    if modes["derivativeMode"] and hasattr(item, "setDerivativeMode"):
+        item.setDerivativeMode(True)
+    if modes["phasemapMode"] and hasattr(item, "setPhasemapMode"):
+        item.setPhasemapMode(True)
+
+
 def install() -> None:
     pg.PlotDataItem._getDisplayDataset = _dataset_drawn
+    pg.PlotItem.addItem = _item_added

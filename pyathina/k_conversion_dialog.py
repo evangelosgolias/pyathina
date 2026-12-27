@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.energy_calibration import energy_axis_kind, from_fermi_level
 from pyathina.image_operations import ANGLE_UNITS
-from pyathina.k_conversion import ENERGY_KINDS, KSettings, k_extent
+from pyathina.k_conversion import ENERGY_KINDS, KSettings, energy_values, k_extent
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
@@ -259,6 +259,12 @@ class KConversionDialog(QDialog):
                 doubts.append(
                     f"the second angle's axis has the unit '{other}'" if other else "the second angle's axis has no unit"
                 )
+        if settings.energy_kind != "kinetic":
+            energy = energy_values(self.stack, settings.energy_axis)
+            above = -energy if settings.energy_kind == "binding" else energy
+            # (A window around the Fermi level reaches about as far above it as below.)
+            if above.max() > -2.0 * above.min():
+                doubts.append("most energies are above the Fermi level: are they counted the other way?")
         e_low, e_high = extent["kinetic_eV"]
         k_low, k_high = extent["k"]
         text = (
@@ -266,7 +272,7 @@ class KConversionDialog(QDialog):
             f"{e_low:.5g} to {e_high:.5g} eV: k from {k_low:.3g} to {k_high:.3g} 1/Å."
         )
         if doubts:
-            text += " Check: " + "; ".join(doubts) + "."
+            text += " Check: " + "; ".join(doubts) + ("" if doubts[-1].endswith("?") else ".")
         self.lbl_reads.setText(text)
         self.lbl_reads.setStyleSheet(f"color: {tokens().danger if doubts else tokens().text};")
 

@@ -142,6 +142,16 @@ class SliceViewerTests(MainWindowTestCase):
         QTest.keyClick(high, Qt.Key.Key_Return)
         self.assertEqual(levels()[1], 15.0)
 
+    def test_the_crossing_curves_have_room_for_long_numbers(self) -> None:
+        viewer = self.view(ImageStack(2e6 * np.random.default_rng(1).random((6, 8, 9)), name="counts"))
+        viewer.btn_profiles.setChecked(True)
+        for axis, graph in viewer.panel.crossing.items():
+            left = graph.plot.getAxis("left")
+            left._updateMaxTextSize(5)
+            self.assertEqual(left.maximumWidth(), 40, axis)
+            left._updateMaxTextSize(70)  # as pyqtgraph does for a number that wide
+            self.assertGreaterEqual(left.maximumWidth(), 70, axis)
+
     def view(self, stack, layer: int = 2):
         self.item_id = self.window.add_stack_to_experiment(stack)
         self.window.display_experiment_item(self.item_id)

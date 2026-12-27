@@ -95,6 +95,7 @@ class LookAxis(pg.AxisItem):
     turned_before: bool | None = None
     _grid_asked: int | float | bool = False
     _step_drawn = 0.0
+    width_is_the_least = False  # a fixed width: longer numbers get more
     drawn: tuple = ([], [])  # the places of its ticks, and (place, text) of its numbers
 
     def __init__(self, *args, **kwargs) -> None:
@@ -151,14 +152,15 @@ class LookAxis(pg.AxisItem):
         self._update_room("Width")
 
     def _update_room(self, way: str) -> None:
-        """A fixed size is the least where something was typed: longer or
-        larger numbers stood on the title."""
+        """A fixed size is the least where something was typed (longer or larger
+        numbers stood on the title) and where the graph says so."""
         fixed = getattr(self, f"fixed{way}")
-        if self.own:
+        grows = bool(self.own) or self.width_is_the_least and way == "Width"
+        if grows:
             setattr(self, f"fixed{way}", None)
         getattr(super(), f"_update{way}")()
         setattr(self, f"fixed{way}", fixed)
-        if self.own and self.isVisible():
+        if grows and self.isVisible():
             room = max(getattr(self, f"maximum{way}")() + self._more_for_title(), fixed or 0.0)
             getattr(self, f"setMaximum{way}")(room)
             getattr(self, f"setMinimum{way}")(room)

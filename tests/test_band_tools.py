@@ -76,10 +76,10 @@ class BandToolsTests(MainWindowTestCase):
         single = SharpenDialog(ImageStack(np.zeros((1, 4, 5)), name="one"))
         self.addCleanup(single.deleteLater)
         self.assertEqual(single.cmb_along.count(), 2)
-        # A flat plane has no curvature: the preview says so, Apply waits.
+        # A flat plane has no curvature: the preview says so, and Apply does.
         single.cmb_method.setCurrentIndex(single.cmb_method.findData("curvature"))
         single.update_preview()
-        self.assertFalse(single.btn_apply.isEnabled())
+        self.assertTrue(single.btn_apply.isEnabled())
         self.assertIn("no curvature", single.lbl_preview.text())
 
     def test_the_preview_draws_uneven_energies_at_their_places(self) -> None:
@@ -155,6 +155,38 @@ class BandToolsTests(MainWindowTestCase):
         with patch.object(SharpenDialog, "exec", answer):
             self.window.run_command("second_derivative")
 
+    def test_an_empty_layer_in_the_window_does_not_stop_the_others(self) -> None:
+        """Apply was gray where the layer shown was empty; the calculation
+        gives 0 for that one, and refuses a dataset that is empty altogether."""
+        def pressed(dialog) -> QDialog.DialogCode:
+            dialog.cmb_method.setCurrentIndex(dialog.cmb_method.findData(method))
+            dialog.cmb_along.setCurrentIndex(dialog._index_of(axes))
+            dialog.update_preview()
+            self.assertIn("no curvature", dialog.lbl_preview.text())
+            self.assertTrue(dialog.btn_apply.isEnabled())
+            dialog.btn_apply.click()
+            return QDialog.DialogCode(dialog.result())
+
+        rows = np.arange(12.0)[:, None]
+        values = np.zeros((2, 12, 9)) + np.exp(-((rows - 5.0 - 0.1 * np.arange(9.0)) ** 2) / 4.0)
+        values[0] = 0.0  # no beam
+        for method, axes, suffix in (("curvature", ("y",), "curv"), ("curvature2d", ("x", "y"), "curv2d")):
+            for name, data, works in ((f"half_{suffix}", values, True), (f"empty_{suffix}", values * 0.0, False)):
+                with self.subTest(method=method, name=name):
+                    self.show(ImageStack(data, name=name))
+                    warnings: list[str] = []
+                    with patch.object(SharpenDialog, "exec", pressed), patch.object(
+                        QMessageBox, "warning", lambda *args: warnings.append(args[2])
+                    ):
+                        self.window.run_command("second_derivative")
+                    made = self.names().get(f"{name}_{suffix}")
+                    self.assertEqual((made is not None, len(warnings)), (works, not works))
+                    if works:
+                        np.testing.assert_array_equal(made.stack.data[0], 0.0)
+                        self.assertGreater(made.stack.data[1].max(), 0.01)
+                    else:
+                        self.assertIn("no curvature to scale", warnings[0])
+
     def test_a_new_dataset_or_in_place_with_a_backup(self) -> None:
         self.show(parabola_map())
         self.run_sharpen()
@@ -210,6 +242,24 @@ class BandToolsTests(MainWindowTestCase):
         self.addCleanup(flat.deleteLater)
         self.assertEqual((flat.settings().energy_axis, flat.settings().angle_axis), ("y", "x"))
         self.assertEqual(flat.cmb_second.count(), 1)
+
+    def test_the_k_dialog_doubts_energies_above_the_fermi_level(self) -> None:
+        stack = angle_scan()
+        # Of a window around the Fermi level it cannot be told, and k is the same to a thousandth.
+        for unit, ends, told in (("eV", (-6.0, 0.2), True), ("meV", (-300.0, 100.0), True), ("meV", (-48.0, 52.0), False)):
+            energy = np.linspace(*ends, 5)
+            for values, right, wrong in ((energy, "fermi", "binding"), (-energy, "binding", "fermi")):
+                scan = stack.data_array.assign_coords(z=("z", values, {"long_name": "Energy", "units": unit}))
+                dialog = KConversionDialog(ImageStack.from_xarray(scan, name="scan"))
+                self.addCleanup(dialog.deleteLater)
+                dialog.spin_photon.setValue(21.22)
+                dialog.cmb_kind.setCurrentIndex(dialog.cmb_kind.findData(right))
+                self.assertNotIn("Check", dialog.lbl_reads.text())
+                calm = dialog.lbl_reads.styleSheet()
+                dialog.cmb_kind.setCurrentIndex(dialog.cmb_kind.findData(wrong))
+                self.assertEqual("counted the other way?" in dialog.lbl_reads.text(), told)
+                self.assertEqual(dialog.lbl_reads.styleSheet() != calm, told)
+                self.assertTrue(dialog.btn_convert.isEnabled())  # only a doubt
 
     def test_convert_makes_a_dataset_on_k(self) -> None:
         self.show(angle_scan())

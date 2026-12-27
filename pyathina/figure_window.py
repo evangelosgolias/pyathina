@@ -689,6 +689,9 @@ class PanelList(QFrame):
         layout.addWidget(self.list)
         self.list.itemChanged.connect(self._ticked)
         self._entries: list[tuple] = []  # of each row: ("panel", key), ("window", w), ("graph", name) or ("", None)
+        self._refill = QTimer(self)
+        self._refill.setSingleShot(True)
+        self._refill.timeout.connect(self.refill)
 
     def open_below(self, button: QWidget) -> None:
         self.refill()
@@ -697,6 +700,11 @@ class PanelList(QFrame):
         self.move(button.mapToGlobal(QPoint(0, button.height() + 2)))
         self.show()
         self.raise_()
+
+    def refill_soon(self) -> None:
+        """When the click that changed the page has ended: until then Qt goes
+        on with the row that was clicked."""
+        self._refill.start(0)
 
     def refill(self) -> None:
         figure = self.figure
@@ -754,8 +762,7 @@ class PanelList(QFrame):
                 self.figure.add_graph(what)
         elif key:
             self.figure.remove_panel(key)
-        # Not while the list still tells of this one.
-        QTimer.singleShot(0, lambda: None if sip.isdeleted(self) else self.refill())
+        self.refill_soon()
 
 
 # --------------------------------------------------------------- small dialogs
@@ -1069,7 +1076,7 @@ class FigureWindow(QMainWindow):
         self._say_facts()
         self.view.update()
         if self.panel_list.isVisible():
-            self.panel_list.refill()
+            self.panel_list.refill_soon()
         if self.axis_dialog is not None:
             if self.axis_dialog.look.there():
                 self.axis_dialog.look.changed.emit()

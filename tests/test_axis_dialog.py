@@ -800,6 +800,34 @@ class DefaultTests(GraphCase):
             self.assertEqual(self.saved().graph_look.state(), {"legend_shown": True})
 
 
+class LogNumbersTests(GraphCase):
+    def test_a_log_axis_over_little_has_numbers(self) -> None:
+        for low, high, scale in ((1.05, 1.85, 1.0), (12000.0, 19000.0, 1.0), (1.0, 1.9, 1.0), (1.05, 1.85, 2.0)):
+            window = self.line()
+            x = np.arange(40.0)
+            window.set_profile(x, np.linspace(low, high, 40), 0.0, "Fe", ((0.0, 0.0), (39.0, 0.0)), 1, x_label="distance (px)")
+            window.plot_widget.getPlotItem().ctrl.logYCheck.setChecked(True)
+            axis = window.graph_look.axes["left"]
+            axis.setScale(scale)
+            settle(20)
+            view = axis.range
+            (step, places), = axis.tickValues(*view, 300)
+            numbers = [float(text) for text in axis.tickStrings(places, scale, step)]
+            self.assertGreater(len(numbers), 1)
+            np.testing.assert_allclose(numbers, 10.0 ** np.array(places) * scale)
+            np.testing.assert_allclose(np.diff(numbers), step)
+            upwards = sorted(drawn_numbers(axis))
+            self.assertGreater(len(upwards), 1)
+            window.plot_widget.getPlotItem().getViewBox().invertY(True)  # from high to low: the same numbers
+            settle(20)
+            self.assertEqual(sorted(drawn_numbers(axis)), upwards)
+            # Over more they are 1, 2, 3 … as before.
+            levels = axis.tickValues(-0.1 - np.log10(scale), 1.1 - np.log10(scale), 300)
+            shown = {float(f"{10.0**place * scale:.4g}") for _step, level in levels for place in level}
+            self.assertLessEqual({1.0, 2.0, 3.0, 9.0, 10.0}, shown)
+            self.assertEqual(axis.tickStrings([0.0], 1.0, None), ["1"])
+
+
 class ForgottenTests(GraphCase):
     def test_a_scale_brings_the_axis_back(self) -> None:
         window = self.line()

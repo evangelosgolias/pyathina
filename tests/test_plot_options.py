@@ -96,13 +96,13 @@ class CurvesDrawnTests(GraphCase):
             mean, fft, slope, phase, log_x, log_y = states
             right_x, right_y = x, y - (y.mean() if mean and not (slope and not fft) else 0.0)
             if phase:
-                right_x, right_y = y[:-1], np.diff(y) / 0.5
+                right_x, right_y = (y[:-1] + y[1:]) / 2, np.diff(y) / 0.5
             else:
                 if fft:
                     right_x, right_y = np.fft.rfftfreq(64, 0.5), np.abs(np.fft.rfft(right_y)) / 64
                     right_x, right_y = right_x[log_x:], right_y[log_x:]
                 if slope:
-                    right_x, right_y = right_x[:-1], np.diff(right_y) / np.diff(right_x)
+                    right_x, right_y = (right_x[:-1] + right_x[1:]) / 2, np.diff(right_y) / np.diff(right_x)
             got_x, got_y = drawn(graph)
             with np.errstate(divide="ignore", invalid="ignore"):
                 right_x, right_y = (
@@ -112,6 +112,27 @@ class CurvesDrawnTests(GraphCase):
             np.testing.assert_allclose(got_x, right_x, atol=1e-9, err_msg=str(states))
             if not log_y:  # (the log10 of what is 0 but for rounding is any)
                 np.testing.assert_allclose(got_y, right_y, atol=1e-9, err_msg=str(states))
+
+    def test_a_slope_is_drawn_between_its_two_points(self) -> None:
+        x = np.concatenate([np.arange(700.0, 710.0, 0.5), np.arange(710.0, 720.0, 0.2)])
+        for energy in (x, x[::-1]):  # a scan up and one down: the same line
+            graph = self.saved(energy, (energy - 708.0) ** 2)
+            options(graph).derivativeCheck.setChecked(True)
+            got_x, got_y = drawn(graph)
+            np.testing.assert_allclose(got_y, 2.0 * (got_x - 708.0), atol=1e-6)
+            graph = self.saved(energy, 3.0 * energy)
+            options(graph).phasemapCheck.setChecked(True)
+            np.testing.assert_allclose(drawn(graph)[0], 1.5 * (energy[:-1] + energy[1:]))
+
+    def test_a_curve_added_to_a_graph_of_slopes(self) -> None:
+        x = np.arange(10.0)
+        for box in ("derivativeCheck", "phasemapCheck"):
+            window = self.line(x, 2.0 * x)
+            getattr(options(window), box).setChecked(True)
+            window.add_dropped_profile("w", "w2", x, 3.0 * x + 5.0, unit="px", label="distance (px)")
+            np.testing.assert_allclose(window._dropped_profiles[0]["curve"].getData()[1], 3.0, err_msg=box)
+            getattr(options(window), box).setChecked(False)
+            np.testing.assert_allclose(window._dropped_profiles[0]["curve"].getData()[1], 3.0 * x + 5.0)
 
     def test_an_older_pyqtgraph(self) -> None:
         """pyqtgraph 0.13 is allowed. Its transform is a method of a curve, and
@@ -407,6 +428,20 @@ class AverageTests(GraphCase):
         np.testing.assert_allclose(self.average(plot)[1], 0.0)
         plot.clear()
         self.assertEqual(plot.items, [])
+
+    def test_of_slopes(self) -> None:
+        x = self.X
+        _window, plot = self.averaged((x, x + 15.0), (x, 3.0 * x + 1000.0))
+        for box in ("derivativeCheck", "phasemapCheck"):
+            for average_first in (True, False):
+                plot.ctrl.averageGroup.setChecked(average_first)
+                getattr(plot.ctrl, box).setChecked(True)
+                plot.ctrl.averageGroup.setChecked(True)
+                (_count, line), = plot.avgCurves.values()
+                np.testing.assert_allclose(line.getData()[1], 2.0, err_msg=box)
+                getattr(plot.ctrl, box).setChecked(False)
+                (_count, line), = plot.avgCurves.values()
+                np.testing.assert_allclose(line.getData()[1], 2.0 * x + 507.5)
 
     def test_field_loops(self) -> None:
         field = np.concatenate((np.linspace(-5.0, 5.0, 21), np.linspace(5.0, -5.0, 21)))

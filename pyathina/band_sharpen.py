@@ -49,6 +49,10 @@ _DIMENSION = {"z": 0, "y": 1, "x": 2}
 PAIRS = (("x", "y"), ("x", "z"), ("y", "z"))
 
 
+class NothingToScale(ValueError):
+    """The values do not change: they have no curvature."""
+
+
 def box_smooth(values: np.ndarray, axes: tuple[int, ...], width: int, times: int) -> np.ndarray:
     """A box mean of ``width`` pixels, ``times`` times, along each of
     ``axes`` (width 1: nothing)."""
@@ -267,7 +271,7 @@ def sharpen_array(
             if c0 is None:
                 c0 = _flat_layers_kept(float(factor) * largest_of(first**2))
             if not np.all(c0 > 0.0):
-                raise ValueError("The data do not change along this axis: there is no curvature to scale.")
+                raise NothingToScale("The data do not change along this axis: there is no curvature to scale.")
             result = second / (c0 + first**2) ** 1.5
     else:
         a, b = axes
@@ -286,7 +290,7 @@ def sharpen_array(
             if c0 is None:
                 c0 = _flat_layers_kept(float(factor) * largest_of(fa**2 + fb**2))
             if not np.all(c0 > 0.0):
-                raise ValueError("The data do not change over these axes: there is no curvature to scale.")
+                raise NothingToScale("The data do not change over these axes: there is no curvature to scale.")
             c = 1.0 / c0
             result = ((1.0 + c * fa**2) * fbb - 2.0 * c * fa * fb * fab + (1.0 + c * fb**2) * faa) / (
                 1.0 + c * fa**2 + c * fb**2

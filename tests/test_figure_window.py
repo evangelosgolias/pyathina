@@ -22,10 +22,10 @@ use_isolated_settings()
 import h5py
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QImage, QMouseEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QStyle, QStyleOptionViewItem
 
 from pyathina import command_search, journals, theme
 from pyathina.app_figures import names_of_options, quantity_of
@@ -43,6 +43,7 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     detect_image_edges,
     fft_magnitude_stack,
+    normalize_stack_by_image,
     threshold_image_stack,
 )
 from pyathina.models import ImageStack
@@ -646,6 +647,15 @@ class NamesTests(FigureTestCase):
         ):
             self.assertEqual(made.data_array.attrs["long_name"], name)
         self.assertEqual(stack.data_array.attrs["long_name"], "optical density")
+        # A mask of a significance is none: the angle histogram took 99 for
+        # its limit, and no pixel of 0 and 1 reaches that.
+        fitted = stack_of(self.rng.random((2, 20, 20)), quantity="XMLD significance")
+        mask = threshold_image_stack(fitted, method="manual", threshold=0.5).data_array.attrs
+        self.assertNotIn("quantity", mask)
+        self.assertEqual(mask["long_name"], "mask")
+        normalised = normalize_stack_by_image(fitted, stack_of(np.full((1, 20, 20), 2.0))).data_array.attrs
+        self.assertNotIn("quantity", normalised)
+        self.assertEqual(fitted.data_array.attrs["quantity"], "XMLD significance")
         self.assertNotIn("long_name", sharpen_stack(stack_of(np.eye(9)), "second", ("x",)).data_array.attrs)
 
     def test_a_scaled_line_profile_with_plot_options_shows_the_same_part(self) -> None:
@@ -704,6 +714,16 @@ class NamesTests(FigureTestCase):
             figure.set_word(key, word, "Mine")
         self.assertFalse(any("no name" in problem for problem in figure.problems()))
         self.assertEqual(names_of_options({"fftCheck"}, "k (1/Å)", "I")["bottom"], "Frequency (Å)")
+
+    def test_the_average_line_is_said_to_be_missing(self) -> None:
+        graph = self.graph("C+", "C-")
+        figure = self.figure()
+        figure._timer.stop()
+        average = graph.plot_widget.getPlotItem().ctrl.averageGroup
+        for on in (True, False):
+            average.setChecked(on)
+            figure.look_again(at_once=True)
+            self.assertEqual(any("Average line" in problem for problem in figure.problems()), on)
 
     def test_the_key_of_a_phase_has_its_words(self) -> None:
         y, x = np.mgrid[:32, :32]
@@ -1100,6 +1120,38 @@ class EditingTests(FigureTestCase):
         figure.panel_list.refill()
         self.assertEqual(list(rows())[:2], ["In the figure", "a   (a)"])
         self.assertTrue(figure.panel_list.isVisible())
+
+    def test_a_click_on_the_box_or_the_name_in_the_panels_list(self) -> None:
+        # The list was filled anew in the middle of a click on a box, and the
+        # row that was clicked was gone when Qt told of it.
+        self.image("a"), self.image("b", place=(600, 0))
+        figure = self.figure()
+        figure.panel_list.open_below(figure.btn_panels)
+        rows = figure.panel_list.list
+
+        def click(name: str, on_box: bool) -> None:
+            item = next(rows.item(n) for n in range(rows.count()) if rows.item(n).text().split("   ")[0] == name)
+            place = rows.visualItemRect(item)
+            option = QStyleOptionViewItem()
+            rows.initViewItemOption(option)
+            option.features = QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator | QStyleOptionViewItem.ViewItemFeature.HasDisplay
+            option.text = item.text()
+            option.rect = place
+            box = rows.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, rows)
+            QTest.mouseClick(
+                rows.viewport(), Qt.MouseButton.LeftButton, pos=box.center() if on_box else QPoint(place.right() - 30, place.center().y())
+            )
+
+        failed = []
+        with patch("sys.excepthook", lambda *error: failed.append(error[1])):
+            for on_box in (True, False):
+                for shown in (["a"], ["a", "b"]):
+                    with self.subTest(on_box=on_box, shown=shown):
+                        click("b", on_box)
+                        self.assertEqual([panel.name for panel in figure.page.panels()], shown)
+                        wanted = "b   (b)" if "b" in shown else "b"
+                        self.assertTrue(self._wait_until(lambda: wanted in [rows.item(n).text() for n in range(rows.count())]))
+        self.assertEqual(failed, [])
 
     def test_a_panel_added_to_a_page_arranged_by_hand(self) -> None:
         figure = self.four()

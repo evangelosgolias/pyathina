@@ -65,6 +65,7 @@ VIEW_FIGURES = "View > Figures"
 # What a graph's right-click menu makes of its curves (pyqtgraph's Plot Options).
 _GRAPH_OPTIONS = (
     "logXCheck", "logYCheck", "fftCheck", "derivativeCheck", "phasemapCheck", "subtractMeanCheck",
+    "averageGroup",
 )
 _ASYMMETRIES = frozenset({
     "xmcd", "interactive_xmcd", "two_layer_xmcd", "split_stack_xmcd", "random_sample_xmcd", "xmcd_combinations",
@@ -943,6 +944,8 @@ class FiguresMixin:
             if entry.get("visible", True):
                 add(f"curve:{key}", typed.names.get(own, entry["name"]), entry["curve"], f"dropped:{number}", own in typed.names)
         plot = window.plot_widget.getPlotItem()
+        if plot.ctrl.averageGroup.isChecked():
+            window.figure_notes.append("its Average line is not drawn here")
         words = {}
         known = quantity_known(item)
         result = (get_analysis_metadata(item) or {}).get("result") or {}

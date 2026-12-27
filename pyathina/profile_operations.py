@@ -10,8 +10,9 @@ from functools import reduce
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QAction
+from PyQt6.QtGui import QAction, QFontMetricsF
 from PyQt6.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QComboBox,
@@ -31,7 +32,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyathina.energy_calibration import energy_axis_kind, unlike_energies, without_accents
-from pyathina.formatting import axis_unit, in_units, one_unit_missing, same_unit, typed_list, unlike_units_text
+from pyathina.formatting import axis_unit, in_units, number_texts, one_unit_missing, same_unit, typed_list, unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.graph_axis import LookAxis
 from pyathina.info_cursor import from_view, log_axes, to_view
@@ -116,8 +117,46 @@ class _ProfileAxisItem(LookAxis):
     # What the values of the data themselves are multiplied by; ``scale`` is
     # for what is drawn, which may be their Fourier transform or derivative.
     data_scale = 1.0
+    _log_step = 0.0  # between the numbers of a log axis over little; 0: pyqtgraph's own
 
     def tickValues(self, minVal, maxVal, size):
+        levels = self._usual_ticks(minVal, maxVal, size)
+        self._log_step = 0.0
+        if self.logMode and len({round(value, 9) for _spacing, values in levels for value in values}) < 2:
+            return self._ticks_between_decades(minVal, maxVal, size) or levels
+        return levels
+
+    def _ticks_between_decades(self, first: float, last: float, size: float) -> list:
+        """Numbers in equal steps (1.2, 1.4 …) on a log axis that shows less
+        than two of 1, 2, 3 … 10, 20, as a figure page has them: pyqtgraph
+        wrote none, or a single one."""
+        scale, best = float(self.scale), []
+        first, last = sorted((first, last))  # (an axis from high to low)
+        if last - first > 2.0 or max(abs(first), abs(last)) > 290.0 or not scale > 0.0:
+            return []
+        low, high = 10.0**first * scale, 10.0**last * scale
+        if not high > low:
+            return []
+        metrics = QFontMetricsF(self.style["tickFont"] or QApplication.font())
+        largest = math.floor(math.log10(high - low))
+        for step in (digit * 10.0**power for power in range(largest, largest - 3, -1) for digit in (5, 2, 1)):
+            values = [n * step for n in range(max(1, math.ceil(low / step)), math.floor(high / step) + 1)]
+            places = [math.log10(value / scale) for value in values]
+            texts = number_texts(values, step)
+            room = max((metrics.horizontalAdvance(text) if self.level else metrics.height() for text in texts), default=0.0)
+            apart = min((after - before for before, after in zip(places, places[1:])), default=math.inf)
+            if len(values) > 7 or apart / (last - first) * size < 1.2 * room:
+                break
+            if len(values) > 1:
+                best, self._log_step = [(step, places)], step
+        return best
+
+    def tickStrings(self, values, scale, spacing):
+        if self.logMode and self._log_step:
+            return number_texts([10.0**value * scale for value in values], self._log_step)
+        return super().tickStrings(values, scale, spacing)
+
+    def _usual_ticks(self, minVal, maxVal, size):
         """On a log axis a scale moves the ticks; pyqtgraph multiplies the
         log10 by it, so nearly all of them were gone."""
         scale = float(self.scale)
