@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from pyathina.export_dialogs import file_name, may_export_to, source_files_above
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.formatting import axis_unit, compact_number
+from pyathina.measurement_marks import NO_DISTANCE, mark_units, mark_values
 from pyathina.graph_look import GraphLook
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.info_cursor import (
@@ -798,25 +799,25 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
 
     def distance_measurement_values(self) -> dict:
         first, second = self._distance_measurement.points()
-        dx = float(second[0] - first[0])
-        dy = float(second[1] - first[1])
-        distance = float(np.hypot(dx, dy))
         return {
             "first": first,
             "second": second,
-            "raw_dx": dx,
-            "raw_dy": dy,
-            "raw_distance": distance,
-            "scaled_dx": dx * self._measurement_scale,
-            "scaled_dy": dy * self._measurement_scale,
-            "scaled_distance": distance * self._measurement_scale,
+            **mark_values(
+                [first, second], self._measurement_scale, self._measurement_two_pi, self.measurement_units()
+            ),
         }
+
+    def measurement_units(self) -> str:
+        """The units of distances on the plane (mark_units)."""
+        return mark_units(axis_unit(self._x_label), axis_unit(self._y_label))
 
     def set_measurement_scale(self, known_distance: float) -> None:
         values = self.distance_measurement_values()
         raw_distance = values["raw_distance"]
         if raw_distance <= 0.0:
             raise ValueError("The two cursors must be at different positions.")
+        if np.isnan(raw_distance):
+            raise ValueError(NO_DISTANCE)
         value = float(known_distance)
         if not np.isfinite(value) or value <= 0.0:
             raise ValueError("Scale distance must be a positive number.")

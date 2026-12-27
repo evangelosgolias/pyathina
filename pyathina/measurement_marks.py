@@ -36,11 +36,15 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from pyathina.formatting import no_unit, same_unit, unit_inverted
+from pyathina.formatting import in_units, no_unit, same_unit, unit_inverted
 
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 MARK_KINDS = ("distance", "angle")
 MARK_COLORS = {"distance": "#00838f", "angle": "#d81b60"}
+NO_DISTANCE = (
+    "The two axes have different units, so there is no distance between the cursors. "
+    "Put them level or upright."
+)
 # The look of a mark, on top of the drawing layer's default style: line =
 # the mark and its label's text, fill = the box behind the label.
 MARK_STYLE = {
@@ -74,12 +78,55 @@ def format_number(value) -> str:
     return "∞" if not math.isfinite(number) else f"{number:.7g}"
 
 
+class UnlikeUnits(str):
+    """The unit of distances on an image whose x and y are in different
+    units: that of x when y converts to it (µm and nm), else none (deg and
+    eV). A plain unit is that of both axes."""
+
+    x: str  # the axes' own units
+    y: str
+    y_factor: float | None  # turns a y value into the unit of x; None: cannot
+
+
+def xy_units(stack) -> list[str]:
+    """The units of the x and y axes of an image."""
+    return [stack.axis_units(axis).strip() for axis in "xy"]
+
+
 def mark_units(x_units: str, y_units: str) -> str:
-    """The units of distances on the image: the axes' when both agree."""
+    """The units of distances on the image: the axes' when both agree, else
+    :class:`UnlikeUnits`, with those of both."""
     x_units, y_units = str(x_units or "").strip(), str(y_units or "").strip()
-    if not same_unit(x_units, y_units):
-        return ""
-    return y_units if no_unit(x_units) else x_units
+    if same_unit(x_units, y_units):
+        return y_units if no_unit(x_units) else x_units
+    factor = in_units(1.0, y_units, x_units)
+    units = UnlikeUnits("" if factor is None else x_units)
+    units.x, units.y = ("" if no_unit(unit) else unit for unit in (x_units, y_units))
+    units.y_factor = None if factor is None else float(factor)
+    return units
+
+
+def _across(units: str) -> bool:
+    """Whether the axes have units that do not convert: a line across both
+    has no distance."""
+    return getattr(units, "y_factor", 1.0) is None
+
+
+def mark_distance(first, second, units: str = "") -> float:
+    """The distance between two points in ``units`` (:func:`mark_units`);
+    nan for a slanted line where x and y do not convert to each other. A
+    level or upright one is in the unit of its own axis there."""
+    dx, dy = float(second[0]) - float(first[0]), float(second[1]) - float(first[1])
+    if not _across(units):
+        return float(math.hypot(dx, dy * getattr(units, "y_factor", 1.0)))
+    return max(abs(dx), abs(dy)) if dx == 0.0 or dy == 0.0 else math.nan
+
+
+def _own_units(values: dict, units: str) -> tuple[str, str, str]:
+    """The units of the distance, of Δx and of Δy in ``scaled_*``."""
+    if not _across(units):
+        return str(units), str(units), str(units)
+    return units.y if values["raw_dx"] == 0.0 else units.x, units.x, units.y
 
 
 def scaled_units(units: str, scale_factor: float) -> str:
@@ -93,20 +140,25 @@ def reciprocal_units(units: str) -> str:
     return unit_inverted(units) or (f"{units}⁻¹" if units else "")
 
 
-def mark_values(points, scale_factor: float = 1.0, two_pi: bool = False) -> dict:
+def mark_values(points, scale_factor: float = 1.0, two_pi: bool = False, units: str = "") -> dict:
     """Distances between the first two points and the angle at the third.
 
     ``raw_*`` are in axis units, ``scaled_*`` times ``scale_factor`` (Set
     scale…), ``reciprocal_*`` 1/scaled (2π/scaled with ``two_pi``; ∞ for
     0). ``angle_degrees`` is the angle at the corner between the first and
     the second point (None without a corner or when it is undefined).
+    ``units`` (:func:`mark_units`): with y in another unit than x, the
+    distances, ``scaled_dy`` and the angle are of both in the unit of x;
+    where they do not convert, a slanted distance is nan and an angle None.
     """
     pts = [(float(point[0]), float(point[1])) for point in points]
     first, second = pts[0], pts[1]
     corner = pts[2] if len(pts) > 2 else None
     dx = second[0] - first[0]
     dy = second[1] - first[1]
-    raw_distance = float(math.hypot(dx, dy))
+    raw_distance = mark_distance(first, second, units)
+    y_factor = getattr(units, "y_factor", 1.0)
+    scaled_dy = dy if y_factor is None else dy * y_factor
     scale = float(scale_factor)
     factor = 2.0 * math.pi if two_pi else 1.0
 
@@ -115,9 +167,9 @@ def mark_values(points, scale_factor: float = 1.0, two_pi: bool = False) -> dict
         return float("inf") if value == 0.0 else factor / abs(value)
 
     angle = None
-    if corner is not None:
-        first_vector = np.subtract(first, corner)
-        second_vector = np.subtract(second, corner)
+    if corner is not None and y_factor is not None:
+        first_vector = np.subtract(first, corner) * (1.0, y_factor)
+        second_vector = np.subtract(second, corner) * (1.0, y_factor)
         denominator = float(
             np.linalg.norm(first_vector) * np.linalg.norm(second_vector)
         )
@@ -132,10 +184,10 @@ def mark_values(points, scale_factor: float = 1.0, two_pi: bool = False) -> dict
         "raw_dy": dy,
         "raw_distance": raw_distance,
         "scaled_dx": dx * scale,
-        "scaled_dy": dy * scale,
+        "scaled_dy": scaled_dy * scale,
         "scaled_distance": raw_distance * scale,
         "reciprocal_dx": inverse(dx * scale),
-        "reciprocal_dy": inverse(dy * scale),
+        "reciprocal_dy": inverse(scaled_dy * scale),
         "reciprocal_distance": inverse(raw_distance * scale),
         "angle_degrees": angle,
     }
@@ -148,15 +200,54 @@ def default_prefix(kind: str, space: str) -> str:
     return "R" if space == "reciprocal" else "D"
 
 
-def value_text(kind: str, values: dict, space: str, units: str) -> str:
-    """The value of a mark with its unit: ``5 µm``, ``0.2 µm⁻¹``, ``90°``."""
+def _with_unit(value: float, unit: str) -> str:
+    return "undefined" if math.isnan(value) else format_number(value) + (f" {unit}" if unit else "")
+
+
+def value_text(
+    kind: str, values: dict, space: str, units: str, scale_factor: float = 1.0, two_pi: bool = False
+) -> str:
+    """The value of a mark with its unit: ``5 µm``, ``0.2 µm⁻¹``, ``90°``;
+    its Δx and Δy where it has no distance."""
     if kind == "angle":
         angle = values.get("angle_degrees")
         return "undefined" if angle is None else f"{float(angle):.6g}°"
     reciprocal = space == "reciprocal"
-    value = values["reciprocal_distance" if reciprocal else "scaled_distance"]
-    unit = reciprocal_units(units) if reciprocal else units
-    return format_number(value) + (f" {unit}" if unit else "")
+    form = "reciprocal" if reciprocal else "scaled"
+    own = [scaled_units(unit, scale_factor) for unit in _own_units(values, units)]
+    if reciprocal:
+        own = [reciprocal_units(unit) for unit in own]
+    if not math.isnan(values[f"{form}_distance"]):
+        return _with_unit(values[f"{form}_distance"], own[0])
+    over = ("2π/" if two_pi else "1/") if reciprocal else ""
+    return ", ".join(
+        f"{over}Δ{axis} = {_with_unit(values[f'{form}_d{axis}'], unit)}" for axis, unit in zip("xy", own[1:])
+    )
+
+
+def report_lines(
+    values: dict, units: str, scale_factor: float, reciprocal: bool, two_pi: bool, *, bare: bool = False
+) -> list[str]:
+    """The report of Measure: the distance, Δx and Δy along the axes, then
+    scaled or inverted. ``bare``: without the units."""
+    distance_unit, x_unit, y_unit = _own_units(values, units)
+    own = distance_unit, getattr(units, "x", x_unit), getattr(units, "y", y_unit)
+    lines = ["Original axes:"] + [
+        f"  {name} = {_with_unit(values[f'raw_{key}'], '' if bare else unit)}"
+        for name, key, unit in zip(("distance", "Δx", "Δy"), ("distance", "dx", "dy"), own)
+    ]
+    form, letter = ("reciprocal", "R") if reciprocal else ("scaled", "D")
+    lines.append(
+        f"Reciprocal scale ({'2π/' if two_pi else '1/'}distance):" if reciprocal else "Scaled direct distance:"
+    )
+    for name, key, unit in zip(
+        ("distance", "horizontal", "vertical"), ("distance", "dx", "dy"), (distance_unit, x_unit, y_unit)
+    ):
+        unit = "" if bare else scaled_units(unit, scale_factor)
+        lines.append(
+            f"  {letter} {name} = " + _with_unit(values[f"{form}_{key}"], reciprocal_units(unit) if reciprocal else unit)
+        )
+    return lines
 
 
 def mark_labels(record: dict, units: str) -> tuple[str, str]:
@@ -165,14 +256,14 @@ def mark_labels(record: dict, units: str) -> tuple[str, str]:
     kind = "angle" if record.get("kind", record.get("type")) == "angle" else "distance"
     space = "reciprocal" if record.get("space") == "reciprocal" else "direct"
     scale = _scale(record.get("scale_factor"))
-    values = mark_values(
-        record["points"],
-        scale,
-        bool(record.get("inverse_two_pi", False)),
-    )
-    text = value_text(kind, values, space, scaled_units(units, scale))
-    prefix = str(record.get("name") or "").strip() or default_prefix(kind, space)
-    if prefix:
+    two_pi = bool(record.get("inverse_two_pi", False))
+    values = mark_values(record["points"], scale, two_pi, units)
+    text = value_text(kind, values, space, units, scale, two_pi)
+    name = str(record.get("name") or "").strip()
+    prefix = name or default_prefix(kind, space)
+    if kind == "distance" and math.isnan(values["raw_distance"]):
+        value_label = f"{name}: {text}" if name else text
+    elif prefix:
         value_label = f"{prefix} = {text}"
     else:
         value_label = "Angle undefined" if text == "undefined" else text
@@ -266,7 +357,7 @@ def drawing_to_mark(record: dict, units: str) -> dict:
     fields = mark_fields(record)
     label, value_label = mark_labels(record, units)
     values = mark_values(
-        record["points"], fields["scale_factor"], fields["inverse_two_pi"]
+        record["points"], fields["scale_factor"], fields["inverse_two_pi"], units
     )
     style = dict(record.get("style") or {})
     return {

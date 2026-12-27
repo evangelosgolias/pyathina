@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from pyathina.models import ImageStack
 from pyathina.scripting import image_axes_change
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, set_scaling
 
 
 def image(name: str = "img", layers: int = 1, ny: int = 40, nx: int = 60) -> ImageStack:
@@ -87,6 +87,89 @@ class DrawingsFollowTests(MainWindowTestCase):
             self.assertEqual([point[0] for point in mark["points"]], [105000.0, 117000.0])
             self.assertEqual(layer.mark_label(mark), "D = 12000 nm")
             self.assertEqual(self.text_at(window), [117000.0, 60000.0])
+
+    def test_a_scale_bar_keeps_its_length_in_another_unit(self) -> None:
+        # A bar of 2 µm was one of "2 nm" (or 500 nm one of "500 µm") once
+        # the axes of the same image were given in the other unit.
+        item_id, first, second = self.shown(image("scan"), second=True)
+        self.draw(first)
+        self.draw(second)
+        item = self.window.experiment.get(item_id)
+        with patch("pyathina.saved_graphs.ask_graph_name", return_value="kept"):
+            self.window.save_graph(first)
+        figure = self.window.new_figure()
+        self.addCleanup(figure.close)
+        in_nm = lambda: set_scaling(self.window, item, (100000.0, 129500.0), (50000.0, 69500.0), unit="nm")
+        in_um = lambda: set_scaling(self.window, item, (100.0, 129.5), (50.0, 69.5))
+
+        def bars() -> list[float]:
+            QApplication.processEvents()
+            figure.look_again(at_once=True)
+            return [
+                *(record["length"] for window in (first, second) for record in window.viewer.drawing_layer.records()
+                  if record["kind"] == "scalebar"),
+                *(panel.drawn.bar_length for panel in figure.laid.panels),
+            ]
+
+        self.assertEqual(bars(), [2.0] * 4)
+        in_nm()
+        self.assertEqual(bars(), [2000.0] * 4)
+        again = self.window.recreate_saved_graph("kept")
+        self.assertEqual([one["length"] for one in again.viewer.drawing_layer.records() if one["kind"] == "scalebar"], [2000.0])
+        again.close()
+        in_um()
+        self.assertEqual(bars(), [2.0] * 4)
+        self.console('SetScale/P x 100000,500,"nm", scan')
+        self.assertEqual(bars(), [2000.0] * 4)
+        # Calibrated anew in the same unit, or an axis that was in no unit of
+        # length: the number stays, as the bar shows the new scale.
+        set_scaling(self.window, item, (0.0, 59.0), (0.0, 39.0), unit="nm")
+        self.assertEqual(bars(), [2000.0] * 4)
+        set_scaling(self.window, item, (0.0, 118.0), (0.0, 78.0), unit="px")
+        self.assertEqual(bars(), [2000.0] * 4)
+
+    def test_a_scale_bar_on_a_figure_page_whose_window_is_closed(self) -> None:
+        item_id, window, _other = self.shown(image("scan"))
+        self.draw(window)
+        figure = self.window.new_figure()
+        self.addCleanup(figure.close)
+        window.close()
+        for one, unit, length in ((1000.0, "nm", 2000.0), (1.0, "µm", 2.0)):
+            scales = (100.0 * one, 129.5 * one), (50.0 * one, 69.5 * one)
+            set_scaling(self.window, self.window.experiment.get(item_id), *scales, unit=unit)
+            QApplication.processEvents()
+            figure.look_again(at_once=True)
+            self.assertEqual([panel.drawn.bar_length for panel in figure.laid.panels], [length])
+
+    def test_a_scale_bar_keeps_its_number_when_the_unit_alone_is_put_right(self) -> None:
+        # The numbers of the axes stay and are nm, not µm: the bar of 2 covers
+        # the same pixels and shows the new scale. As 2000 nm it was 68 times
+        # as wide as its image, and 2000 µm once the unit was changed back
+        # with the window closed.
+        item_id, first, second = self.shown(image("scan"), second=True)
+        self.draw(first)
+        self.draw(second)
+        with patch("pyathina.saved_graphs.ask_graph_name", return_value="kept"):
+            self.window.save_graph(first)
+        figure = self.window.new_figure()
+        self.addCleanup(figure.close)
+
+        def scaled(unit: str, windows=()) -> list[float]:
+            set_scaling(self.window, self.window.experiment.get(item_id), (100.0, 129.5), (50.0, 69.5), unit=unit)
+            QApplication.processEvents()
+            figure.look_again(at_once=True)
+            return [
+                *(record["length"] for window in windows for record in window.viewer.drawing_layer.records()
+                  if record["kind"] == "scalebar"),
+                *(panel.drawn.bar_length for panel in figure.laid.panels),
+            ]
+
+        self.assertEqual(scaled("nm", (first, second)), [2.0] * 4)
+        again = self.window.recreate_saved_graph("kept")
+        self.assertEqual([one["length"] for one in again.viewer.drawing_layer.records() if one["kind"] == "scalebar"], [2.0])
+        for window in (again, first, second):
+            window.close()
+        self.assertEqual(scaled("µm"), [2.0] * 2)
 
     def test_undo_of_setscale_brings_the_second_windows_drawing_back(self) -> None:
         item_id, first, second = self.shown(image(), second=True)

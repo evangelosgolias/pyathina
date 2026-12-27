@@ -89,6 +89,37 @@ class ValueTests(unittest.TestCase):
         self.assertEqual(mark_units("nm", " nm"), "nm")
         self.assertEqual(mark_units("nm", "eV"), "")
 
+    def test_y_in_another_unit_of_length_is_converted(self) -> None:
+        # 5 µm were 4000.001, and 45° were 89.94° (2026-12-27).
+        units = mark_units("µm", "nm")
+        values = mark_values([[0.0, 0.0], [3.0, 4000.0]], units=units)
+        self.assertAlmostEqual(values["raw_distance"], 5.0)
+        self.assertEqual((values["raw_dx"], values["raw_dy"]), (3.0, 4000.0))
+        self.assertAlmostEqual(values["scaled_dy"], 4.0)
+        self.assertAlmostEqual(values["reciprocal_distance"], 0.2)
+        angle = mark_values([[1.0, 1000.0], [1.0, 0.0], [0.0, 0.0]], units=units)["angle_degrees"]
+        self.assertAlmostEqual(angle, 45.0)
+        mark = {"kind": "distance", "points": [[0.0, 0.0], [3.0, 4000.0]]}
+        self.assertEqual(mark_labels(mark, units)[0], "D = 5 µm")
+        self.assertEqual(mark_labels({**mark, "space": "reciprocal"}, units)[0], "R = 0.2 µm⁻¹")
+
+    def test_no_distance_and_no_angle_across_angles_and_energies(self) -> None:
+        units = mark_units("deg", "eV")
+        points = [[0.0, 90.0], [3.0, 94.0], [3.0, 90.0]]
+        values = mark_values(points, units=units)
+        self.assertTrue(math.isnan(values["raw_distance"]))
+        self.assertIsNone(values["angle_degrees"])
+        mark = {"kind": "distance", "points": points[:2], "note": "here"}
+        self.assertEqual(mark_labels(mark, units)[0], "Δx = 3 deg, Δy = 4 eV  here")
+        self.assertEqual(mark_labels({**mark, "name": "gap"}, units)[1], "gap: Δx = 3 deg, Δy = 4 eV")
+        self.assertEqual(
+            mark_labels({**mark, "space": "reciprocal"}, units)[1], "1/Δx = 0.3333333 deg⁻¹, 1/Δy = 0.25 eV⁻¹"
+        )
+        self.assertEqual(mark_labels({"kind": "angle", "points": points}, units)[0], "Angle undefined")
+        # Level or upright: in the unit of its own axis, as line profiles.
+        for end, text in (([3.0, 90.0], "D = 3 deg"), ([0.0, 90.5], "D = 0.5 eV")):
+            self.assertEqual(mark_labels({"kind": "distance", "points": [[0.0, 90.0], end]}, units)[0], text)
+
 
 class LabelTests(unittest.TestCase):
     def test_direct_reciprocal_named_and_noted(self) -> None:
@@ -365,6 +396,74 @@ class MarkWindowTests(MainWindowTestCase):
         values = display.measurement_values()
         self.assertAlmostEqual(values["raw_distance"] / 5e-9, 1.0)
         self.assertAlmostEqual(values["scaled_distance"] / 6.25e-9, 1.0, places=4)
+
+    def image_with_units(self, x_units: str, y_units: str, y_end: float):
+        stack = ImageStack(np.zeros((1, 11, 11)), name="unlike").with_linear_axis_ranges(
+            x_range=(0.0, 10.0), y_range=(0.0, y_end), axis_units={"x": x_units, "y": y_units}
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window.start_active_measurement("distance")
+        return self.window.experiment.get(item_id), self.window.stack_display_windows[item_id]
+
+    def test_the_report_and_the_mark_of_unlike_axes(self) -> None:
+        _item, display = self.image_with_units("µm", "nm", 10000.0)
+        for target, point in zip(display.viewer.measurement_targets, ((1.0, 2000.0), (4.0, 6000.0))):
+            target.setPos(*point)
+        report = display.measurement_report.lbl_values.text().splitlines()
+        self.assertEqual(report[1:4], ["  distance = 5 µm", "  Δx = 3 µm", "  Δy = 4000 nm"])
+        self.assertEqual(report[5:8], ["  D distance = 5 µm", "  D horizontal = 3 µm", "  D vertical = 4 µm"])
+        self.assertEqual(display.measurement_label("distance"), "D = 5 µm")
+        self.assertEqual(display.save_measurement_mark("distance")["label"], "D = 5 µm")
+
+        _item, display = self.image_with_units("deg", "eV", 10.0)
+        for target, point in zip(display.viewer.measurement_targets, ((1.0, 2.0), (4.0, 6.0))):
+            target.setPos(*point)
+        report = display.measurement_report.lbl_values.text().splitlines()
+        self.assertEqual(report[1:4], ["  distance = undefined", "  Δx = 3 deg", "  Δy = 4 eV"])
+        self.assertEqual(display.save_measurement_mark("distance")["label"], "Δx = 3 deg, Δy = 4 eV")
+        with (
+            patch("PyQt6.QtWidgets.QInputDialog.getDouble") as ask,
+            patch("pyathina.app_measurement.QMessageBox.warning") as said,
+        ):
+            self.window.set_active_measurement_scale()
+        ask.assert_not_called()
+        self.assertIn("different units", said.call_args.args[2])
+
+    def test_a_calibrated_distance_keeps_its_value_in_another_unit(self) -> None:
+        # Set Dataset Scaling of y from nm to µm: the same place, the same value.
+        item, display = self.image_with_units("µm", "nm", 10000.0)
+        for target, point in zip(display.viewer.measurement_targets, ((1.0, 2000.0), (4.0, 6000.0))):
+            target.setPos(*point)
+        display.set_measurement_scale(50.0)
+        self.assertEqual(display.save_measurement_mark("distance")["label"], "D = 50")
+        with patch("pyathina.app_scaling.run_dialog", return_value=True), patch(
+            "pyathina.app_scaling.DatasetScalingDialog"
+        ) as dialog:
+            dialog.return_value.scaling.return_value = (
+                {"x": (0.0, 10.0), "y": (0.0, 10.0), "z": None}, {}, {"x": "µm", "y": "µm"},
+            )
+            self.window.set_item_scaling(item.item_id)
+        self.assertAlmostEqual(display.measurement_values()["scaled_distance"], 50.0)
+        [mark] = display.measurement_marks()
+        np.testing.assert_allclose(mark["points"], [[1.0, 2.0], [4.0, 6.0]])
+        self.assertAlmostEqual(mark["values"]["scaled_distance"], 50.0)
+
+    def test_a_level_line_moved_with_shift_keeps_its_distance(self) -> None:
+        # Both cursors go along: y + (new - old) was not the new y in half
+        # the moves, and "distance = undefined" stood there (2026-12-27).
+        from PyQt6.QtCore import Qt
+
+        _item, display = self.image_with_units("deg", "eV", 7.3)
+        first = display.viewer.measurement_targets[0]
+        with patch.object(QApplication, "keyboardModifiers", return_value=Qt.KeyboardModifier.ShiftModifier):
+            for point in ((1.3, 2.1), (4.7, 5.9), (2.2, 0.7), (3.9, 6.1), (1.1, 3.3), (2.6, 4.9)):
+                first.setPos(*point)
+                values = display.measurement_values()
+                self.assertEqual(values["raw_dy"], 0.0)
+                self.assertAlmostEqual(values["raw_distance"], 4.0)
+        self.assertEqual(display.measurement_label("distance"), "D = 4 deg")
 
     def test_marks_and_drawing_save_under_their_own_keys(self) -> None:
         self.window.start_active_measurement("distance")

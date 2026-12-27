@@ -119,7 +119,7 @@ from pyathina.color_wheel import (
     wheel_turn,
 )
 from pyathina.direction_maps import degrees_text, wheel_turn_fields
-from pyathina.formatting import plain_number
+from pyathina.formatting import in_units, plain_number
 from pyathina.graph_text import paint_runs, runs, runs_width
 from pyathina.measurement_marks import (
     MARK_COLORS,
@@ -130,8 +130,10 @@ from pyathina.measurement_marks import (
     default_prefix,
     is_mark,
     mark_fields,
+    mark_distance,
     mark_labels,
     mark_to_drawing,
+    mark_units,
     now_utc,
     prefix_name,
     split_records,
@@ -625,20 +627,28 @@ def _coordinate_map(old, new) -> Callable[[float], float] | None:
 coordinate_map = _coordinate_map  # for the windows' own state (Measure)
 
 
-def rescaled_drawing(attrs, old_axes, new_axes, units: str) -> dict | None:
+def rescaled_drawing(attrs, old_axes, new_axes, units, old_units=None) -> dict | None:
     """A copy of a dataset's metadata whose drawing and measurement marks
     stay on the same pixels when the x and y coordinates change from
     ``old_axes`` to ``new_axes`` (each (x values, y values)), as Set scaling
     does: points pinned to the image move to the new coordinates, and a
-    mark's value is worked out again in ``units``. None when nothing moves.
-    Scale bars keep their length: they show the new scale."""
+    mark's value is worked out again. ``units``: those of x and y
+    (xy_units); ``old_units``: those before, where they may be others. None
+    when nothing moves. Scale bars keep their length: they show the new
+    scale, in the new unit (500 nm are 0.5 µm) where the axis went over to it."""
+    x_units = (units[0] if old_units is None else old_units[0], units[0])
+    marks_in, marks_were_in = mark_units(*units), mark_units(*(old_units or units))
     records = saved_records(attrs)
-    if not any(record["pin"] == "image" for record in records):
+    goes_over = _another_length(x_units, old_axes[0], new_axes[0])
+    bars = [record for record in records if record["kind"] == "scalebar"] if goes_over else []
+    if not bars and not any(record["pin"] == "image" for record in records):
         return None
     map_x = _coordinate_map(old_axes[0], new_axes[0])
     map_y = _coordinate_map(old_axes[1], new_axes[1])
     if map_x is None or map_y is None:
         return None
+    for bar in bars:
+        bar["length"] = float(in_units(bar["length"], *x_units))
     for record in records:
         if record["pin"] != "image":
             continue
@@ -648,11 +658,30 @@ def rescaled_drawing(attrs, old_axes, new_axes, units: str) -> dict | None:
         if is_mark(record) and factor not in (None, 1.0) and len(before) > 1:
             # A mark calibrated with Set scale… keeps its value: its factor
             # (units per axis unit) follows the axis units.
-            old = math.dist(before[0][:2], before[1][:2])
-            new = math.dist(record["points"][0], record["points"][1])
+            old = mark_distance(before[0], before[1], marks_were_in)
+            new = mark_distance(record["points"][0], record["points"][1], marks_in)
             if old > 0.0 and new > 0.0 and math.isfinite(old / new):
                 record["scale_factor"] = float(factor) * old / new
-    return with_drawing(attrs, records, units)
+    return with_drawing(attrs, records, marks_in)
+
+
+def _another_length(x_units, old_x, new_x) -> bool:
+    """Whether a scale bar's number goes over from the first of two units of
+    the x axis to the second: it is another one there, and the axis went over
+    too (100 to 130 µm are 100000 to 130000 nm). Not where the unit alone was
+    put right (100 to 130, in nm and no longer in µm): the number as it is
+    leaves the bar nearer to its length on the image, and shows the new scale."""
+    factor = in_units(1.0, *x_units)
+    if factor is None or float(factor) == 1.0:
+        return False
+    old, new = (np.asarray(values, dtype=np.float64).ravel() for values in (old_x, new_x))
+    if old.size != new.size or old.size < 2:
+        return True
+    wide, now = abs(float(old[-1] - old[0])), abs(float(new[-1] - new[0]))
+    if not (math.isfinite(wide) and math.isfinite(now) and wide > 0.0 and now > 0.0):
+        return True
+    grown = math.log(now / wide)
+    return abs(math.log(float(factor)) - grown) <= abs(grown)
 
 
 def rescaled_geometry(geometry, old_axes, new_axes, axis_units=None) -> dict | None:

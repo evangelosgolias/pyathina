@@ -246,9 +246,10 @@ class TwoTargetDistanceMeasurement:
             other_x, other_y = self._last_positions[other_index]
             self._syncing = True
             try:
+                # (In this order a level or upright line stays exactly so.)
                 self.targets[other_index].setPos(
-                    other_x + new_x - old_x,
-                    other_y + new_y - old_y,
+                    new_x + (other_x - old_x),
+                    new_y + (other_y - old_y),
                 )
             finally:
                 self._syncing = False

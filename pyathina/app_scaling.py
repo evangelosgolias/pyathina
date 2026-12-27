@@ -15,7 +15,7 @@ from pyathina.experiment import DRAWING_KEY_KINDS, ExperimentItem, joined_scales
 from pyathina.image_frame import reversed_axes
 from pyathina.image_operations import append_operation_name
 from pyathina.lineprofile import scale_still_holds
-from pyathina.measurement_marks import mark_units
+from pyathina.measurement_marks import xy_units
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.ui_features import run_dialog
@@ -27,6 +27,8 @@ class ScalingMixin:
     def set_item_scaling(self, item_id: str) -> None:
         item = self.experiment.get(item_id)
         if item is None or item.kind == "backup":
+            return
+        if self._refuse_while_aligning(item, "changing its scaling"):
             return
         # 4D data: all four axes (the chunk axis t too).
         dataset = item.full_stack if item.full_stack is not None else item.profile
@@ -132,7 +134,8 @@ class ScalingMixin:
             stack.data_array.attrs,
             old_xy,
             new_xy,
-            mark_units(stack.axis_units("x"), stack.axis_units("y")),
+            xy_units(stack),
+            xy_units(self.experiment.get(item_id).full_stack),  # (not replaced yet)
         )
         if moved is not None:
             stack.data_array.attrs = moved
@@ -147,15 +150,16 @@ class ScalingMixin:
         """After _drawing_to_new_axes, with the new stack stored: every
         window of the image shows it, with what it holds on the same pixels."""
         windows = self._stack_displays_for_item(item.item_id)
+        units = [xy_units(window.stack) for window in windows]
         zoomed = [None if window.viewer.shows_whole() else window.viewer.zoomed_area() for window in windows]
         # Before the windows ask for the anchor: an axis only turned round
         # looks like rows turned round to them, and they gave it up.
         self._rescale_manual_drift(item.item_id, old_xy, new_xy)
         self._refresh_views_of_item(item)  # every window of the image
         self._profiles_to_new_axes(item.item_id, old_xy, new_xy)
-        for window, area in zip(windows, zoomed):
-            window.rescale_measurement(old_xy, new_xy)  # Measure too
-            window.rescale_own_drawing(old_xy, new_xy)  # a second window's
+        for window, area, old_units in zip(windows, zoomed, units):
+            window.rescale_measurement(old_xy, new_xy, old_units)  # Measure too
+            window.rescale_own_drawing(old_xy, new_xy, old_units)  # a second window's
             window.rescale_selections(old_xy, new_xy, area)
         self._rescale_xps_scale(item.item_id, old_xy, new_xy)
 

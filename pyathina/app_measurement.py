@@ -5,10 +5,13 @@ takes these methods from :class:`MeasurementMixin`.
 
 from __future__ import annotations
 
+import math
+
 from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
 from pyathina.drawing import length_decimals
 from pyathina.info_cursor import info_cursor_for
+from pyathina.measurement_marks import NO_DISTANCE
 from pyathina.stack_display import StackDisplayWindow
 
 
@@ -127,6 +130,9 @@ class MeasurementMixin:
                 return
             window.start_measurement(window._measurement_mode)
             current = window.measurement_values()["raw_distance"]
+        if math.isnan(current):
+            QMessageBox.warning(self, "Cannot set scale", NO_DISTANCE)
+            return
         value = self._ask_measurement_distance(between, current)
         if value is None:
             return

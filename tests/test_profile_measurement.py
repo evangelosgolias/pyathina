@@ -132,6 +132,34 @@ class ProfileMeasurementTests(unittest.TestCase):
         self.assertFalse(window._distance_measurement.targets[0].isVisible())
         self.assertFalse(window._distance_measurement.targets[1].isVisible())
 
+    def test_a_plane_of_lengths_and_energies_has_no_slanted_distance(self) -> None:
+        # hypot(3 µm, 2.5 eV) was shown as a distance of 3.905125 (2026-12-27).
+        window = LineSliceWindow()
+        self.addCleanup(window.close)
+        window.set_slice(
+            np.arange(6, dtype=float), 86.0 + np.arange(8, dtype=float), np.arange(48, dtype=float).reshape(8, 6),
+            "test", ((0.0, 0.0), (5.0, 0.0)), 1, x_label="distance (µm)", y_label="Photon energy (eV)",
+        )
+        window.start_distance_measurement()
+        first, second = window._distance_measurement.targets
+        first.setPos(1.0, 89.0)
+        second.setPos(4.0, 91.5)
+        values = window.distance_measurement_values()
+        self.assertTrue(np.isnan(values["raw_distance"]))
+        self.assertEqual((values["raw_dx"], values["raw_dy"]), (3.0, 2.5))
+        with self.assertRaisesRegex(ValueError, "different units"):
+            window.set_measurement_scale(1.0)
+        second.setPos(4.0, 89.0)  # level: along the distance
+        self.assertEqual(window.distance_measurement_values()["raw_distance"], 3.0)
+        # Moved with Shift, both go along and the line stays level: it had
+        # no distance after half of such moves.
+        with patch.object(QApplication, "keyboardModifiers", return_value=Qt.KeyboardModifier.ShiftModifier):
+            for point in ((1.3, 87.1), (0.7, 90.9), (1.2, 86.7), (0.9, 91.1), (1.1, 88.3), (0.6, 89.9)):
+                first.setPos(*point)
+                values = window.distance_measurement_values()
+                self.assertEqual(values["raw_dy"], 0.0)
+                self.assertAlmostEqual(values["raw_distance"], 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

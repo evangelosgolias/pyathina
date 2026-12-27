@@ -3208,7 +3208,7 @@ class LiveProfileTests(MainWindowTestCase):
         report = display.measurement_report.lbl_values.text()
         self.assertIn("R distance = 2e+08\n", report)  # 1 / 5 nm: it said inf
         self.assertIn("R horizontal = 2e+08\n", report)
-        self.assertIn("R vertical = inf", report)
+        self.assertIn("R vertical = ∞", report)
 
     def test_line_profile_can_use_plane_profile_window_as_source(self) -> None:
         data = np.arange(4 * 8 * 10, dtype=np.float64).reshape(4, 8, 10)
