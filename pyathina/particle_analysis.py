@@ -263,12 +263,17 @@ def _less_background(image: np.ndarray, radius: int) -> np.ndarray:
     was a needle under a normalised image and rose into the particles: they
     fell to pieces, and not in the same image in counts. So an image that
     spans less than ``_BALL_LEVELS`` is stretched to them for the ball; one
-    that spans more is taken as it is, as before."""
-    grey = without_strays(image)[0]  # one hot pixel does not count
+    that spans more is taken as it is, as before. Nor does the ball sink into
+    a dead pixel: the hole, as wide as the ball, was the only particle found.
+    Only such a stray is lifted for it, a pixel further below the range than
+    the range is wide. Under the image cut to its range the ball lay higher
+    all over, as the darkest pixels of the noise were lifted too: one hot
+    pixel anywhere changed the background everywhere."""
+    grey = without_strays(image)[0]  # one hot or dead pixel does not count
     low, high = float(grey.min()), float(grey.max())
     unit = 1.0 if is_flat(low, high) else min(1.0, (high - low) / _BALL_LEVELS)
-    levels = image / unit
-    return (levels - rolling_ball_background(levels, radius)) * unit
+    ground = np.where(image < low - (high - low), low, image)
+    return (image / unit - rolling_ball_background(ground / unit, radius)) * unit
 
 
 @dataclass

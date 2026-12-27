@@ -594,6 +594,7 @@ class _Row:
     gamma: QDoubleSpinBox
     method: QComboBox
     threshold: CompactDoubleSpinBox
+    levels_typed: bool = False  # by the user, or a saved composite's: not worked out from the map
 
 
 class RGBCompositeWindow(QMainWindow):
@@ -730,7 +731,8 @@ class RGBCompositeWindow(QMainWindow):
             )
             for spin in (low, high, gamma, threshold):
                 spin.valueChanged.connect(self.schedule_refresh)
-            low.valueChanged.connect(lambda _value, i=index: self._low_changed(i))
+            for spin in (low, high):  # (by the user: _set_spin blocks the signals)
+                spin.valueChanged.connect(lambda _value, i=index: self._levels_changed(i))
             method.currentIndexChanged.connect(
                 lambda _index, i=index: self._method_changed(i)
             )
@@ -925,12 +927,18 @@ class RGBCompositeWindow(QMainWindow):
             self.refresh()
 
     def data_changed(self, item_ids) -> None:
-        """Maps whose values changed in place: Otsu's threshold is worked out
-        again (a map divided by a reference kept the one of before)."""
+        """Maps whose values changed in place: what athina worked out from them
+        is worked out again, Otsu's threshold (a map divided by a reference
+        kept the one of before) and the levels (a map centred about zero was
+        black all over). What was typed stays."""
         self._follow_layers()
         for index, item_id in enumerate(self.channel_ids()):
             channel = self._channel_image(index) if item_id in item_ids else None
-            if channel is not None and self.rows[index].method.currentData() == "otsu":
+            if channel is None:
+                continue
+            if not self.rows[index].levels_typed:
+                self._auto_levels_of(index, channel[2])
+            if self.rows[index].method.currentData() == "otsu":
                 self._update_threshold(index, channel[2])
         self.schedule_refresh()
 
@@ -1017,12 +1025,8 @@ class RGBCompositeWindow(QMainWindow):
         self._update_layer_widgets()
         channel = self._channel_image(index)
         if channel is not None:
-            _item, _layer, image = channel
-            low, high = auto_levels(image)
-            self._set_steps(row, high - low)
-            self._set_spin(row.low, low)
-            self._set_spin(row.high, high)
-            self._update_threshold(index, image)
+            self._auto_levels_of(index, channel[2])
+            self._update_threshold(index, channel[2])
         if refresh:
             self.refresh()
 
@@ -1067,8 +1071,9 @@ class RGBCompositeWindow(QMainWindow):
         self._update_mode_widgets()
         self.schedule_refresh()
 
-    def _low_changed(self, index: int) -> None:
+    def _levels_changed(self, index: int) -> None:
         row = self.rows[index]
+        row.levels_typed = True
         if row.method.currentData() == "low":
             self._set_spin(row.threshold, row.low.value())
 
@@ -1085,17 +1090,21 @@ class RGBCompositeWindow(QMainWindow):
             self._set_spin(row.threshold, row.low.value())
 
     def auto_levels(self) -> None:
-        for index, row in enumerate(self.rows):
+        for index in range(CHANNELS):
             channel = self._channel_image(index)
-            if channel is None:
-                continue
-            low, high = auto_levels(channel[2])
-            self._set_steps(row, high - low)
-            self._set_spin(row.low, low)
-            self._set_spin(row.high, high)
-            if row.method.currentData() == "low":
-                self._set_spin(row.threshold, low)
+            if channel is not None:
+                self._auto_levels_of(index, channel[2])
         self.refresh()
+
+    def _auto_levels_of(self, index: int, image) -> None:
+        row = self.rows[index]
+        low, high = auto_levels(image)
+        row.levels_typed = False
+        self._set_steps(row, high - low)
+        self._set_spin(row.low, low)
+        self._set_spin(row.high, high)
+        if row.method.currentData() == "low":
+            self._set_spin(row.threshold, low)
 
     def levels(self, index: int) -> tuple[float, float]:
         row = self.rows[index]
@@ -1103,6 +1112,7 @@ class RGBCompositeWindow(QMainWindow):
 
     def set_levels(self, index: int, low: float, high: float) -> None:
         row = self.rows[index]
+        row.levels_typed = True
         self._set_spin(row.low, low)
         self._set_spin(row.high, high)
         if row.method.currentData() == "low":

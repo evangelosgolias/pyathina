@@ -16,6 +16,7 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY as HISTORY,
     dark_flat_note,
     dark_surround,
+    detect_image_edges,
     histogram_has_two_peaks,
     remove_background_by_flattening,
     threshold_image_stack,
@@ -111,6 +112,53 @@ class HotPixelTests(unittest.TestCase):
         self.image.ravel()[[7, 1234, 40000]] = 0.0
         found = threshold_image_stack(stack(self.image), method="otsu").data[0]
         self.assertGreater(self.right(found), 0.99)
+
+    def test_the_ball_does_not_sink_into_a_dead_pixel(self) -> None:
+        # The hole, as wide as the ball, was the only particle found.
+        axis = np.arange(256.0)
+        slope = 5000.0 + axis
+        for polarity, side, bad in (("bright", 1.0, 0.0), ("dark", -1.0, 65535.0)):
+            image = camera(slope + 1000.0 * side * spots(256, 12, 9.0, 2), 5, 0.005)
+            spoiled = image.copy()
+            spoiled[3, 128] = bad
+            for radius in (8, 20, 40):
+                clean, found = (
+                    analyze_particles(
+                        values, x_coords=axis, y_coords=axis, polarity=polarity, background_radius=radius, min_area=50
+                    )
+                    for values in (image, spoiled)
+                )
+                with self.subTest(polarity=polarity, radius=radius):
+                    self.assertEqual((len(clean.measurements), len(found.measurements)), (12, 12))
+                    self.assertEqual(found.parameters["stray_pixels"], 1)
+
+    def test_a_hot_pixel_leaves_the_background_of_the_others(self) -> None:
+        # Under the image cut to its range the ball lay higher everywhere: the
+        # darkest pixels of the noise were lifted with the stray.
+        from pyathina.particle_analysis import _less_background
+
+        image = camera(5000.0 + np.arange(256.0) + 1000.0 * spots(256, 12, 9.0, 2), 5, 0.005)
+        for scale in (1.0, 1e-4):  # counts, and a normalised image
+            hot = image * scale
+            hot[3, 128] = 65535.0 * scale
+            others = np.ones(hot.shape, dtype=bool)
+            others[3, 128] = False
+            for radius in (8, 20):
+                with self.subTest(scale=scale, radius=radius):
+                    clean, found = (_less_background(values, radius) for values in (image * scale, hot))
+                    self.assertGreaterEqual(found.min(), 0.0)  # the ball stays under every pixel
+                    # (The one difference left: the ball's height follows the range without strays.)
+                    self.assertLess(np.abs(found - clean)[others].max(), 0.02 * np.ptp(clean))
+
+    def test_canny_finds_the_outline_beside_a_hot_pixel(self) -> None:
+        # On 255 grey levels from 0 to 65535 the disc's edge was half a step.
+        disc = np.hypot(*(np.mgrid[:128, :128] - 64.0)) <= 30
+        image = 5000.0 + 1000.0 * disc + np.random.default_rng(0).normal(0.0, 30.0, disc.shape)
+        hot = image.copy()
+        hot[5, 5] = 65535.0
+        clean, found = (detect_image_edges(stack(values), method="canny").data[0, 20:] > 0 for values in (image, hot))
+        self.assertGreater(np.count_nonzero(clean), 180)
+        self.assertLess(np.count_nonzero(clean != found), 0.1 * np.count_nonzero(clean))
 
     def test_infinite_values_take_no_part(self) -> None:
         # (Where one is subtracted or divided; they were cut to the brightest level.)

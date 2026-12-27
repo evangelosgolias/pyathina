@@ -25,6 +25,7 @@ from pyathina import chunks as chunk_ops
 from pyathina import complex_data, complex_dialogs, image_operations as ops
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
+from pyathina.operation_dialogs import CombineChunksDialog
 from pyathina.processing import (
     ALIGNMENT_METHOD_ECC,
     ALIGNMENT_METHOD_PHASE,
@@ -468,6 +469,31 @@ class ComplexToolWindowTests(MainWindowTestCase):
 
     def _item(self, name):
         return next(item for item in self.window.experiment.items() if item.name == name)
+
+    def test_real_images_joined_with_complex_ones(self) -> None:
+        # The real ones get an imaginary part of 0; the magnitude shown at
+        # first has no sign, so it is said.
+        window, status = self.window, self.window.statusBar().currentMessage
+        real = -3.0 * np.ones((2, 12, 16), dtype=np.float32)
+        ids = [window.add_stack_to_experiment(ImageStack(real, name=name)) for name in ("xmcd", "other")]
+        window.make_stack_from_selected([self.item_id, ids[0]])
+        stacked = window.experiment.items()[-1].stack.data
+        np.testing.assert_array_equal(stacked[:2], self.values)
+        np.testing.assert_array_equal(stacked[2:], real + 0j)
+        said = "Complex now (real images: imaginary part 0)"
+        self.assertIn(said, status())
+        window.make_stack_from_selected(ids)
+        self.assertNotIn("Complex", status())
+        dialog = CombineChunksDialog(["xmcd", "obj"])
+        dialog.exec = lambda: QDialog.DialogCode.Accepted
+        with patch("pyathina.app_chunks.CombineChunksDialog", return_value=dialog):
+            window.combine_stacks_to_4d([ids[0], self.item_id])
+        self.assertIn(said, status())
+        window._set_active_window(self.item_id)
+        with patch.object(window.workspace, "selected_item_ids", return_value=[ids[0]]):
+            window.append_selected_images()
+        self.assertIn(said, status())
+        np.testing.assert_array_equal(window.experiment.get(self.item_id).stack.data[2:], real + 0j)
 
     def test_z_profile_takes_the_part_shown(self) -> None:
         self.display.set_complex_view("phase")

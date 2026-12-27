@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
-from pyathina import chunks as chunk_ops
+from pyathina import chunks as chunk_ops, complex_data
 from pyathina.analysis import source_metadata
 from pyathina.cursors import wait_cursor
 from pyathina.drawing import saved_records
@@ -404,6 +404,7 @@ class ChunksMixin:
         no_unit = f", without a unit: {unlike}" if unlike else ""
         self.statusBar().showMessage(
             f"Combined {count} stacks into the 4D dataset {saved.name}{axes}{no_unit}."
+            f"{complex_data.real_among_complex([item.stack for item in items])}"
         )
 
     # -------------------------------------- All chunks, or the one shown
@@ -417,3 +418,4 @@ class ChunksMixin:
             setter = getattr(window, "set_all_chunks", None)
             if setter is not None:
                 setter(item.all_chunks)
+        self._schedule_modified_marker()  # it is kept in the file

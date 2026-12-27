@@ -463,6 +463,39 @@ class CommandTests(_Buttons):
         self.assert_does_the_same(result, "result = XMCD(w1, w2, 0.97, leave_out=6)")
         window.close()
 
+    def test_interactive_windows_say_that_a_source_was_changed(self) -> None:
+        for open_window, save, label in (
+            (self.window.open_interactive_xmcd, self.window.save_interactive_xmcd, "XMCD"),
+            (self.window.open_interactive_image_calculation, self.window.save_interactive_image_calculation, "calculation"),
+        ):
+            with self.subTest(label):
+                plus, minus = self.pair()
+                with patch.object(self.window, "_select_xmcd_sources", return_value=(plus, minus)):
+                    open_window()
+                window = self.window.interactive_xmcd_windows[-1]
+                window.save_requested.emit()
+                self.assertNotIn("before a change", self.said())
+                self.assertNotIn("source_values", self.record(self.experiment.items()[-1]))
+                self.assertTrue(window.lbl_changed.isHidden())
+                shown = window.result_stack().data
+                self.show(minus)
+                self.window.centre_active_histogram()
+                self.assertFalse(window.lbl_changed.isHidden())
+                self.assertIn("The dataset of w2 changed after this window was opened.", window.lbl_changed.text())
+                self.show(plus)
+                self.window.centre_active_histogram()
+                self.assertIn("The datasets of w1 and w2 changed", window.lbl_changed.text())
+                window.save_requested.emit()
+                self.assertIn("made of the values w1 and w2 had before a change.", self.said())
+                result = self.experiment.items()[-1]
+                np.testing.assert_array_equal(result.stack.data, shown)
+                self.assertEqual(self.record(result)["source_values"], "those w1 and w2 had before a change")
+                for item in (plus, minus):  # the values of before are back: nothing to say
+                    self.show(item)
+                    self.window.restore_original_stack()
+                self.assertTrue(window.lbl_changed.isHidden())
+                window.close()
+
     def test_normalise_has_a_tick_of_its_own(self) -> None:
         first, second, _field = light()
         images, flat = self.load("images", [first, second]), self.load("flat", second[None])

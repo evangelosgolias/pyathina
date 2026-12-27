@@ -256,9 +256,11 @@ def rgb_stack_to_grayscale(stack: ImageStack) -> ImageStack:
 
 def _ratio_stack(stack: ImageStack, ratio: np.ndarray) -> ImageStack:
     """``stack`` divided by a reference. It has no unit: it stayed "A", and a
-    map of angles divided by one was still taken for a map of angles."""
+    map of angles divided by one was still taken for a map of angles (one of a
+    significance, by its "quantity", for a significance)."""
     result = _stack_with_replaced_data(stack, ratio)
     result.data_array.attrs.update(long_name="normalised intensity", units="")
+    result.data_array.attrs.pop("quantity", None)
     return result
 
 
@@ -274,8 +276,9 @@ def _without_unit(result: ImageStack, quantity: str) -> ImageStack:
 
 def rename_quantity(attrs: dict[str, Any], quantity: str) -> None:
     """Values that had a name are ``quantity`` now: the color bar of a mask
-    said "optical density"."""
-    if "long_name" in attrs:
+    said "optical density", and one of a significance ("quantity") was taken
+    for a significance."""
+    if attrs.pop("quantity", None) or "long_name" in attrs:
         attrs["long_name"] = quantity
 
 
@@ -614,6 +617,8 @@ def histogram_has_two_peaks(image: np.ndarray, *, bins: int = HISTOGRAM_CENTRE_B
 
 def centre_stack_histograms(
     stack: ImageStack,
+    *,
+    progress: Callable[[int, int], None] | None = None,
 ) -> tuple[ImageStack, list[float], list[int]]:
     """Subtract from each layer the centre of a Gaussian fitted to its
     histogram (Igor athina "Center image histogram"); useful to make XMCD
@@ -622,13 +627,16 @@ def centre_stack_histograms(
     Returns the result, the shift subtracted from each layer, and the
     layers whose fit failed (shifted by their fullest histogram bin). A
     layer without finite values has no histogram: it stays as it is (shift
-    0) and counts as unfitted.
+    0) and counts as unfitted. ``progress(done, total)`` is told before each
+    layer and may raise to cancel.
     """
     source = np.asarray(stack.data, dtype=np.float64)
     shifts: list[float] = []
     unfitted: list[int] = []
     result = np.empty_like(source)
     for index, image in enumerate(source):
+        if progress is not None:
+            progress(index, len(source))
         if not np.isfinite(image).any():
             shifts.append(0.0)
             unfitted.append(index)
@@ -2104,6 +2112,43 @@ def _divide_by_background(
         return image / scaled
 
 
+def _bilateral_filter(image: np.ndarray, size: int, sigma: float) -> np.ndarray:
+    """OpenCV's bilateral filter of finite values, ``sigma`` wide in pixels and
+    in values; and the same sum written out where OpenCV's is wrong. It reads
+    the weights from a table of 4096 steps over the range of the image: with
+    one hot pixel they were wider than sigma, and pixels many sigma apart were
+    averaged everywhere. Up to 1000 sigma a step is a quarter of sigma at most,
+    and the result right to 0.02 sigma. (OpenCV is 20 to 50 times faster.)"""
+    low = float(image.min())
+    span = float(image.max()) - low
+    if span == 0.0:
+        return image
+    if span <= 1000.0 * sigma:
+        # (From 0 to 1: an image that spans less than 1.2e-7, a current in A, OpenCV gives back as it is.)
+        filtered = cv2.bilateralFilter(
+            ((image - low) / span).astype(np.float32),
+            size,
+            sigmaColor=sigma / span,
+            sigmaSpace=sigma,
+            borderType=cv2.BORDER_REPLICATE,
+        )
+        return low + span * filtered.astype(np.float64)
+    rows, columns = image.shape
+    radius = max(size // 2, 1)  # as OpenCV
+    reach = min(radius, int(np.ceil(6.0 * sigma)))  # no weight beyond
+    around = np.pad(image, reach, mode="edge")
+    total, weights = np.zeros(image.shape), np.zeros(image.shape)
+    for dy in range(-reach, reach + 1):
+        for dx in range(-reach, reach + 1):
+            if dy * dy + dx * dx > radius * radius:
+                continue
+            step = around[reach + dy : reach + dy + rows, reach + dx : reach + dx + columns] - image
+            weight = np.exp(-0.5 * ((step / sigma) ** 2 + (dy * dy + dx * dx) / sigma**2))
+            total += weight * step
+            weights += weight
+    return image + total / weights
+
+
 def apply_image_filter(
     stack: ImageStack,
     *,
@@ -2182,13 +2227,7 @@ def apply_image_filter(
             elif method_key == "median":
                 filtered = median_filter(filtered, kernel_size)
             elif method_key == "bilateral":
-                filtered = cv2.bilateralFilter(
-                    filtered.astype(np.float32),
-                    kernel_size,
-                    sigmaColor=sigma_value,
-                    sigmaSpace=sigma_value,
-                    borderType=cv2.BORDER_REPLICATE,
-                ).astype(np.float64)
+                filtered = _bilateral_filter(filtered, kernel_size, sigma_value)
             else:
                 blurred = cv2.GaussianBlur(
                     filtered,
@@ -2267,6 +2306,9 @@ def detect_image_edges(
         original = data[index]
         finite = np.isfinite(original)
         edges = _fill_nonfinite(original)
+        if method_key == "canny":
+            # On 255 grey levels one hot pixel left all else in a few of them.
+            edges = without_strays(edges)[0]
         for _ in range(pass_count):
             if method_key == "sobel":
                 dx = cv2.Sobel(

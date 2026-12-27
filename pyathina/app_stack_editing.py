@@ -50,6 +50,7 @@ class StackEditingMixin:
         self.statusBar().showMessage(
             f"Created {stacked.name} with "
             f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}."
+            f"{self._complex_note(item_ids)}"
         )
 
     def make_transient_stack_from_selected(
@@ -69,6 +70,7 @@ class StackEditingMixin:
         self.statusBar().showMessage(
             f"Created transient {stacked.name} with "
             f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}."
+            f"{self._complex_note(item_ids)}"
         )
 
     def _no_unit_note(self, item_ids: list[str]) -> str:
@@ -77,6 +79,11 @@ class StackEditingMixin:
         items = [self.experiment.get(str(item_id)) for item_id in item_ids]
         why = shared_value_attrs([item.stack for item in items if item is not None])[1]
         return f", without a unit: {why}" if why else ""
+
+    def _complex_note(self, item_ids: list[str]) -> str:
+        """That the stack made of these datasets is complex, though some are real."""
+        items = [self.experiment.get(str(item_id)) for item_id in item_ids]
+        return complex_data.real_among_complex([item.stack for item in items if item is not None])
 
     def _make_stack_from_selected(
         self,
@@ -221,6 +228,7 @@ class StackEditingMixin:
             result.n_images - target.stack.n_images
         )
         unlike = unlike_values([target.stack, *additions])
+        now_complex = complex_data.real_among_complex([target.stack, *additions])
         self._replace_active_processed_stack(target, display, result, layers=layers)
         # Nothing stays selected: this stack was, and the next stack given
         # images got all of its layers.
@@ -228,7 +236,7 @@ class StackEditingMixin:
         no_unit = f", which has no unit now: {unlike}" if unlike else ""
         self.statusBar().showMessage(
             f"{'Appended' if append else 'Inserted'} "
-            f"{len(added_labels)} layer(s) in {target.name}{no_unit}."
+            f"{len(added_labels)} layer(s) in {target.name}{no_unit}.{now_complex}"
         )
 
     def unpack_active_stack_to_sources(self) -> None:

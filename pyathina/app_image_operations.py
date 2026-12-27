@@ -1111,13 +1111,16 @@ class ImageOperationsMixin:
             part_by_chunk: dict[int, tuple[list, list]] = {}
             part_two_peaks: list[bool] = []
 
-            def centre_part(stack: ImageStack) -> ImageStack:
-                result, layer_shifts, failed = centre_stack_histograms(stack)
+            def centre_part(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
+                def layer(done: int, total: int) -> None:
+                    progress(done, total)
+                    part_two_peaks.append(histogram_has_two_peaks(stack.data[done]))
+
+                result, layer_shifts, failed = centre_stack_histograms(stack, progress=layer)
                 info = stack.chunk_info
                 part_by_chunk[info.index if info is not None else 0] = (
                     list(layer_shifts), list(failed)
                 )
-                part_two_peaks.extend(map(histogram_has_two_peaks, stack.data))
                 order = sorted(part_by_chunk)
                 part_shifts[:] = (
                     [part_by_chunk[i][0] for i in order] if every else list(layer_shifts)
@@ -1140,6 +1143,7 @@ class ImageOperationsMixin:
                     "unfitted_layers": part_unfitted,
                 },
                 note=lambda: _two_peaks_note(part_two_peaks),
+                by_layer=True,
             )
             return
         # Per chunk index: every chunk of 4D data runs the shown one first.
@@ -1147,19 +1151,22 @@ class ImageOperationsMixin:
         two_peaks: list[bool] = []
         signed: list[bool] = []  # as an XMC(L)D, not the brightness of an image
 
-        def centre(stack: ImageStack) -> ImageStack:
-            result, layer_shifts, failed = centre_stack_histograms(stack)
+        def centre(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
+            def layer(done: int, total: int) -> None:
+                progress(done, total)
+                two_peaks.append(histogram_has_two_peaks(stack.data[done]))
+
+            result, layer_shifts, failed = centre_stack_histograms(stack, progress=layer)
             info = stack.chunk_info
             by_chunk[info.index if info is not None else 0] = (
                 layer_shifts, failed
             )
-            two_peaks.extend(map(histogram_has_two_peaks, stack.data))
             signed.append(bool((stack.data < 0).any() and (stack.data > 0).any()))
             return result
 
         try:
-            result = self._per_chunk(item, centre, in_place=True)
-        except ValueError as exc:
+            result = self._per_chunk(item, centre, in_place=True, by_layer="Centre histogram")
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(self, "Cannot centre histogram", str(exc))
             return
         shifts = [by_chunk[index][0] for index in sorted(by_chunk)]

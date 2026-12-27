@@ -771,6 +771,29 @@ class AppTests(MainWindowTestCase):
         )
         np.testing.assert_array_equal(result.data, hyper()[:, :2])
 
+    def test_a_mask_of_one_chunk_does_not_rename_the_others(self) -> None:
+        from pyathina.image_operations import threshold_image_stack
+
+        names = {"units": "A", "long_name": "current", "quantity": "I0"}
+        self.item.stack.data_array.attrs.update(names)
+        for every, name in ((False, "current"), (True, "mask")):
+            self.item.all_chunks = every
+            made = self.window._per_chunk(
+                self.item, lambda stack: threshold_image_stack(stack, method="mean"), in_place=True
+            ).data_array.attrs
+            self.assertEqual(made["long_name"], name)
+            self.assertEqual(made.get("quantity"), None if every else "I0")
+            self.item.full_stack.data_array.attrs.update(names)
+        # The maps of fits have a quantity and no name: "mask" is not made
+        # theirs either.
+        for stack in (self.item.stack, self.item.full_stack):
+            stack.data_array.attrs.pop("long_name", None)
+        self.item.all_chunks = False
+        made = self.window._per_chunk(
+            self.item, lambda stack: threshold_image_stack(stack, method="mean"), in_place=True
+        ).data_array.attrs
+        self.assertEqual((made.get("long_name"), made["quantity"], made["units"]), (None, "I0", "A"))
+
     def test_the_export_of_an_image_offers_all_chunks_and_says_when_it_takes_one(self) -> None:
         one_layer = self.window.add_stack_to_experiment(hyper_stack(name="one", nz=1))
         self.window.display_experiment_item(one_layer)

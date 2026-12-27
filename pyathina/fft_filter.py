@@ -306,7 +306,10 @@ class FFTFilterWindow(QMainWindow):
             # The image is shown unfiltered again.
             self.status.setText(SHAPE_HINTS.get(self.drawing_tool(), ""))
         self.image_item.setImage(self._source_image, autoLevels=True)
-        magnitude = np.log1p(np.abs(self._spectrum))
+        # Of small values (a current in A) the logarithm of 1 + |F| is |F|
+        # itself, and only the centre was seen: they are stretched for it.
+        magnitude = np.abs(self._spectrum)
+        magnitude = np.log1p(magnitude / (min(1.0, 1e-7 * float(magnitude.max())) or 1.0))
         fx_edges = _coord_edges(self._frequency_x)
         fy_edges = _coord_edges(self._frequency_y)
         rect = QRectF(

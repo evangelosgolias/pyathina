@@ -109,6 +109,16 @@ def install_cast_guard() -> None:
     warnings.filterwarnings("error", category=ComplexWarning)
 
 
+def real_among_complex(stacks) -> str:
+    """What to say when real images were joined with complex ones; "" for
+    none. The values are right, but a complex dataset is shown as its
+    magnitude at first: there the -3 of an XMCD looks like 3."""
+    kinds = {is_complex(stack) for stack in stacks}
+    if kinds != {True, False}:
+        return ""
+    return " Complex now (real images: imaginary part 0). Show as Real for their values."
+
+
 def is_complex(values) -> bool:
     """Whether ``values`` (an array, a stack or a number) are complex."""
     if isinstance(values, ImageStack):

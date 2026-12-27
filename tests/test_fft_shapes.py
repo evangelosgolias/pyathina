@@ -67,6 +67,20 @@ class FFTFilterValueTests(unittest.TestCase):
                 self.assertEqual(int(np.isnan(filtered).sum()), 1)
                 self.assertLess(float(np.nanstd(filtered)), 0.5)
 
+    def test_the_transform_of_small_values_can_be_seen(self) -> None:
+        # The logarithm of 1 + |F| of a current in A is |F| itself: all but
+        # the centre was black.
+        noise = np.random.default_rng(0).normal(0.0, 5.0, (128, 128))
+        image = 1000.0 + 20.0 * np.sin(2 * np.pi * np.arange(128) / 8) + noise
+        shades = []
+        for unit in (1.0, 1e-12):
+            editor = FFTFilterWindow("source", ImageStack((image * unit)[None]))
+            self.addCleanup(editor.close)
+            shown = editor.fft_item.image
+            low, high = editor.fft_item.levels
+            shades.append([float((value - low) / (high - low)) for value in (shown[64, 80], np.median(shown))])
+        np.testing.assert_allclose(shades[1], shades[0], atol=0.05)
+        self.assertGreater(shades[1][0], 0.5)
 
     def test_of_angles_the_directions_are_filtered(self) -> None:
         # The numbers 179 and -179 gave a direction of about 0.

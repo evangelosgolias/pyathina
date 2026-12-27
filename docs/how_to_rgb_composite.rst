@@ -34,7 +34,8 @@ RGB composite
 Each map lights its color between its **Low** and **High** level: black at
 Low, full color at High. **γ** above 1 brightens the faint parts of a map.
 **Auto levels** sets the levels from the 1st to the 99th percentile of each
-map, as each map does when it is picked.
+map, as each map does when it is picked. Such levels follow the map when it is
+processed (centred about zero, say); levels that you type stay.
 
 Where maps overlap, the colors add: red + green = yellow, red + blue =
 magenta, green + blue = cyan, all three white. The legend's three disks show

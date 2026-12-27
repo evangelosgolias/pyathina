@@ -604,6 +604,34 @@ class CompositeWindowTests(MainWindowTestCase):
         self.assertEqual(composite.size(), size)
         self.assertIn(long, composite.lbl_status.toolTip())
 
+    def test_the_levels_follow_the_map_unless_they_were_typed(self) -> None:
+        """A map centred about zero was black all over."""
+        rng = np.random.default_rng(3)
+        values = rng.normal(1000.0, 50.0, (3, 20, 30)).astype(np.float32)
+        values[:, 4, 4] = 2000.0  # centred, this one lies between the old levels
+        item_id = self.window.add_stack_to_experiment(ImageStack(values, name="raw"))
+        composite = self.open([item_id, self.ids[0]])
+        composite.set_levels(1, 20.0, 60.0)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window.centre_active_histogram()
+        image = self.window.experiment.get(item_id).stack.data[composite.channel_layers()[0]]
+        self.assertLess(np.median(image), 500.0)
+        np.testing.assert_allclose(composite.levels(0), auto_levels(image), rtol=1e-4)
+        self.assertEqual(composite.levels(1), (20.0, 60.0))  # this map stayed as it was
+        # Typed, they stay, until Auto levels.
+        for type_them in (lambda: composite.set_levels(0, -20.0, 30.0), lambda: composite.rows[0].high.setValue(25.0)):
+            type_them()
+            typed = composite.levels(0)
+            image = image * 0.5
+            self.window.experiment.update_stack(item_id, ImageStack(image[None], name="raw"))
+            self.window._on_datasets_changed([item_id])
+            self.assertEqual(composite.levels(0), typed)
+            composite.auto_levels()
+            self.window.experiment.update_stack(item_id, ImageStack(image[None] + 7.0, name="raw"))
+            self.window._on_datasets_changed([item_id])
+            np.testing.assert_allclose(composite.levels(0), auto_levels(image + 7.0), rtol=1e-3)
+
     def test_4d_datasets_are_not_offered(self) -> None:
         hyper = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 3, 20, 30), np.float32), name="hyper")

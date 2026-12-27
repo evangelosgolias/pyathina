@@ -448,6 +448,27 @@ class ChunkRunWindowTests(MainWindowTestCase):
         self.assertNotIn("flip_stack", str(self.item.full_stack.data_array.attrs))
 
 
+class LayerRunWindowTests(MainWindowTestCase):
+    def test_centre_histogram_can_be_cancelled(self) -> None:
+        # Hundreds of layers took seconds in which the window did not answer.
+        values = np.random.default_rng(2).normal(100.0, 5.0, (4, 12, 16))
+        item_id = self.window.add_stack_to_experiment(ImageStack(values, name="views"))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        cancel = during(lambda: QApplication.activeModalWidget().canceled.emit())
+        real = app_image_operations.histogram_has_two_peaks
+        with patch.object(app_image_operations, "histogram_has_two_peaks", waiting(cancel, real)), \
+                patch.object(QMessageBox, "warning") as warning:
+            self.window.centre_active_histogram()
+        self.assertEqual(warning.call_count, 1)
+        self.assertRegex(warning.call_args[0][2], r"Cancelled after \d of 4 layers\. views is unchanged\.")
+        item = self.window.experiment.get(item_id)
+        np.testing.assert_array_equal(item.stack.data, values)
+        self.assertNotIn("centre_histogram", str(item.stack.data_array.attrs))
+        for _key, display in list(self.window._all_stack_display_entries()):
+            display.close()
+
+
 class ChunkOperationSourceTests(unittest.TestCase):
     """What runs on every chunk runs in a worker thread: the operations the
     main window hands to _per_chunk (and _run_on_shown_part) must not read

@@ -92,11 +92,14 @@ class ProcessingMixin:
             if not in_place:
                 return result
             if result.data.shape == item.stack.data.shape:
-                unit = item.stack.data_array.attrs.get("units")
-                if unit:
-                    # A mask of this chunk has none, but the others keep
-                    # their values, and all chunks share one unit.
-                    result.data_array.attrs["units"] = unit
+                # A mask of this chunk has no unit and another name, but the
+                # others keep their values, and all chunks share these.
+                was = item.stack.data_array.attrs
+                for key in ("units", "long_name", "quantity"):
+                    if was.get(key):
+                        result.data_array.attrs[key] = was[key]
+                if not was.get("long_name"):  # (a fit's map has a quantity only)
+                    result.data_array.attrs.pop("long_name", None)
                 return result
             first = result
         result = self._map_chunks_with_progress(

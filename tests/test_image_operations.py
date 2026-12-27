@@ -1660,6 +1660,45 @@ class IgorGaussianTests(unittest.TestCase):
         )
         self.assertFalse(np.allclose(narrow, wide))
 
+    def test_bilateral_is_the_filter_itself_whatever_the_range(self):
+        # OpenCV's table of 4096 weights over the range of the image: with one
+        # hot pixel its steps were wider than sigma, everywhere; and an image
+        # in A came back unsmoothed.
+        def written_out(image, size, sigma):
+            reach = size // 2
+            around = np.pad(image, reach, mode="edge")
+            result = np.empty(image.shape)
+            y, x = np.mgrid[-reach : reach + 1, -reach : reach + 1]
+            near = np.where(x * x + y * y <= reach * reach, np.exp(-(x * x + y * y) / (2 * sigma**2)), 0.0)
+            for row, column in np.ndindex(image.shape):
+                part = around[row : row + size, column : column + size]
+                weights = near * np.exp(-((part - image[row, column]) ** 2) / (2 * sigma**2))
+                result[row, column] = (weights * part).sum() / weights.sum()
+            return result
+
+        noise = np.random.default_rng(1).normal(0.0, 3.0, (24, 31))
+        image = np.rint(np.where(np.arange(31) < 15, 1000.0, 1040.0) + noise)
+        hot = image.copy()
+        hot[5, 6] = 60000.0
+        for name, values, size, sigma in (
+            ("counts", image, 5, 1.0), ("hot", hot, 5, 1.0), ("hot, wider", hot, 5, 5.0),
+            ("hot, far beyond sigma", hot, 17, 0.5), ("A", image * 1e-12, 5, 1.0),
+        ):
+            with self.subTest(name):
+                found = apply_image_filter(
+                    ImageStack(values[None]), method="bilateral", size=size, passes=1, sigma=sigma
+                ).data[0]
+                right = written_out(values, size, sigma)
+                self.assertLess(np.abs(found - right).max(), 2e-3 * np.std(image) * (1e-12 if name == "A" else 1.0))
+        # OpenCV up to a range of 1000 sigma, the sum written out beyond: the same on both sides.
+        slope = np.linspace(0.0, 1.0, 31) * np.ones((24, 1)) + noise / 3000.0
+        for wide in (990.0, 1010.0):
+            values = (slope - slope.min()) / np.ptp(slope) * wide * 2.0
+            found = apply_image_filter(ImageStack(values[None]), method="bilateral", size=5, passes=1, sigma=2.0).data[0]
+            self.assertLess(np.abs(found - written_out(values, 5, 2.0)).max(), 0.02 * 2.0)
+        flat = apply_image_filter(ImageStack(np.full((1, 4, 5), 0.1)), method="bilateral", size=3, passes=1)
+        np.testing.assert_allclose(flat.data, 0.1, rtol=1e-7)
+
 
 if __name__ == "__main__":
     unittest.main()
