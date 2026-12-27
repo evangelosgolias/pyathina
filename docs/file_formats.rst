@@ -93,6 +93,9 @@ Not in ``/entry``:
    your data in athina too, and the original of a dataset you have not
    processed, and no step in the history tells of it.
 
+On Windows a file that is open in another program cannot be replaced: close the
+experiment in silx before you save it in athina.
+
 athina reads only its own part, and each **Save** writes ``/entry`` anew. The
 copies of **Autosave** have no ``/entry``, and neither has an experiment saved
 on a disk with too little room for it: free some space and save again.

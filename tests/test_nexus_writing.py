@@ -51,11 +51,14 @@ class NexusCase(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "Fe on Co.h5"
         self.experiment = Experiment()
+        self.shown: h5py.File | None = None
 
     def saved(self, experiment: Experiment | None = None) -> h5py.File:
-        """The file of the experiment, open; it keeps the rules of NeXus."""
+        """The file of the experiment, open until it is saved again; it keeps the rules of NeXus."""
+        if self.shown is not None:
+            self.shown.close()  # Windows replaces no file that is open
         save_experiment_hdf5(experiment or self.experiment, self.path)
-        h5 = h5py.File(self.path, "r")
+        self.shown = h5 = h5py.File(self.path, "r")
         self.addCleanup(h5.close)
         self.assertEqual(broken_rules(h5), [])
         return h5
@@ -205,6 +208,7 @@ class WhatOtherProgramsSeeTests(NexusCase):
         self.assertEqual(list(group.attrs["axes"]), ["a_b_2", "a_b"])
         self.assertEqual((group["a_b"].shape, group["a_b"].attrs["long_name"]), ((3,), "a_b"))
         self.assertEqual(group["coordinates/Field"][()].tolist(), [3.0, 4.0])
+        file.close()
 
         record = {"operation": "crop", "x 0": 1, "x_0": 2}
         self.experiment.add_stack(stack(**known, **{IMAGE_OPERATIONS_METADATA_KEY: [record]}), name="Fe")

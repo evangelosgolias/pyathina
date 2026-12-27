@@ -1105,7 +1105,13 @@ class ExperimentFilesMixin:
             destination = self._write_experiment_with_progress(destination_path)
         except Exception as exc:
             logger.exception("Save experiment failed")
-            QMessageBox.critical(self, "Save experiment error", str(exc))
+            why = str(exc)
+            if getattr(exc, "winerror", None) in (5, 32):  # access denied, in use
+                why = (
+                    f"{destination_path.name} could not be saved. Is it open in another program, such as silx? "
+                    f"Close it there and save again, or save the experiment under another name.\n\n{why}"
+                )
+            QMessageBox.critical(self, "Save experiment error", why)
             return False
         self.project_path = whole_path(destination)
         self._note_experiment_version(self.project_path)

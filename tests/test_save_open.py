@@ -375,6 +375,18 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.assertEqual(self.path().read_bytes(), before)
         self.assertTrue(self.window._experiment_data_dirty)
 
+    def test_a_file_open_in_another_program_on_windows_is_told_so(self) -> None:
+        for code, told in ((5, True), (32, True), (None, False)):
+            refused = PermissionError("[WinError 5] Access is denied")
+            refused.winerror = code
+            with self.subTest(code), patch.object(
+                app_experiment_files, "save_experiment_hdf5", side_effect=refused
+            ), patch("PyQt6.QtWidgets.QMessageBox.critical") as box, self.assertLogs("pyathina", "ERROR"):
+                self.assertFalse(self.window.save_experiment_file(self.path()))
+            text = box.call_args.args[2]
+            self.assertIn("Access is denied", text)
+            self.assertEqual("open in another program" in text, told)
+
     def test_changes_made_while_saving_stay_unsaved(self) -> None:
         real = app_experiment_files.save_experiment_hdf5
 
