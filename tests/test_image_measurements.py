@@ -254,6 +254,14 @@ class NoLightTests(unittest.TestCase):
         self.assertEqual(dark_flat_note(stack(np.where(self.field, 1000.0, 0.0)), "flat"), "")  # zeros are left out already
         self.assertEqual(dark_flat_note(ImageStack((self.plus + 1j)[None], name="flat"), "flat"), "")
 
+    def test_an_image_to_divide_by_that_is_mostly_dark(self) -> None:
+        # The median of all its pixels is that of the dark: only the negative
+        # half of them was counted.
+        rows, columns = np.mgrid[-1:1:200j, -1:1:200j]
+        field = np.hypot(rows, columns) < 0.6
+        flat = np.where(field, 1000.0, 0.0) + np.random.default_rng(3).normal(0, 3, field.shape)
+        self.assertIn(f" {np.count_nonzero(~field)} pixels (72 %)", dark_flat_note(stack(flat), "flat"))
+
     def test_a_dark_border(self) -> None:
         self.assertAlmostEqual(dark_surround(self.plus), 1.0 - self.field.mean(), delta=0.06)  # with its margin
         side = np.where(np.mgrid[:200, :200][1] < 100, 300.0, 1000.0)
@@ -369,6 +377,23 @@ class XMLDTests(unittest.TestCase):
         gaps[:, :10] *= 3.0  # brighter there
         gaps[3, :10] = np.nan
         self.assertEqual(self.doubts(gaps), {})
+
+    def test_a_layer_without_values_counts_as_not_there(self) -> None:
+        for number in (0, 5):
+            falling = self.layers(0.0, decay=0.05, noise=0.002)
+            angles, others = np.delete(self.angles, number), np.delete(falling, number, axis=0)
+            alone = doubts_about_the_waves(others, angles, fit_xmld_map(others, angles), DEFAULT_XMLD_FIT_FUNCTION)
+            falling[number] = np.nan
+            found = self.doubts(falling)
+            self.assertEqual(found.keys(), alone.keys())
+            for key, value in alone["shared_wave"].items():
+                self.assertAlmostEqual(found["shared_wave"][key], value, places=6)
+        angles = np.deg2rad(np.arange(0.0, 180.0, 36.0))
+        for amplitude, noisy in ((0.0, True), (0.3, False)):
+            data = self.layers(amplitude, noise=0.05, angles=angles)
+            data[2] = np.nan
+            found = doubts_about_the_waves(data, angles, fit_xmld_map(data, angles), DEFAULT_XMLD_FIT_FUNCTION)
+            self.assertEqual(found.get("mostly_noise", False), noisy)
 
     def test_mostly_noise(self) -> None:
         self.assertTrue(self.doubts(self.layers(0.0, noise=0.05))["mostly_noise"])

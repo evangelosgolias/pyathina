@@ -1065,6 +1065,13 @@ def _spline_shift(values: np.ndarray, shift_yx: Tuple[float, float], order: int)
     return result.copy() if np.may_share_memory(result, values) else result
 
 
+def in_decimals(data: np.ndarray) -> np.ndarray:
+    """Images of whole numbers as decimals, before they are interpolated:
+    rounded again, few counts a pixel gained or lost much of their sum."""
+    data = np.asarray(data)
+    return data.astype(np.result_type(data.dtype, np.float32)) if data.dtype.kind in "iu" else data
+
+
 def apply_shift(
     image: np.ndarray,
     shift_yx: Tuple[float, float],

@@ -137,6 +137,17 @@ class LightInRegionTests(unittest.TestCase):
         same = data[:, 1:4, 5:7].reshape(3, 6)[:, 1:].mean(axis=1)
         np.testing.assert_array_equal(light_in_region(holes, (5, 1, 2, 3)), same)
 
+    def test_a_layer_without_values(self) -> None:
+        """It was refused, as if the region were at fault."""
+        data = series(20, fall=0.05)
+        light = light_in_region(data, (2, 3, 6, 5))
+        data[4] = np.nan
+        found = light_in_region(data, (2, 3, 6, 5))
+        self.assertTrue(np.isnan(found[4]))
+        np.testing.assert_array_equal(np.delete(found, 4), np.delete(light, 4))
+        with self.assertRaisesRegex(ValueError, "almost no pixels with a value"):
+            light_in_region(np.full_like(data, np.nan), (2, 3, 6, 5))
+
     def test_what_is_refused(self) -> None:
         data = np.ones((3, 20, 30))
         for region in ((0, 0, 0, 5), (25, 0, 6, 5), (0, 18, 5, 5), (-1, 0, 5, 5)):
@@ -530,7 +541,9 @@ class XMLDFitWindowTests(MainWindowTestCase):
 
     def test_inspect_after_opening_the_experiment_again(self) -> None:
         data = series(16, fall=0.05)
+        data[4] = np.nan  # an image that is missing
         maps = self.fit(self.add(data), self.divide("0, 0, 8, 16"))
+        self.assertIn("the light in the reference region changed by 5", self.said())
         expected = maps["XMLD amplitude"].stack.data[0, 3, 12]
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "series.h5"

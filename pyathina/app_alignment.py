@@ -25,6 +25,7 @@ from pyathina.drift import (
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
     add_to_saved_drift,
     chunk_with_saved_drift,
+    copy_in_decimals,
     corrections_in_own_rows,
     implausible_limit_text,
     implausible_shifts,
@@ -979,7 +980,7 @@ class AlignmentMixin:
             raise ValueError("Manual drift layer is outside the stack.")
 
         def moved(stack: ImageStack) -> ImageStack:
-            result = stack.copy(deep=True)
+            result = copy_in_decimals(stack) if order else stack.copy(deep=True)
             for layer, shift_yx in shifts.items():
                 result.data[layer] = apply_shift(
                     result.data[layer],
@@ -2134,6 +2135,7 @@ class AlignmentMixin:
             1,
             state="failed",
         )
+        self.statusBar().showMessage("Drift correction failed.")  # (it went on saying "started")
         QMessageBox.critical(self, "Alignment error", message)
 
     def _cleanup_alignment_thread(self, *_) -> None:

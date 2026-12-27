@@ -12,6 +12,7 @@ from pyathina.processing import (
     ROI,
     align_stack_multi_roi_translation,
     align_stack_to_reference,
+    in_decimals,
     nearest_pixel_alignment,
     normalize_alignment_roi,
     suggest_alignment_rois,
@@ -87,6 +88,9 @@ class AlignmentWorker(QObject):
 
     def run(self) -> None:
         try:
+            # (With the nearest pixel taken, order 0, nothing is between them either.)
+            if self.interpolation_order and not (self.whole_pixels or self.nearest_pixels):
+                self.stack = in_decimals(self.stack)
             if self.search_regions:
                 self._find_regions()
             if self.rois is not None and len(self.rois) > 1:
@@ -142,7 +146,7 @@ class AlignmentWorker(QObject):
                 )
         except Exception as exc:
             LOGGER.exception("Drift alignment failed")
-            self.failed.emit(str(exc))
+            self.failed.emit(str(exc) or type(exc).__name__)
             return
 
         self.stack = None
@@ -226,7 +230,7 @@ class XMLDFitWorker(QObject):
             return
         except Exception as exc:
             LOGGER.exception("XMLD fit failed")
-            self.failed.emit(str(exc))
+            self.failed.emit(str(exc) or type(exc).__name__)
             return
         self.data = None
         if self._cancel_event.is_set():

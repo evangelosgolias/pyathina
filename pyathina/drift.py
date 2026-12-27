@@ -42,6 +42,7 @@ from pyathina.processing import (
     drift_by_phase_correlation,
     drift_measured,
     drift_uncertain,
+    in_decimals,
     measured_shift,
     nearest_pixel_alignment,
     normalize_alignment_roi,
@@ -232,6 +233,15 @@ def saved_drift_ranks(saved: dict, transforms, models: list) -> list[int]:
     return ranks
 
 
+def copy_in_decimals(stack: ImageStack) -> ImageStack:
+    """A copy of ``stack`` to put moved layers in, whole numbers as decimals
+    (:func:`~pyathina.processing.in_decimals`)."""
+    values = in_decimals(stack.data)
+    if values.dtype == stack.data.dtype:
+        return stack.copy(deep=True)
+    return ImageStack.from_xarray(stack.data_array.copy(data=values), name=stack.name, source_path=stack.source_path)
+
+
 def _moved_layer(image, transform, rank: int, whole_shift, interpolation_order: int, angles: bool):
     """An image moved by the matrix of a correction (``rank``: see
     :func:`correction_rank`), or by a shift of whole pixels instead."""
@@ -258,21 +268,23 @@ def moved_as_saved(
     # were measured on: a stack stored with x or y the other way is
     # turned to it first, and back (it got twice the drift there).
     turned = stack.along(measured_on) if measured_on is not None else stack
-    result = turned.copy(deep=True)
+    # (Whole pixels, or the nearest one, order 0: no value is between two of them.)
+    between = interpolation_order and whole_shifts is None and not angles
+    result = copy_in_decimals(turned) if between else turned.copy(deep=True)
     for layer in range(turned.n_images):
         if progress is not None:
             progress(layer, turned.n_images)
         result.data[layer] = _moved_layer(
-            turned.data[layer], transforms[layer], ranks[layer], None if whole_shifts is None else whole_shifts[layer],
+            result.data[layer], transforms[layer], ranks[layer], None if whole_shifts is None else whole_shifts[layer],
             interpolation_order, angles,
         )
     if turned is stack:
         return result
     back = result.along(stack)
     # The stack as it was, with the corrected values in its own order.
-    own = stack.copy(deep=True)
-    own.data[...] = back.data
-    return own
+    return ImageStack.from_xarray(
+        stack.data_array.copy(data=back.data.copy()), name=stack.name, source_path=stack.source_path
+    )
 
 
 def turned_axes(stack: ImageStack, measured_on: ImageStack | None) -> list[str]:
@@ -529,11 +541,12 @@ def shifted(
     Overlay window. A stack keeps the shifts, so that Apply Saved moves
     another one by them."""
     by = np.asarray(shifts, dtype=np.float64)
+    between = interpolation_order and np.any(by != np.round(by))  # the pixels
     count = stack.n_chunks * stack.n_images
     done = iter(range(count))
 
     def moved(chunk: ImageStack) -> ImageStack:
-        result = chunk.copy(deep=True)
+        result = copy_in_decimals(chunk) if between else chunk.copy(deep=True)
         for layer, shift in enumerate(by):
             if progress is not None:
                 progress(next(done), count)
@@ -723,7 +736,8 @@ def corrected(
                 progress(int(100 * (number + done / max(total, 1)) / len(chunks)), 100)
 
         return _corrected_chunk(
-            chunk.data, onto, roi, int(regions) if by_regions else 0, {**options, **(turns if registers else {})},
+            chunk.data if whole_pixels or nearest or not interpolation_order else in_decimals(chunk.data), onto, roi,
+            int(regions) if by_regions else 0, {**options, **(turns if registers else {})},
             whole_pixels, nearest, told, rois=rois,
         )
 

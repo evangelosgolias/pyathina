@@ -23,8 +23,10 @@ from pyathina.processing import (
     estimate_feature_transform,
     estimate_shift_correlation,
     estimate_shift_phase_correlation,
+    translation_transform_from_shift,
 )
 from pyathina.shift_measurement import Measured, Region, measure_shift, single_spikes
+from pyathina.workers import AlignmentWorker
 
 SIDE = 256
 SHIFTS = np.array([(0.0, 0.0), (1.2, -0.4), (2.3, 0.5), (-0.4, -0.8), (4.9, -6.0), (-3.1, 5.4)])
@@ -226,6 +228,75 @@ class StandingStillTests(unittest.TestCase):
             with self.subTest(estimate.__name__):
                 matrix, _model, _score = estimate(first, second, allow_rotation=True, allow_scale=False)
                 np.testing.assert_allclose(places @ matrix[:2, :2].T + matrix[:2, 2], wanted, atol=0.4)
+
+    def test_a_turned_array_of_dots(self) -> None:
+        # A regular array matches itself as well one period further: a better
+        # match at another shift is no sign there that the place is wrong.
+        import cv2
+
+        side, period = 256, 24
+        y, x = np.mgrid[: side + 120, : side + 120]
+        dots = (np.cos(2 * np.pi * x / period) > 0.6) & (np.cos(2 * np.pi * y / period) > 0.6)
+        sample = cv2.GaussianBlur((1 + 0.3 * dots).astype(np.float32), (0, 0), 1.2)
+        middle = (sample.shape[0] - 1) / 2
+        turn = cv2.getRotationMatrix2D((middle, middle), -1.5, 1.0)
+        turn[:, 2] += (-3.0, 2.5)
+        turned = cv2.warpAffine(sample, turn, sample.shape[::-1], flags=cv2.INTER_CUBIC)
+        rng, inner = np.random.default_rng(100), (slice(60, 60 + side),) * 2
+        first, second = ((one[inner] + 0.02 * rng.normal(size=(side, side))) * 1000 for one in (sample, turned))
+        places = np.array([(40.0, 40.0), (216.0, 40.0), (40.0, 216.0), (216.0, 216.0)])
+        wanted = (places + 60) @ turn[:, :2].T + turn[:, 2] - 60
+        matrix, _model, _score = estimate_ecc_transform(first, second, allow_rotation=True, allow_scale=False)
+        np.testing.assert_allclose(places @ matrix[:2, :2].T + matrix[:2, 2], wanted, atol=0.4)
+
+
+class CountsTests(unittest.TestCase):
+    def test_images_of_few_counts_keep_their_intensity(self) -> None:
+        # Between two whole numbers the result was rounded to one of them.
+        counts = np.random.default_rng(1).poisson(0.2, (3, 200, 200)).astype(np.uint16)
+        by = np.array([(0.0, 0.0), (0.3, 0.3), (0.3, 0.3)])
+        matrices = np.stack([translation_transform_from_shift(shift) for shift in by])
+        done = []
+        for worker in (
+            AlignmentWorker(counts, 0, None, "phase", 10),
+            AlignmentWorker(counts, 0, None, "phase", 10, whole_pixels=True),
+        ):
+            worker.finished.connect(lambda moved, *_others: done.append(moved))
+            with patch("pyathina.workers.align_stack_to_reference", lambda data, **_options: (data, by, matrices, ["translation"] * 3)):
+                worker.run()
+        self.assertEqual([one.dtype for one in done], [np.float32, np.uint16])
+        whole = ImageStack(counts, name="counts")
+        turned = whole.data_array.assign_coords(y=whole.y_coords[::-1])
+        turned = ImageStack.from_xarray(turned, name="counts")
+        for name, moved in (
+            ("Shift", drift.shifted(whole, by)),
+            ("Apply saved", drift.moved_as_saved(whole, matrices, [1, 1, 1])),
+            ("Apply saved, turned", drift.moved_as_saved(whole, matrices, [2, 2, 2])),
+            ("Apply saved, y the other way", drift.moved_as_saved(whole, matrices, [1, 1, 1], measured_on=turned)),
+        ):
+            with self.subTest(name):
+                np.testing.assert_allclose(moved.data.mean(axis=(1, 2)), counts.mean(axis=(1, 2)), rtol=0.01)
+                np.testing.assert_array_equal(moved.data[0], counts[0])
+        # Whole pixels are copied, and stay the whole numbers they are.
+        kept = drift.shifted(whole, np.round(by) + (2, 1))
+        self.assertEqual(kept.data.dtype, np.uint16)
+        np.testing.assert_array_equal(kept.data[:, 2:, 1:], counts[:, :-2, :-1])
+        # So do those of the nearest pixel (Preferences, Nearest neighbor): they became decimals for nothing.
+        nearest = AlignmentWorker(counts, 0, None, "phase", 10, interpolation_order=0)
+        nearest.finished.connect(lambda moved, *_others: done.append(moved))
+        with patch("pyathina.workers.align_stack_to_reference", lambda data, **_options: (data, by, matrices, ["translation"] * 3)):
+            nearest.run()
+        self.assertEqual(done[-1].dtype, np.uint16)
+        self.assertEqual(drift.moved_as_saved(whole, matrices, [1, 1, 1], interpolation_order=0).data.dtype, np.uint16)
+
+    def test_the_drift_of_whole_numbers(self) -> None:
+        sample = 3 * series(1 + 0.4 * blobs(6), noise=0)
+        counts = np.random.default_rng(2).poisson(np.clip(sample, 0, None)).astype(np.uint16)
+        as_counts, as_decimals = (found(one, region="all") for one in (counts, counts.astype(np.float32)))
+        np.testing.assert_array_equal(as_counts.shifts, as_decimals.shifts)
+        np.testing.assert_array_equal(as_counts.stack.data, as_decimals.stack.data)
+        self.assertEqual(found(counts, region="all", whole_pixels=True).stack.data.dtype, np.uint16)
+        self.assertEqual(found(counts, region="all", interpolation_order=0).stack.data.dtype, np.uint16)
 
 
 class SamplesTests(unittest.TestCase):
