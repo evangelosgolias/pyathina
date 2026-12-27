@@ -31,7 +31,7 @@ from pyathina.hdf5_reading import (
     h5_get,
     h5_is_list,
     h5_list,
-    h5_source_there,
+    h5_source_gone,
     h5_units,
     is_image_dataset,
 )
@@ -130,16 +130,18 @@ def _h5_images_there(ds: h5py.Dataset) -> tuple[int, str]:
 
 def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
     """Which images of a virtual dataset come, whole or in part, from files
-    that are not where it says, and the names of those files."""
+    that are not where it says, and the names of those files; an error when
+    none of its files is there."""
     missing = np.zeros(ds.shape[:-2], dtype=bool)
-    found: dict[tuple[str, str], bool] = {}
+    gone: dict[tuple[str, str], list[str]] = {}
     for source in ds.virtual_sources():
         place = (source.file_name, source.dset_name)
-        if "%" in place[0]:
-            continue  # a pattern: HDF5 takes the files there are
-        if place not in found:
-            found[place] = h5_source_there(ds.file, *place)
-        if not found[place]:
+        if "%" in "".join(place):
+            gone[place] = []  # a pattern: HDF5 takes the files there are
+            continue
+        if place not in gone:
+            gone[place] = h5_source_gone(ds.file, *place)
+        if gone[place]:
             space = source.vspace
             if space.get_select_type() == h5py.h5s.SEL_HYPERSLABS and space.is_regular_hyperslab():
                 # Every 4th image, say, of a detector that writes four files.
@@ -156,7 +158,10 @@ def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
                 low, high = space.get_select_bounds()
                 images = [np.arange(a, b + 1) for a, b in zip(low, high)][: missing.ndim]
             missing[np.ix_(*images)] = True
-    return missing, [name for (name, _dataset), there in found.items() if not there]
+    files = [file for files in gone.values() for file in files]
+    if files and all(gone.values()):  # nothing but zeros, of 35 GB in one case
+        raise ValueError(files_not_there(files))
+    return missing, files
 
 
 def _read_h5_image_data(

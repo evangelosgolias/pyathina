@@ -3,6 +3,8 @@ attributes as Python values, and its groups, datasets and links."""
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +19,17 @@ ONLINE_ONLY = " (online only: download it first)"  # behind the name of a file
 
 
 # ----------------------------------------------------------------- values
+def _decoded(raw: bytes | str) -> str:
+    """UTF-8, or what older programs wrote: of their "µm" the first sign was lost.
+    (h5py gives text of any length as a str, with a surrogate for each such
+    byte.) Only these are changed: a text cut within a sign keeps the others."""
+    text = raw if isinstance(raw, str) else raw.decode("utf-8", "surrogateescape")
+    return re.sub("[\udc80-\udcff]", lambda sign: chr(ord(sign[0]) - 0xDC00), text)
+
+
 def decode_h5_value(value: Any) -> Any:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+    if isinstance(value, (bytes, str)):
+        return _decoded(value)
     if isinstance(value, h5py.Reference):
         # A pointer to another object of the file, as the axes of netCDF
         # files are attached with: it can be neither copied nor saved.
@@ -50,8 +60,8 @@ def decode_h5_value(value: Any) -> Any:
 
 def h5_text(value: Any) -> str:
     """The text of an HDF5 attribute, or of a list of them."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+    if isinstance(value, (bytes, str)):
+        return _decoded(value)
     if isinstance(value, h5py.Empty):
         return ""  # an attribute without a value: its unit was "Empty(dtype=…)"
     if isinstance(value, np.ndarray) and value.ndim == 0:
@@ -130,20 +140,27 @@ def h5_place(obj) -> tuple[str, int]:
 
 def linked_file(h5: h5py.File, name: str) -> list[Path]:
     """Where HDF5 looks for a file that ``h5`` names: from its folder, else a
-    full path's file beside it, and any other from the current folder."""
+    full path's file beside it, then from the current folder, and last beside
+    the file itself where ``h5`` was opened by a link to it (not on Windows)."""
     folder = Path(h5.filename).parent
-    return [folder / name, folder / Path(name).name if Path(name).is_absolute() else Path(name)]
+    beside = Path(name).name if Path(name).is_absolute() else name
+    places = [folder / name, folder / beside, Path(beside)]
+    if os.name == "posix":
+        places.append(Path(h5.filename).resolve().parent / beside)
+    return places
 
 
 def linked_online_only(h5: h5py.File, name: str) -> bool:
-    """Whether a file that ``h5`` names waits for its download."""
+    """Whether a file that ``h5`` names, the first there is, waits for its download."""
     from pyathina.cloud_files import is_online_only  # (it loads Qt)
 
-    return any(is_online_only(path) for path in linked_file(h5, name))
+    return next((is_online_only(path) for path in linked_file(h5, name) if path.exists()), False)
 
 
-def h5_source_there(h5: h5py.File, name: str, dataset: str) -> bool:
-    """Whether a virtual dataset of ``h5`` finds ``dataset`` in the file it names."""
+def h5_source_gone(h5: h5py.File, name: str, dataset: str) -> list[str]:
+    """The files a virtual dataset of ``h5`` lacks for ``dataset`` in the file it
+    names, "." for ``h5`` itself, from where a link can lead to another; none
+    when it is there."""
     if name != "." and linked_online_only(h5, name):
         raise ValueError(f"its values are in {name}, which is online only: download it first")
     gone: list[str] = []
@@ -157,7 +174,7 @@ def h5_source_there(h5: h5py.File, name: str, dataset: str) -> bool:
             continue
     if waiting := next((file for file in gone if file.endswith(ONLINE_ONLY)), ""):
         raise ValueError(f"its values are in {waiting.removesuffix(ONLINE_ONLY)}, which is online only: download it first")
-    return there
+    return [] if there else gone or [dataset if name == "." else name]
 
 
 def h5_list(ds: h5py.Dataset, dtype) -> np.ndarray:
@@ -165,7 +182,7 @@ def h5_list(ds: h5py.Dataset, dtype) -> np.ndarray:
     there: HDF5 gives zeros for them."""
     sources = {(source.file_name, source.dset_name) for source in ds.virtual_sources()} if ds.is_virtual else ()
     # (A pattern, with "%": HDF5 takes the files there are.)
-    gone = [name for name, dataset in sources if "%" not in name and not h5_source_there(ds.file, name, dataset)]
+    gone = [file for name, dataset in sources if "%" not in name + dataset for file in h5_source_gone(ds.file, name, dataset)]
     if gone:
         raise ValueError(files_not_there(gone))
     return np.asarray(ds[()], dtype).ravel()

@@ -26,7 +26,7 @@ from pyathina.example_experiment import fill
 from pyathina.experiment import Experiment
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.hdf5_profile_guess import guess_import_profile
-from pyathina.hdf5_reading import h5_get, visit_h5_items
+from pyathina.hdf5_reading import h5_get, h5_text, visit_h5_items
 from pyathina.igor_io import load_browsable_experiment
 from pyathina.io import (
     IMPORT_NOTE_KEY,
@@ -965,6 +965,73 @@ class LinkTests(NexusFileCase):
             load_stack_auto(self.path)
         with self.assertRaisesRegex(ValueError, "in raw.h5, which is online only"):
             load_stack_auto(self.folder / "virtual.h5")
+
+    def test_the_photon_energy_beside_a_stxm_image(self) -> None:
+        # The files of a real microscope have it there and nowhere else.
+        image, line, stack = (["sample_y", "sample_x"], (4, 5)), (["energy", "sample_x"], (3, 5)), (None, (4, 5, 4))
+        for said, (axes, shape), definition, energy, more, known in (
+            ("one", image, "NXstxm", [350.0], {}, 350.0),
+            ("with a factor", image, "NXstxm", [35.0], {"energy_scaling_factor": 10.0}, 350.0),
+            ("with an offset", image, "NXstxm", [50.0], {"energy_offset": 300.0}, 350.0),
+            ("never written", image, "NXstxm", None, {}, None),
+            ("no definition", image, "", [350.0], {}, None),
+            ("an axis", line, "NXstxm", [349.0, 350.0, 351.0], {}, None),
+            ("an axis that is not placed", stack, "NXstxm", [349.0, 350.0, 351.0, 352.0], {}, None),
+        ):
+            with self.subTest(said):
+                h5, data = self.data_group(signal="data", **({"axes": axes} if axes else {}))
+                if definition:
+                    h5["entry/definition"] = definition
+                nx.field(data, "data", np.ones(shape))
+                nx.field(data, "sample_x", np.arange(5.0), units="um")
+                nx.field(data, "sample_y", np.arange(4.0), units="um")
+                if energy is None:
+                    data.create_dataset("energy", (1,), "f8").attrs["units"] = "eV"
+                else:
+                    nx.field(data, "energy", energy, units="eV")
+                for name, value in more.items():
+                    data[name] = value
+                h5.close()
+                attrs = self.loaded()[0].data_array.attrs
+                layers = shape[0] if len(shape) == 3 else 1
+                self.assertEqual({photon_energy_from_metadata(attrs, (layer, layers)) for layer in range(layers)}, {known})
+
+    def test_the_monochromator_goes_before_the_energy_beside_the_image(self) -> None:
+        h5, data = self.data_group(signal="data", axes=["y", "x"])
+        h5["entry/definition"] = "NXstxm"
+        nx.field(data, "data", np.ones((4, 5)))
+        nx.field(data, "energy", [360.0], units="eV")
+        nx.field(nx.group(h5["entry"], "mono", "NXmonochromator"), "energy", 400.0, units="eV")
+        h5.close()
+        self.assertEqual(photon_energy_from_metadata(self.loaded()[0].data_array.attrs), 400.0)
+
+    def test_text_of_an_older_program(self) -> None:
+        h5, data = self.data_group(signal="data", axes=["x"])
+        nx.field(data, "data", np.arange(5.0))
+        nx.field(data, "x", np.arange(5.0) + 1)
+        old = "\u00b5m".encode("latin-1")
+        data["x"].attrs["units"] = np.bytes_(old)
+        data["data"].attrs.create("units", old, dtype=h5py.string_dtype())  # of any length
+        h5.close()
+        (curve,) = self.loaded()
+        self.assertEqual((curve.coords["x"].attrs["units"], curve.attrs["units"]), ("\u00b5m", "\u00b5m"))
+        # Cut at a fixed length, within its last sign: the others stay.
+        self.assertEqual(h5_text("20 \u00b0C, 5 \u00b5".encode()[:-1]), "20 \u00b0C, 5 \u00c2")
+        self.assertEqual(h5_text("\U0001f600 \ud800"), "\U0001f600 \ud800")
+
+    @unittest.skipUnless(os.name == "posix", "a link to a file, as anyone can make it")
+    def test_the_file_beside_the_link_is_read_whatever_lies_beside_the_true_one(self) -> None:
+        layout = h5py.VirtualLayout((3, 4, 5), "f8")
+        layout[:] = h5py.VirtualSource("raw.h5", "frames", (3, 4, 5))
+        for number, name in enumerate(("true", "linked"), start=1):
+            (self.folder / name).mkdir()
+            with h5py.File(self.folder / name / "raw.h5", "w") as h5:
+                h5["frames"] = np.full((3, 4, 5), float(number))
+        with h5py.File(self.folder / "true" / "scan.h5", "w") as h5:
+            h5.create_virtual_dataset("images", layout)
+        os.symlink(self.folder / "true" / "scan.h5", self.folder / "linked" / "scan.h5")
+        CloudDrive(self, self.folder / "true" / "raw.h5")
+        self.assertEqual(load_stack_auto(self.folder / "linked" / "scan.h5").data.max(), 2.0)
 
     def test_images_put_together_from_files_that_are_online_only(self) -> None:
         with h5py.File(self.folder / "raw.h5", "w") as h5:

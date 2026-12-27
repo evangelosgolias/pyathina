@@ -491,6 +491,15 @@ class Contents:
                     if all((one["value"], one["units"]) == (values[0]["value"], values[0]["units"]) for one in values):
                         found[name] = values[0]
                     break
+        place = f"{signal.group}/energy"
+        field = h5_get(self.h5, place)
+        if (
+            "Photon Energy" not in found and self.definition(signal.group).startswith("NXstxm")
+            and "energy" not in self.axis_fields(signal) and isinstance(field, h5py.Dataset) and field.size == 1
+        ):  # one energy of the whole image, beside it
+            axis = self._axis(signal.group, "energy", 1)
+            if "values" in axis and np.isfinite(axis["values"][0]) and ev_in(axis["units"]) is not None:
+                found["Photon Energy"] = {"path": place, "value": float(axis["values"][0]), "units": axis["units"]}
         # The axis last: of two names for one energy the first is read, and the
         # monochromator's is the one measured (xpsprofile.metadata_number).
         return found | {name: own for name, own in of_layer.items() if name not in found}

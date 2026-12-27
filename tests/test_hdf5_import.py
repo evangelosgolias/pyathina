@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import os
 import tempfile
 import unittest
 
@@ -203,6 +204,53 @@ class HDF5ImportProfileTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "/image_1: raw_1.h5 is not there"):
                 load_stack_from_h5(folder / "links.h5", "image_1")
+
+    def test_images_of_which_no_file_is_there(self) -> None:
+        # Only zeros came, 35 GB of them in one case, from a file called ".".
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            with h5py.File(folder / "left.h5", "w") as raw:
+                raw["images"] = np.ones((3, 4, 5), "u2")
+            for name, sources in (("through a link", ["."]), ("half", ["left.h5", "right.h5"]), ("named", ["raw.h5", "raw_2.h5"])):
+                layout = h5py.VirtualLayout((3, 4, 10), "u2")
+                for number, source in enumerate(sources):
+                    layout[:, :, 5 * number:5 * number + 5] = h5py.VirtualSource(source, "images", (3, 4, 5))
+                with h5py.File(folder / f"{name}.h5", "w") as h5:
+                    h5["images"] = h5py.ExternalLink("raw.h5", "/images")
+                    h5.create_virtual_dataset("all", layout)
+            for name, said in (("through a link", "^raw.h5 is not there"), ("named", "^raw.h5 and 1 more are not there")):
+                with self.assertRaisesRegex(ValueError, said):
+                    load_stack_from_h5(folder / f"{name}.h5", "all")
+            half = load_stack_from_h5(folder / "half.h5", "all")  # one half of the detector
+            self.assertEqual(half.data[0, 0].tolist(), [1] * 5 + [0] * 5)
+            self.assertIn("right.h5 is not there", import_remarks([half]))
+
+    def test_images_that_hdf5_finds_in_its_own_ways_load(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            (folder / "real").mkdir()
+            with h5py.File(folder / "real" / "raw.h5", "w") as raw:
+                for number in range(3):
+                    raw[f"image_{number}"] = np.full((1, 4, 5), 1 + number, "u2")
+            with h5py.File(folder / "real" / "master.h5", "w") as h5:
+                layout = h5py.VirtualLayout((1, 4, 5), "u2")
+                layout[:] = h5py.VirtualSource("raw.h5", "image_2", (1, 4, 5))
+                h5.create_virtual_dataset("one", layout)
+                # Image n of the stack is "image_n": a pattern in the name of the dataset only.
+                endless = h5py.h5s.UNLIMITED
+                here, there = h5py.h5s.create_simple((3, 4, 5), (endless, 4, 5)), h5py.h5s.create_simple((1, 4, 5))
+                here.select_hyperslab((0, 0, 0), (endless, 1, 1), (1, 1, 1), (1, 4, 5))
+                plist = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+                plist.set_virtual(here, b"raw.h5", b"image_%b", there)
+                space = h5py.h5s.create_simple((3, 4, 5), (endless, 4, 5))
+                h5py.h5d.create(h5.id, b"numbered", h5py.h5t.NATIVE_UINT16, space, plist)
+            stack = load_stack_from_h5(folder / "real" / "master.h5", "numbered")
+            self.assertEqual((stack.data[:, 0, 0].tolist(), import_remarks([stack])), ([1, 2, 3], ""))
+            if os.name == "posix":  # (Windows lets only some users make a link)
+                (folder / "elsewhere").mkdir()
+                os.symlink(folder / "real" / "master.h5", folder / "elsewhere" / "master.h5")
+                stack = load_stack_from_h5(folder / "elsewhere" / "master.h5", "one")
+                self.assertEqual((stack.data[0, 0, 0], import_remarks([stack])), (3, ""))
 
     def test_the_missing_images_of_files_that_take_turns_are_counted(self) -> None:
         # Four files, each of every fourth image: all between the first and
