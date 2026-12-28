@@ -7,6 +7,49 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.80.5 — 28 December 2026
+-------------------------
+
+Corrections only. The search compared everything that was corrected since 1.80.0 with 1.80.0 itself, and went on in parts that the
+earlier ones had not reached.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **Files named after an energy, voltage or temperature** were joined in the wrong order when the numbers have decimals or a
+  sign: 700, 700.5, 700.25, 700.75. Now 700.25 comes before 700.5, and SV=-2 before SV=1.
+* **Text files**: in a tab-separated file with blanks between the thousands, 120 137 was read as 120 when all numbers of the column
+  are that large. One column of numbers such as 0,95 and 1,02 was read as two columns, and "700,500" in quotes as 700500
+  where the other numbers show decimal commas. Where nothing in the file tells, the status bar says how it was read.
+* **Exported figures**: a scale bar, text or color wheel that stands across the edge of the image in the window was cut off. A
+  bar of 2 µm could come out little more than 1 µm long. Check figures with empty space beside the image.
+* **Fit Maps with free positions or widths** and too few energies made maps with arbitrary areas. It says so now. After
+  **Restore from Backup** took an energy calibration away, the maps of another stack were fitted at shifted energies.
+* **Particle analysis with a rolling ball**: one dead pixel beside particles of strong contrast still replaced them by a false one.
+* **RGB composite**: after layers of a saved composite were removed or turned round, the names of the elements stood on other maps.
+  A composite saved so by 1.80.4 or earlier keeps the wrong names: make it again.
+* **4D data**: a figure panel or saved graph could show another image after **Swap z and t** with a new scale or a Restore.
+* **Scan notes** could go to another image, or off the list, when a folder was read in another time zone after its files were
+  renamed. ``ScanNotes.csv`` has a further column, **UTC offset**, for notes typed with this version.
+* **Python console**: a phase, a mask or class numbers (``np.angle``, ``np.where(w > 3, 1, 0)``, ``np.digitize``, ``w > 3``)
+  carried the unit of the data they were made from. The values were right.
+
+Fixed
+~~~~~
+
+* **Macros from History** keep the layers of resampled 4D data, start from the raw file also after a line typed in the console, and
+  do not mix up datasets of one name in two folders.
+* **Sum rules**: spectra of La and Pr are not taken for those of Ni and Cu any more. Fitted moment maps no longer report right
+  pixels as having another shape when w1 and w2 were measured at different energies. Find points adds no empty Undo step.
+* The **scan list** says when its preview and curve show only the first of several images in each file.
+* **Spaces**: a panel opened on its own stays visible in every space. The manual says which windows belong to a space.
+* A damaged settings file no longer keeps windows, panels or graphs from opening.
+* The **Photoemission Database** shows its energies whole: 1253.62 eV could be read as 253.62. With large system text the words
+  in some dialogs are not cut.
+* On Windows and Linux, tips and messages name the keys of that keyboard, such as Ctrl+Z.
+
 1.80.4 — 28 December 2026
 -------------------------
 
