@@ -60,6 +60,7 @@ from pyathina.profile_operations import x_as_shown
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify import parse_line
 from pyathina.quantify_window import FitEntry, QuantifyWindow
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.spectrum_sets import SetSpectrum
 from pyathina.ui_features import keys_wait, run_dialog
 from pyathina.window_placement import place_beside
@@ -224,6 +225,7 @@ class PeakFitMixin:
         self.quantify_window: QuantifyWindow | None = None
         # Calibrations by number: what they did to datasets, for Undo.
         self._calibrations: dict[int, dict] = {}
+        self._axis_shifts: dict[str, float] = {}  # of the datasets fitted: _dataset_axis_shift
         self._calibration_count = 0
         self._fit_map_runs = 0
 
@@ -670,13 +672,14 @@ class PeakFitMixin:
             self._step_calibration(after, undo=False)
 
     def _dataset_axis_shift(self, dataset_id: str) -> float:
-        """How far the calibrations made (and not taken back) have moved
-        the energy axis of a dataset (eV)."""
-        return sum(
-            entry["delta"]
-            for entry in self._calibrations.values()
-            if entry["applied"] and ("axis", dataset_id) in entry["actions"]
-        )
+        """How far calibrations have moved the energy axis a dataset has now,
+        in its unit: by its notes, which Undo and Restore from backup take
+        along with the axis. Of one that was removed, as last seen: a set
+        still shows its fit."""
+        item = self.experiment.get(dataset_id)
+        if item is not None:
+            self._axis_shifts[dataset_id] = self._noted_shift(item)
+        return self._axis_shifts.get(dataset_id, 0.0)
 
     def _step_calibration(self, number: int, *, undo: bool) -> bool:
         """Take back or make a calibration; False when a dataset was left as
@@ -942,7 +945,7 @@ class PeakFitMixin:
         self._profile_calibration_steps(target).add(number)
         self.statusBar().showMessage(
             f"Shifted the energies of every spectrum of {dataset.name} by "
-            f"{signed(shift_ev)} eV; ⌘Z takes it back."
+            f"{signed(shift_ev)} eV; {native_shortcut_text('Ctrl+Z')} takes it back."
         )
 
     def _profile_calibration_steps(self, target) -> CalibrationSteps:
@@ -992,6 +995,11 @@ class PeakFitMixin:
                 apart = np.asarray(item.profile.coords[axis], dtype=np.float64) - stack.stack.z_coords
             if apart is not None and np.ptp(apart) <= 1e-6 * np.ptp(stack.stack.z_coords):
                 return float(np.mean(apart)) + self._axis_calibration(stack)
+        return self._noted_shift(item)
+
+    @staticmethod
+    def _noted_shift(item: ExperimentItem) -> float:
+        """What the calibration notes of a dataset say its axis was moved by."""
         attrs = item.profile.attrs if item.profile is not None else item.stack.data_array.attrs
         return sum(
             # In the axis's unit (notes before 22 December 2026: eV axes).

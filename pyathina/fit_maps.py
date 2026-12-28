@@ -90,26 +90,35 @@ def pixel_template(model: pf.FitModel, options: FitMapOptions) -> pf.FitModel:
     return template
 
 
-def _check_energies(template: pf.FitModel, xs, unit_areas: dict[str, float]) -> None:
-    """Refuse energies that do not determine the free heights: the least
-    squares gave one of many solutions, with a residual of 0 and nothing said."""
+# At less than this part of the most it has in the fit range a line is not seen:
+# under the noise of a pixel.
+_SEEN = 1e-3
+
+
+def _check_energies(template: pf.FitModel, xs, inside: set[str], grid) -> None:
+    """Refuse energies that do not determine the lines of the components
+    ``inside`` the fit range (``grid`` runs over it): the least squares gave
+    one of many solutions, with a residual of 0, or as good as that of a right
+    fit, and nothing said."""
+    least = {c.uid: _SEEN * np.max(np.abs(_unit_lines(template, c, grid))) for c in template.components}
     matrix, keys = _design(template, xs)
-    # (A line at a millionth of its height is not seen.)
-    matrix = np.where(np.abs(matrix) < 1e-6, 0.0, matrix)
+    matrix = np.where(np.abs(matrix) < [least.get(uid, 0.0) for _kind, uid in keys], 0.0, matrix)
+    moved, moved_keys = _design_of_shapes(template, xs, least)
+    matrix, keys = np.hstack([matrix, moved]), keys + moved_keys
     # (Rows of zeros say nothing, but with fewer energies than free values
     # covariance_of sees only then which of them are open.)
     errors = np.diag(pf.covariance_of(np.vstack([matrix, np.zeros((len(keys),) * 2)]), 1.0))
-    reach = 1e-6 * float(np.ptp(xs))
-    names = _component_names(template)
-    lost = [
-        names[uid] for (kind, uid), error in zip(keys, errors)
-        # (One outside the fit range has no area there, and needs none.)
-        if kind == "height" and not np.isfinite(error) and unit_areas.get(uid, 0.0) > reach
-    ]
+    lost = {(kind, uid) for (kind, uid), error in zip(keys, errors) if uid in inside and not np.isfinite(error)}
     if lost:
+        kinds = [
+            word for word, names in (("height", ("height",)), ("position", ("position",)), ("width", pf.WIDTH_PARAMETERS))
+            if any(kind in names for kind, _uid in lost)
+        ]
+        names = [name for uid, name in _component_names(template).items() if any(uid == other for _kind, other in lost)]
         raise ValueError(
-            f"The {xs.size} energies of the stack in the fit range do not determine the height of {', '.join(lost)}: "
-            "they are too few for what is free, none lies on the line, or another line has the same place and shape."
+            f"The {xs.size} energies of the stack in the fit range do not determine the {' and '.join(kinds)} of "
+            f"{', '.join(names)}: they are too few for what is free, none lies on the line, or another line has the "
+            "same place and shape."
         )
 
 
@@ -208,7 +217,9 @@ def fit_maps(
     flags = {"at_end": np.zeros(pixels, dtype=bool), "unsure": np.zeros(pixels, dtype=bool)}
     grid = _area_grid(template)
     unit_areas = {c.uid: pf.trapezoid(grid, _unit_lines(template, c, grid)) for c in peaks}
-    _check_energies(template, xs, unit_areas)
+    # (A line outside the fit range has no area there, and needs no energy.)
+    reach = 1e-6 * float(np.ptp(xs))
+    _check_energies(template, xs, {uid for uid, area in unit_areas.items() if area > reach}, grid)
     if linear:
         alone = _linear_fit(template, x, xs, flat, inside, kept, heights, residual, flags, block, progress, cancelled)
         for component in template.components:
@@ -311,6 +322,29 @@ def _design(template: pf.FitModel, xs) -> tuple[np.ndarray, list[tuple[str, str]
         keys.append(("slope", ""))
     matrix = np.column_stack(columns) if columns else np.zeros((xs.size, 0))
     return matrix, keys
+
+
+def _design_of_shapes(template: pf.FitModel, xs, least: dict[str, float]) -> tuple[np.ndarray, list[tuple[str, str]]]:
+    """The columns that free positions and widths add to :func:`_design`: how
+    the lines (at height 1) change with each, in line widths, where they have
+    at ``least`` so much."""
+    columns, keys = [np.zeros((xs.size, 0))], []
+    for holder, name in pf._free_entries(template):
+        if name != "position" and name not in pf.WIDTH_PARAMETERS:
+            continue
+        change = np.zeros(xs.size)
+        for component in template.components:
+            if name not in component.parameter_names() or pf.owner(template, component, name) is not holder:
+                continue
+            moved = template.copy()
+            step = 1e-3 * (1.0 if name == "asymmetry" else pf.line_width(template, component))
+            getattr(moved.find(holder.uid), name).value += step
+            line = _unit_lines(template, component, xs)
+            moved_line = _unit_lines(moved, moved.find(component.uid), xs)
+            change += np.where(np.abs(line) < least[component.uid], 0.0, moved_line - line) / 1e-3
+        columns.append(change[:, None])
+        keys.append((name, holder.uid))
+    return np.hstack(columns), keys
 
 
 def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> tuple[np.ndarray, list[dict]]:

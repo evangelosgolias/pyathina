@@ -478,6 +478,36 @@ class MomentFitTests(unittest.TestCase):
             for key in ("orbital", "spin"):
                 self.assertAlmostEqual(np.std(maps.get(key)) / np.mean(maps.get(f"{key}_error")), 1.0, delta=0.1)
 
+    def test_the_growth_of_the_noise_with_w2_beside_w1(self) -> None:
+        # Interpolated between fine steps, w2 keeps less of its noise than
+        # between coarse ones: that was taken for noise that does not grow
+        # with the signal, and right pixels for those of another shape. With
+        # w2 in coarser steps the errors came out 20 % too large.
+        rng = np.random.default_rng(3)
+        fine = np.concatenate([np.arange(684.0, 703.0), np.arange(703.0, 728.0, 0.25), np.arange(728.0, 750.0)])
+        even = np.arange(685.0, 748.0, 0.5)
+        pure = xe.EdgeSteps(pre=690.0, edges=(707.0, 720.0), post=745.0, width=1.0, average=1.0)
+
+        def spectrum(x, sign):  # an edge step and the lines of iron, on a level of 1
+            half = 0.5 * sign * (ex._gauss(x, 707.9, 1.9, -2.5) + ex._gauss(x, 720.8, 2.3, 1.6))
+            return 300.0 * (1.0 + xe.step_sum(x, pure) + sum(ex._gauss(x, *line) for line in ex.FE_LINES) + half)
+
+        for name, x, x2 in (("beside", fine, fine + 0.125), ("coarser", even, fine)):
+            levels = spectrum(x, 1.0), spectrum(x2, -1.0)
+            for growth in (0.0, 1.0):
+                w1, w2 = (
+                    level[:, None, None]
+                    + np.sqrt(300.0 * (level / 300.0) ** growth)[:, None, None] * rng.normal(size=(level.size, 1, 1500))
+                    for level in levels
+                )
+                shown = sr.common_grid(x, w1.mean(axis=(1, 2)), x2, w2.mean(axis=(1, 2)))
+                found = mf.fit_moments(x, w1, w2, mf.Reference(*shown, settings(steps=pure), 714.0), x2=x2)
+                with self.subTest(name, growth=growth):
+                    self.assertAlmostEqual(found.reference.growth, growth, delta=0.2)
+                    self.assertEqual(found.others, 0)
+                    told = np.std(found.spin) / np.median(found.errors["spin"])
+                    self.assertAlmostEqual(told, 1.0, delta=0.12)
+
     def test_other_units_a_stop_and_bad_input(self) -> None:
         w1, w2 = stacks([iron(), iron(domain=-1.0)])
         maps = mf.fit_moments(X, w1, w2, reference())

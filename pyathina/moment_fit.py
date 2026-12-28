@@ -376,37 +376,41 @@ class _Prepared:
         self.pair = w1, w2
         if self.rounding is not None:
             w1 = self.rounding @ w1
-        self._find_outside(w1, w2, layers)
+        self.x2 = layers.x2
+        self._find_outside(w1, w2)
         self._correct_reference(w1, w2)
 
-    def _set_noise(self, signal, layers: mm.PairedLayers) -> None:
+    def _set_noise(self, signal) -> None:
         """The variance of w1 − w2 at each energy, 1 outside the peaks. Both
         are taken to be equally noisy."""
+        level = float(np.mean(signal[self.outside]))
+        rise = signal / level - 1.0 if level > 0 else np.zeros(signal.size)
+        # At the energies of w1, then (when they are others) at those of w2.
+        self.rises = [rise] if self.rounding is None else [rise, np.interp(self.x2, self.x, rise)]
+        own = [np.maximum(1.0 + self.growth * rise, 0.05) for rise in self.rises]
+        self.smooth = np.sqrt(own[0])
+        # What takes independent noise at the energies of w2 to that of w2 as
+        # interpolated.
+        self.noise_of_w2 = None if self.rounding is None else self.layers[2] * np.sqrt(own[1])
+        self.covariance = self._covariance(own)
+        self.variance = np.diag(self.covariance).copy()
 
-        def variance(values):
-            level = float(np.mean(signal[self.outside]))
-            rise = values / level - 1.0 if level > 0 else np.zeros(values.size)
-            return np.maximum(1.0 + self.growth * rise, 0.05)
+    def _covariance(self, variances) -> np.ndarray:
+        """The covariance of w1 − w2 between the energies, for these
+        variances of the layers as measured (as :attr:`rises`)."""
+        if self.rounding is None:
+            return np.diag(variances[0])
+        # w2 as interpolated, and w1 rounded as much: neighbours share noise.
+        return 0.5 * sum((take * own) @ take.T for take, own in zip((self.rounding, self.layers[2]), variances))
 
-        self.variance = variance(signal)
-        self.smooth = np.sqrt(self.variance)
-        self.noise_of_w1 = self.noise_of_w2 = None
-        if self.layers[2] is not None:
-            # What takes independent noise at the energies of w2 to the noise
-            # of w2 as interpolated: neighbouring energies share it.
-            self.noise_of_w2 = self.layers[2] * np.sqrt(variance(np.interp(layers.x2, self.x, signal)))
-            self.noise_of_w1 = self.rounding * self.smooth
-            both = np.hstack([self.noise_of_w1, self.noise_of_w2])
-            self.variance = 0.5 * np.sum(both**2, axis=1)
-
-    def _find_outside(self, w1, w2, layers) -> None:
+    def _find_outside(self, w1, w2) -> None:
         """Where the reference has no dichroism: from the difference itself,
         which needs the light line, which needs those energies."""
         x, steps = self.x, self.settings.steps
         self.outside = (x <= steps.pre + steps.average) | (x >= steps.post - steps.average)
         self.peaks = tuple(int(np.argmin(np.abs(x - edge))) for edge in steps.edges)
         for _ in range(8):
-            self._set_noise(0.5 * (w1 + w2), layers)
+            self._set_noise(0.5 * (w1 + w2))
             before, after = self._sides()
             sides = np.where(before | after)[0]
             weight = 1.0 / np.sqrt(self.variance[sides])
@@ -496,10 +500,6 @@ class _Prepared:
         self.noises = noise / math.sqrt(2.0), noise / math.sqrt(2.0) / ratio
         # The two parts, w1 − w2, for an edge step of 1.
         self.parts = np.array([difference * self.first_part, difference * ~self.first_part]) / self.jump
-        self.covariance = np.diag(self.smooth**2)
-        if self.noise_of_w2 is not None:
-            both = np.hstack([self.noise_of_w1, self.noise_of_w2])
-            self.covariance = 0.5 * both @ both.T
         self._weigh_white_lines()
         self.noise_squares = [np.count_nonzero(part) * (noise / self.jump) ** 2 for part in self.parts]
         # (The scatter of the quiet energies alone is a little low.)
@@ -702,18 +702,26 @@ class _Prepared:
         left = left[:, np.all(np.isfinite(left), axis=0)]
         if left.shape[1] < 50:
             return 1.0
-        rough = (left[2:] - 2.0 * left[1:-1] + left[:-2]) ** 2 / 6.0
+        # What the squares of these are for noise that does not grow, and for
+        # its growth: the interpolation of w2 leaves less noise where the
+        # steps are finer, and none of it between three energies on one of its
+        # straight pieces, which are left out.
+        second = np.diff(np.eye(self.x.size), n=2, axis=0)
+        columns = np.array([
+            np.sum((second @ self._covariance(own)) * second, axis=1) / 6.0
+            for own in ([np.ones_like(rise) for rise in self.rises], self.rises)
+        ])
+        some = columns[0] > 1e-3 * np.max(columns[0])
+        columns = columns[:, some]
+        rough = (second[some] @ left) ** 2 / 6.0
         size = np.median(rough, axis=0)
         rough = np.median(rough[:, size > 0] / size[size > 0], axis=1)
-        level = float(np.mean(self.signal[self.outside]))
-        rise = (self.signal[:-2] + 4.0 * self.signal[1:-1] + self.signal[2:]) / (6.0 * level) - 1.0
-        if not np.all(np.isfinite(rough)) or np.ptp(rise) < 1e-6:
+        if not np.all(np.isfinite(rough)) or np.ptp(columns[1] / columns[0]) < 1e-6:
             return 1.0
-        expected = np.ones_like(rough)
-        columns = np.array([np.ones_like(rise), rise])
+        expected = columns[0].copy()
         for _ in range(5):  # (each point as sure as its share: its error grows with it)
             constant, slope = np.linalg.lstsq((columns / expected).T, rough / expected, rcond=None)[0]
-            expected = np.maximum(constant + slope * rise, 0.05 * abs(constant) + 1e-300)
+            expected = np.maximum(constant * columns[0] + slope * columns[1], 0.05 * abs(constant) * columns[0] + 1e-300)
         return float(np.clip(slope / constant, 0.0, 2.0)) if constant > 0 else 1.0
 
 

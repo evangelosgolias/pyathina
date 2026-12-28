@@ -184,6 +184,32 @@ class EdgeStepTests(unittest.TestCase):
         )
         self.assertEqual((guess.edge_set, guess.symbol), ("m45", "Pr"))
 
+    def test_an_element_whose_second_line_is_the_strongest(self) -> None:
+        # The strongest line was always taken for the first edge: La's M₄ for
+        # the L₃ of Ni, and Pr's M₄, a little higher on the step of its M₅,
+        # was nearer to Cu.
+        def spectrum(x, first, second, heights, step):
+            rises = 0.6 / (1.0 + np.exp(-2.0 * (x - first + 1.0))) + 0.4 / (1.0 + np.exp(-2.0 * (x - second + 1.0)))
+            return 1.0 + step * rises + gauss(x, first, 1.9, 2.4 * heights[0]) + gauss(x, second, 1.9, 2.4 * heights[1])
+
+        for symbol, edge_set, first, second, heights, ends in (
+            ("La", "m45", 836.0, 853.0, (0.8, 0.96), (820.0, 866.0)),
+            ("La", "m45", 836.0, 853.0, (0.8, 0.96), (820.0, 870.0)),
+            ("La", "m45", 836.0, 853.0, (0.6, 1.0), (815.0, 880.0)),
+            ("Ni", "l23", 853.0, 870.3, (1.0, 0.3), (825.0, 890.0)),
+            ("Ni", "l23", 854.0, 871.3, (1.0, 0.4), (840.0, 872.0)),
+            ("Pr", "m45", 929.5, 949.4, (1.0, 0.95), (915.0, 970.0)),
+            ("Cu", "l23", 932.5, 952.3, (1.0, 0.5), (915.0, 970.0)),
+            ("Ba", "m45", 784.0, 799.3, (1.0, 1.3), (765.0, 815.0)),
+            ("Co", "l23", 778.5, 793.6, (1.0, 0.5), (765.0, 815.0)),
+        ):
+            x = np.arange(*ends, 0.2)
+            for step in (0.1, 0.4):
+                y = spectrum(x, first, second, heights, step)
+                with self.subTest(symbol, ends=ends, step=step):
+                    guess = xe.guess_edges(x, y)
+                    self.assertEqual((guess.edge_set, guess.symbol), (edge_set, symbol))
+
     def test_repeated_energies_are_averaged(self) -> None:
         doubled = np.repeat(X, 2)
         spectrum = np.repeat(fe_mean(), 2)
@@ -577,6 +603,30 @@ class WindowTests(unittest.TestCase):
         window._show_settings()
         self.assertEqual(chosen, [])
         self.assertEqual(window.cmb_element.currentData(), "Co")
+
+    def test_points_found_where_they_lie_are_no_step_of_undo(self) -> None:
+        # An empty step: Undo did nothing to be seen, and Redo was lost.
+        window = self.window
+        for find, button in (
+            (window.find_points, window.btn_find_points),
+            (window.find_inflection_points, window.steps_editor.btn_find),
+        ):
+            find()
+            window.set_holes(5.0)
+            window.undo()
+            steps, settings = len(window._undo), window.settings.copy()
+            button.click()
+            with self.subTest(find.__name__):
+                self.assertEqual(window.settings, settings)
+                self.assertEqual(len(window._undo), steps)
+                self.assertTrue(window.can_redo())
+                # Moved, they are found again, and Undo takes that back.
+                window.set_point(1, float(window._x[0]) + 3.0)
+                moved = window.settings.steps.points()
+                button.click()
+                self.assertNotEqual(window.settings.steps.points(), moved)
+                window.undo()
+                self.assertEqual(window.settings.steps.points(), moved)
 
     def test_points_edges_and_elements_undo(self) -> None:
         window = self.window

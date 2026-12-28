@@ -54,6 +54,7 @@ from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.spectrum_sets import SpectrumSet
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
@@ -254,8 +255,8 @@ class SumRulesWindow(QMainWindow):
             tooltip="Place the pre-edge, edge and post-edge points from the XAS: "
             "the edges on the inflection points of the rising edges",
         )
-        self.btn_undo = ToolButton("Undo", "undo", tooltip="Undo the last change  (⌘Z)")
-        self.btn_redo = ToolButton("Redo", "redo", tooltip="Redo  (⇧⌘Z)")
+        self.btn_undo = ToolButton("Undo", "undo", tooltip=f"Undo the last change  ({native_shortcut_text('Ctrl+Z')})")
+        self.btn_redo = ToolButton("Redo", "redo", tooltip=f"Redo  ({native_shortcut_text('Ctrl+Shift+Z')})")
         self.btn_formulas = ToolButton(
             "Formulas", "help", tooltip="The sum rules used here, and what limits them"
         )
@@ -1507,6 +1508,9 @@ class SumRulesWindow(QMainWindow):
         if not self._find_points_into(work, keep_shape=True):
             return
         self._keep_line_before(work)
+        old = self.settings
+        if (work.steps.points(), work.split, work.line) == (old.steps.points(), old.split, old.line):
+            return  # they lie there already: nothing for Undo
         self._snapshot()
         self.settings = work
         self._changed(show=True)
@@ -1525,6 +1529,8 @@ class SumRulesWindow(QMainWindow):
         except ValueError as exc:
             self._show_message(str(exc))
             return
+        if edges == steps.edges:
+            return  # they lie there already: nothing for Undo
         self._snapshot()
         steps.edges = edges
         self._keep_line_before(self.settings)

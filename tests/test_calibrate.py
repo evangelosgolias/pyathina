@@ -412,6 +412,47 @@ class AppTests(MainWindowTestCase):
         np.testing.assert_allclose(map_energies(second), z)
         np.testing.assert_allclose(map_energies(fit), z + 0.3)
 
+    def test_fit_maps_of_another_stack_after_restore_from_backup(self) -> None:
+        # The shift that Restore had taken away counted on: the lines of the
+        # other stack were sought 0.6 eV beside their place, and the areas of
+        # the maps were wrong without a word.
+        experiment = self.window.experiment
+        item_id, fit = self.stack_fit()
+        z = experiment.get(item_id).stack.z_coords.copy()
+        other = experiment.get(self.window.add_stack_to_experiment(
+            ImageStack.from_xarray(experiment.get(item_id).stack.data_array.copy(deep=True), name="Au4f_other")
+        ))
+        self.window.backup_experiment_item(item_id)
+        self.calibrate(fit, calibration(-0.6, "dataset"))
+        np.testing.assert_allclose(self.window._fit_map_energies(fit, other), z - 0.6)
+        self.window.restore_experiment_backup(item_id)
+        np.testing.assert_allclose(experiment.get(item_id).stack.z_coords, z)
+        np.testing.assert_allclose(self.window._fit_map_energies(fit, other), z - 0.6)
+        # A fit of the restored stack is on the energies measured, and stays
+        # there when the first window takes its calibration back.
+        self.window.plot_z_profile()
+        self.window.open_peak_fit()
+        second = self.window.peak_fit_windows[-1]
+        fit.undo()
+        for window in (fit, second):
+            for stack in (other, experiment.get(item_id)):
+                np.testing.assert_allclose(self.window._fit_map_energies(window, stack), z)
+        # A backup made of the calibrated stack brings its shift back.
+        fit.redo()
+        self.window.backup_experiment_item(item_id)
+        fit.undo()
+        self.window.restore_experiment_backup(item_id)
+        np.testing.assert_allclose(experiment.get(item_id).stack.z_coords, z - 0.6)
+        np.testing.assert_allclose(self.window._fit_map_energies(second, other), z)
+        self.assertAlmostEqual(second.spectrum_offset(), 0.6)
+
+    def test_the_shift_of_a_dataset_that_was_removed(self) -> None:
+        item_id, fit = self.stack_fit()
+        self.calibrate(fit, calibration(-0.6, "dataset"))
+        self.assertAlmostEqual(fit.spectrum_offset(), 0.0)
+        self.window._remove_items_now([self.window.experiment.get(item_id)])
+        self.assertAlmostEqual(fit.spectrum_offset(), 0.0)
+
     def test_this_spectrum_or_every_open_fit(self) -> None:
         item_id, fit = self.stack_fit()
         second = self.stack_fit()[1]

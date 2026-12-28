@@ -510,14 +510,14 @@ def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
     """The edges of a spectrum on a photon-energy axis (eV): L₃ and L₂ (or
     M₅ and M₄) of an element of :data:`GUESS_ELEMENTS` whose two edges lie
     in the range (± ``tolerance``) and where the spectrum rises at one of
-    them, the one nearest the strongest white line when there are several
-    (not one of :data:`FIRST_LINE_AT_MOST` when the first white line is the
-    stronger by more); else one edge (a K edge, such as O K)."""
+    them; when there are several, the one with the strongest lines at both
+    its edges together, a line counting less the farther from the edge it
+    lies (not one of :data:`FIRST_LINE_AT_MOST` when the first white line is
+    the stronger by more); else one edge (a K edge, such as O K)."""
     xs, ys = _sorted(x, y)
     if xs.size < 3:
         return EdgeGuess("k")
     smooth = _smooth(ys)
-    peak = float(xs[int(np.argmax(smooth))])
     low, high = float(xs[0]) - tolerance, float(xs[-1]) + tolerance
     # Not the rise after a single bad point, nor those of the first 3 eV,
     # where a scan can start at 0 or still settle: larger than the white line
@@ -542,18 +542,25 @@ def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
             # lie below the level: Gd's at 1186 eV, not 1189.6, and Yb's at
             # 1520.5, not 1528.
             below = 8.0 if edge_set == "m45" else 3.0
-            near = (xs >= first - below) & (xs <= first + 8.0)
-            near |= (xs >= first + splitting - 3.0) & (xs <= first + splitting + 8.0)
-            if np.max(rises, where=near, initial=0.0) < 0.2 * np.max(rises):
+            second = first + splitting
+            at_edges = (
+                (first, (xs >= first - below) & (xs <= first + 8.0)),
+                (second, (xs >= second - 3.0) & (xs <= second + 8.0)),
+            )
+            if max(np.max(rises, where=near, initial=0.0) for _, near in at_edges) < 0.2 * np.max(rises):
                 continue
             most = FIRST_LINE_AT_MOST.get(symbol)
             if most is not None:
                 first_line, second_line = _line_heights(xs, smooth, first, splitting)
                 if first_line > 0.0 and first_line > most * second_line:
                     continue
-            distance = abs(first - peak)
-            if best is None or distance < best[0]:
-                best = (distance, EdgeGuess(edge_set, splitting, symbol))
+            # Both lines count: La's stronger one, M₄, lies on the L₃ of Ni,
+            # which has none at La's M₅.
+            lines_there = sum(
+                np.max(rises / (1.0 + np.abs(xs - edge) / 10.0), where=near, initial=0.0) for edge, near in at_edges
+            )
+            if best is None or lines_there > best[0]:
+                best = (lines_there, EdgeGuess(edge_set, splitting, symbol))
     return EdgeGuess("k") if best is None else best[1]
 
 

@@ -238,6 +238,48 @@ class EnergiesAndFixedValuesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "height of C1, C2"):
             fm.fit_maps(model, X, flat, fm.FitMapOptions())
 
+    def test_energies_that_do_not_determine_free_positions_or_widths_are_refused(self) -> None:
+        # One energy on the line: height and position cannot both be found.
+        # The areas were 0.3 to 3 times the true ones, the residual as good
+        # as that of a right fit.
+        model = pf.FitModel(components=[gaussian_component("C1", 10.0)], background="constant")
+        model.fit_range = (5.0, 20.0)
+        model.components[0].fwhm_g.value = 1.2
+        moving, widths = fm.FitMapOptions(positions=True), fm.FitMapOptions(widths=True)
+        for energies, free, which in (
+            ([5.0, 9.6, 13.0, 15.0, 20.0], moving, "height and position"),
+            ([5.0, 10.0, 13.0, 15.0, 20.0], moving, "height and position"),  # at its very middle
+            ([5.0, 7.5, 9.6, 13.0, 15.0, 20.0], moving, "height and position"),  # a millionth of it at 7.5
+            ([5.0, 10.0, 13.0, 15.0, 20.0], widths, "width"),
+            ([5.0, 9.4, 10.0, 10.6, 15.0, 20.0], moving, ""),
+            ([5.0, 9.4, 10.0, 10.6, 15.0, 20.0], widths, ""),
+            ([5.0, 9.6, 13.0, 15.0, 20.0], fm.FitMapOptions(), ""),
+        ):
+            with self.subTest(energies=energies, free=which or "determined"):
+                x = np.array(energies)
+                spectra = pf.evaluate(model, x).total[:, None, None]
+                if which:
+                    with self.assertRaisesRegex(ValueError, f"do not determine the {which} of C1: they are too few"):
+                        fm.fit_maps(model, x, spectra, free)
+                    continue
+                height = float(model.components[0].height.value)
+                area = height * 1.2 / (2.0 * np.sqrt(np.log(2.0) / np.pi))
+                self.assertAlmostEqual(fm.fit_maps(model, x, spectra, free).maps["C1 area"][0, 0] / area, 1.0, places=4)
+
+    def test_a_line_just_outside_the_fit_range_needs_an_energy_on_its_foot(self) -> None:
+        # Less than a thousandth of its height is in the range. With no energy
+        # on that foot its area was any number (2000 beside a true line of 140).
+        model = two_peaks("linear")
+        model.components[1].position.value = 22.1
+        x = np.arange(5.0, 18.9, 0.25)
+        with self.assertRaisesRegex(ValueError, "do not determine the height of C2: they are too few"):
+            fm.fit_maps(model, x, pf.evaluate(model, x).total[:, None, None], fm.FitMapOptions())
+        # With some the maps are made, as they were in 1.80.4.
+        x = np.arange(5.0, 20.01, 0.25)
+        for free in (fm.FitMapOptions(), fm.FitMapOptions(positions=True), fm.FitMapOptions(widths=True)):
+            maps = fm.fit_maps(model, x, pf.evaluate(model, x).total[:, None, None], free).maps
+            self.assertAlmostEqual(maps["C1 area %"][0, 0], 100.0, delta=0.1)
+
     def test_a_line_outside_the_fit_range_needs_no_energy(self) -> None:
         model = two_peaks("linear")
         flat = pf.evaluate(model, X).total[:, None, None]
