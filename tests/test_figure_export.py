@@ -465,6 +465,8 @@ class ExportGraphicsTests(MainWindowTestCase):
         layer, view = display.viewer.drawing_layer, display.viewer.plot.vb
         view.setRange(rect=QRectF(-4.05, -3.05, 16.0, 12.0), padding=0.0)
         self.app.processEvents()
+        with laid_out(display.viewer, FigureSettings()):
+            pass  # (the window has taken its own layout after it, however busy the computer is)
         edges = {"left": (0.0, 3.0), "right": (7.8, 3.0), "top": (4.0, 0.0), "bottom": (4.0, 5.85)}
         for edge, place in edges.items():
             for pin in ("window", "image"):

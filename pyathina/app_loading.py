@@ -61,6 +61,8 @@ from pyathina.io import (
 from pyathina.models import ImageStack
 from pyathina.project_io import is_experiment_file
 from pyathina.source_files import without_repeats
+from pyathina.table_dialog import TableImportDialog
+from pyathina.table_import import Reading, Wanted, made_of, open_table, read_table
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.ui_features import defer_call, keys_wait, run_dialog
 from pyathina.workers import BackgroundCall
@@ -179,6 +181,15 @@ class LoadingMixin:
         )
         if paths:
             self._full_hdf5_import(paths)
+
+    def import_table_dialog(self) -> None:
+        """File > Import > Table…: files of columns, where the user says what
+        is what."""
+        dialog = TableImportDialog(self)
+        dialog.make_local = lambda path: bool(self._download_with_dialog([path], "Import Table", dialog))
+        if run_dialog(dialog):
+            files, chosen = dialog.files, (dialog.reading(), dialog.wanted(), dialog.wanted_table())
+            self._when_local(files, lambda: self._import_tables(files, *chosen))
 
     def set_hdf_import_profile_dialog(self) -> None:
         dialog = HDF5ImportProfileDialog(parent=self)
@@ -564,6 +575,48 @@ class LoadingMixin:
             message += f". {browsing}"
         self.statusBar().showMessage(message)
         return added
+
+    def _import_tables(self, files: list[Path], how: Reading, wanted: Wanted, table: str) -> list[str]:
+        """The tables of these files, all read alike, as datasets in the
+        current folder; returns their ids."""
+        loaded: list = []
+        not_imported: list[str] = []
+        QApplication.setOverrideCursor(wait_cursor())
+        try:
+            for path in without_repeats(files):
+                try:
+                    file = open_table(path)
+                    loaded += made_of(file, read_table(file, how, table), wanted)
+                except Exception as exc:
+                    logger.exception("Import of a table failed")
+                    not_imported.append(reading_error(path, exc))
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not loaded:
+            more = f"\n… and {len(not_imported) - 10} more" if len(not_imported) > 10 else ""
+            QMessageBox.critical(self, "Import Table", "\n".join(not_imported[:10]) + more)
+            return []
+        parent_id = self._drop_folder(None)
+        added = [
+            self.experiment.add_stack(data, parent_id=parent_id) if isinstance(data, ImageStack)
+            else self.experiment.add_profile(data, name=str(data.name), kind="Text spectrum", parent_id=parent_id)
+            for data in loaded
+        ]
+        ids = [item.item_id for item in added]
+        self._mark_experiment_dirty("load")
+        self._refresh_browser(select_id=ids[-1])
+        self._show_browser_if_alone()
+        if not self.workspace.naming_a_row_of(self.experiment):
+            self.workspace.select_datasets(ids)
+        if not_imported:
+            self._notify_not_imported(not_imported)
+        read = len(files) - len(not_imported)
+        self.statusBar().showMessage(
+            f"Added {len(ids)} dataset(s) from {files[0].name if len(files) == 1 else f'{read} files'}"
+            + import_remarks(loaded)
+            + (f"; not imported: {_some_of(not_imported, 2)}" if not_imported else "")
+        )
+        return ids
 
     def _notify_not_imported(self, failures: list[str]) -> None:
         """Files that could not be read, while others were loaded."""

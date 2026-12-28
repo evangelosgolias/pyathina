@@ -267,6 +267,10 @@ WORDS: dict[str, tuple[str, ...]] = {
         "Elmitec", "UView", "SoftiMAX",
     ),
     "action_browse_experiment": ("copy from another experiment", "take datasets from a file"),
+    "action_import_table": (
+        "csv", "tsv", "json", "text", "text file", "ASCII", "columns", "columns of numbers", "delimited", "separator", "decimal comma", "spreadsheet",
+        "excel", "import table", "import text",
+    ),
     "action_hdf_import_profile": ("beamline files", "NeXus", "HDF5 paths"),
     "action_supported_files": ("file formats", "file types"),
     "action_export_image": ("save as TIFF", "save image", "save stack", "tif", "PNG", "JPEG", "GIF", "movie", "animation", "video"),
@@ -307,6 +311,7 @@ FIRST_FOR: dict[str, tuple[str, ...]] = {
     "shortcut_cheatsheet": ("shortcuts", "keyboard shortcuts", "keys"),
     "window_title": ("title",),
     "action_show_import": ("import", "import data", "import files", "import images", "load", "load data", "load files", "open file"),
+    "action_import_table": ("csv", "json", "columns", "excel", "import csv", "import text", "table"),
     "browser_remove": ("delete", "remove"),
     "waves.kill": ("delete", "remove"),
     "copy_active_image": ("copy", "copy image"),

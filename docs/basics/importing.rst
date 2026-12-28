@@ -101,8 +101,10 @@ Good to know
 * **Igor experiments:** **File > Open Experiment…** opens one (``.h5xp`` or
   ``.pxp``) as your experiment; **Browse…** shows it beside yours, to drag
   datasets from.
+* **Columns of a text or JSON file** that **Load** does not read as you want:
+  **File > Import > Table…**, where you say which column is x (:ref:`import-table`).
 * **Every way in, in one menu:** **File > Import** (Import Window…, Browse
-  Experiment…, the HDF5 entries and **Supported Files…**, the table of what
+  Experiment…, Table…, the HDF5 entries and **Supported Files…**, the table of what
   athina reads: :doc:`../file_formats`).
 * **Already loaded images:** select them and **Actions > Make stack** (⇧⌘M).
 * **Importing ≠ opening.** **File > Open Experiment…** replaces your

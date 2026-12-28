@@ -689,6 +689,8 @@ class MainWindow(
         self.action_browse_experiment.triggered.connect(
             self.browse_experiment_dialog
         )
+        self.action_import_table = self.import_menu.addAction("Table…")
+        self.action_import_table.triggered.connect(self.import_table_dialog)
         self.import_menu.addSeparator()
         load_hdf5_folder = self.import_menu.addAction(
             "All Datasets of HDF5 Files…"
@@ -963,6 +965,7 @@ class MainWindow(
         self.workspace.profile_graph_targets_provider = (
             self._profile_append_graph_targets
         )
+        self.workspace.plot_y_vs_x_requested.connect(self.plot_y_vs_x)
         self.workspace.append_profiles_to_graph_requested.connect(
             self.append_profiles_to_graph
         )

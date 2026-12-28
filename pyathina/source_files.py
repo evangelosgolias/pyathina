@@ -48,10 +48,10 @@ def source_data_paths(experiment) -> set[Path]:
             wave = item.metadata.get(IGOR_WAVE_METADATA_KEY)
             # A wave of an experiment: "path" is its Igor path.
             wave = wave.get("file") or wave.get("path") if isinstance(wave, dict) else None
-            for file in (file_of_spectrum(item.metadata), wave):
-                path = Path(str(file or ""))
-                if path.suffix.lower() in IMPORTABLE_SUFFIXES:
-                    paths.add(_resolved(path))
+            if wave and Path(str(wave)).suffix.lower() in IMPORTABLE_SUFFIXES:
+                paths.add(_resolved(wave))
+            if file := file_of_spectrum(item.metadata):  # (of any ending: a table)
+                paths.add(_resolved(file))
             source = (get_analysis_metadata(item) or {}).get("source", {})
             if isinstance(source, dict):
                 source_path = source.get("system_path") or source.get("source_path")

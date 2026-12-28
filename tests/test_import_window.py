@@ -139,7 +139,7 @@ class ImportWindowTests(MainWindowTestCase):
         self.assertEqual(
             entries,
             [
-                "Import Window…", "Browse Experiment…", "-",
+                "Import Window…", "Browse Experiment…", "Table…", "-",
                 "All Datasets of HDF5 Files…", "HDF5 Import Profile…", "-",
                 "Supported Files…",
             ],

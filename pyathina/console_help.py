@@ -190,6 +190,9 @@ _IGOR_OPERATIONS = (
                   "undo wave = mod(wave, modulus) in 1D waves (Unwrap 2*pi, phase)", "Unwrap 2*pi, "),
             Entry("Extract", "Extract [/O /INDX] src, dest, condition",
                   "values (/INDX point numbers) where the condition is true", "Extract/O "),
+            Entry("Interpolate2", "Interpolate2 [/T=1|2 /N=points /E=1|2 /I=3 /X=xDest /Y=yDest] [xWave,] yWave",
+                  "straight lines (/T=1) or a cubic spline (/T=2) through y over x, at /N even steps (200) or, with "
+                  "/I=3, at the x of the destination → yWave_L or yWave_CS", "Interpolate2/T=1/N=200 "),
             Entry("Histogram", "Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DEST=d] src [, dest]",
                   "histogram into dest or W_Histogram", "Histogram/B={"),
             Entry("FindLevel", "FindLevel [/B=box /EDGE=1|2 /P /Q /R=(x1,x2) /T=dx] wave, level",
@@ -273,7 +276,8 @@ _IGOR_OPERATIONS = (
     Section(
         "Operations: windows and others",
         entries=(
-            Entry("Display", "Display wave, …", "open a viewer for each wave ('vs' and 'as' are ignored)"),
+            Entry("Display", "Display wave, … [vs xWave]", "open a viewer for each wave; with vs xWave each one over the "
+                  "values of xWave, as a new wave y_vs_x ('as' is ignored)"),
             Entry("NewImage", "NewImage image", "open a viewer"),
             Entry("AppendToGraph", "AppendToGraph wave, …", "open a viewer for each wave"),
             Entry("AppendImage", "AppendImage image", "open a viewer"),
@@ -411,7 +415,7 @@ _IGOR_EXTRAS = (
         "Text waves, := dependencies, user "
         "functions, macros and flow control (procedures only in Igor), graph and "
         "layout commands (ModifyGraph and ModifyImage take only the complex display "
-        "modes), CurveFit, Resample, Interpolate2 and Convolve.",
+        "modes), CurveFit, Resample and Convolve.",
     ),
 )
 
@@ -488,6 +492,10 @@ _PYTHON_SECTIONS = (
             Entry("Load", 'Load("run/w034.tif"), Load("run/*-0042-*.dat"), Load("run")',
                   "the image, stack or spectrum in a file; several files, or a folder of .dat files or STXM scans, as one stack. "
                   "Of a file that holds several: Load(file, \"name\"), or by number, 0 is the first. On Windows write C:/data/w034.tif or r\"C:\\data\\w034.tif\""),
+            Entry("LoadTable", 'LoadTable("run/loop.csv", x="field", y=["signal"]), LoadTable(file, 0, [1, 3], names=3, first=5)',
+                  "columns of a text file (CSV, tabs …) or a JSON file as curves over the column x, as File > Import > Table… "
+                  "does; x and y by number, from 0, or by name. For separator, decimal, names, first, table and as_image see "
+                  "the manual, Scripting"),
             Entry("Scale", 'Scale(w, z=(635, 660), units={"z": "eV"}, labels=None)',
                   "the values of the axes z, y and x, from the first layer, row or column to the last, as Set Dataset Scaling"),
             Entry("Drift", 'Drift(w, method="Correlation", reference=0, region=None, largest=None, whole_pixels=False, step_by_step=False)',
@@ -556,6 +564,9 @@ _PYTHON_SECTIONS = (
             Entry("KillWaves", "KillWaves(w1, w2, …)", "remove waves"),
             Entry("Rename", 'Rename(w, "new name")', "rename a wave"),
             Entry("Display", "Display(w1, …)", "open a viewer for each wave"),
+            Entry("Interp2D", "Interp2D(img, x, y)", "between the pixels of an image (bilinear, NaN outside); x and y in "
+                  "its units, numbers or arrays"),
+            Entry("Interp3D", "Interp3D(stack, x, y, z)", "between the pixels and layers of a stack (trilinear, NaN outside)"),
             Entry("W", 'W("root:folder:name")', "any wave by name or path"),
             Entry("WaveList", "WaveList()", "the waves and folders here"),
             Entry("ls", "ls()", "the same as WaveList()"),

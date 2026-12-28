@@ -126,6 +126,31 @@ scipy and scikit-image, and yours in ``w1.pipe(f)``, get the counts as they are,
 and some of scipy's (``ndimage.sobel``) then give whole numbers of the same size,
 which wrap around: give those ``w1.astype(float)``.
 
+.. _load-table:
+
+Columns of a text or JSON file
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``Load(file)`` reads a text file by itself. ``LoadTable`` takes the columns you name, as
+**File > Import > Table…** does (:ref:`import-table`):
+
+.. code-block:: python
+
+   loop = LoadTable("loop.csv", x="field", y="signal")      # one curve, by the names
+   up, down = LoadTable("loop.csv", x=0, y=[1, 3])          # two, by number: 0 is the first
+   loop = LoadTable("loop.csv", 0, 1, separator="semicolon", decimal=",", names=3, first=5)
+   loop = LoadTable("loop.csv", 0, 1, names=["field", "signal"])
+   xmcd = LoadTable("scan.json", "energy", "xmcd", table="scan/data")
+   image = LoadTable("matrix.txt", as_image=True)
+
+* Without ``y`` it gives all other columns with numbers, as a list. ``x=None``: over the
+  point numbers.
+* ``separator`` (``"tab"``, ``"comma"``, ``"semicolon"`` or ``"blanks"``), ``decimal``,
+  ``names`` (their line, 0 for none) and ``first`` (the first line of numbers, from 1) are
+  found in the file where you do not give them.
+* ``table``: which one of several in a JSON file; without it the longest.
+* ``as_image=True``: one image of all columns with numbers, or of those in ``y``.
+
 .. _console-folders:
 
 Data folders, as in a shell
@@ -560,7 +585,7 @@ Differences from Igor Pro
 * No dependency formulas (``:=``), user functions, macros or flow control
   (Igor allows those only in procedures, not on the command line).
 * Graph, table and layout commands (``SetAxis``, ``Label``…) and some
-  analysis operations (``CurveFit``, ``Resample``, ``Interpolate2``,
+  analysis operations (``CurveFit``, ``Resample``,
   ``Convolve``…) are not available; they report so. ``ModifyGraph`` and
   ``ModifyImage`` take only the complex display modes (``cmplxMode``,
   ``imCmplxMode``).

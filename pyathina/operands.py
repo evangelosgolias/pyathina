@@ -16,7 +16,7 @@ from typing import Any
 from pyathina.analysis import history_in, source_metadata, stored_analysis_metadata
 from pyathina.console_lines import BY_COMMAND
 from pyathina.experiment import ExperimentItem
-from pyathina.text_spectra import file_of_spectrum
+from pyathina.text_spectra import TABLE_CALL, TEXT_SPECTRUM_KEY, file_of_spectrum
 
 # The histories in a history hold others in turn, and a = a * b, b = b * a ...
 # doubles them each time: no more steps than this are kept with one.
@@ -82,10 +82,14 @@ def whole_history(entry: Mapping, own: list) -> list[dict] | None:
 
 def part_of(item: ExperimentItem) -> str:
     """The path of a dataset in its HDF5 file, or of its images in each of
-    several files; "" of others."""
+    several files; the LoadTable(...) that reads it from a table; "" of
+    others."""
     attrs = item.full_stack.data_array.attrs if item.full_stack is not None else item.profile.attrs
     if attrs.get(_PART):
         return str(attrs[_PART])
+    record = attrs.get(TEXT_SPECTRUM_KEY)
+    if isinstance(record, Mapping) and record.get(TABLE_CALL):
+        return f"LoadTable({record[TABLE_CALL]})"
     files = attrs.get("source_metadata")
     parts = {str(one.get(_PART) or "") for one in files if isinstance(one, Mapping)} if isinstance(files, (list, tuple)) else set()
     return parts.pop() if len(parts) == 1 else ""

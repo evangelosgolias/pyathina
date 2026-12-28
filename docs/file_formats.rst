@@ -276,6 +276,8 @@ Imported image formats
    (complex integer waves too). Waves of 64-bit integers are not read: make
    them double precision in Igor first (``Redimension/D``).
 
+.. _text-spectra:
+
 Spectra in text files
 ---------------------
 
@@ -332,6 +334,72 @@ of its own, and the images among the files make the stack. A text file that
 holds no spectrum (notes beside the data, say) is named in the status bar,
 and the other files load. The STXM reference fit and the Spectral PCA's I₀
 read the first two numbers of each line of such files.
+
+.. _import-table:
+
+Import a table
+--------------
+
+Where **Load** does not read a text file as you want it, say yourself what is what:
+**File > Import > Table…**. It is for CSV files and other text files with columns, and
+for JSON files. Excel files are not read: save the sheet as CSV first.
+
+1. **Choose Files…**, one or several. The window shows the first 200 lines of the first
+   file as they stand, with their numbers at the left, and the settings as athina found
+   them. What is grey is not read.
+2. Correct the settings where they are wrong. The table follows at once.
+
+   * **Columns apart by**: tab, comma, semicolon or blanks (one or more).
+   * **Decimal sign**: point or comma. *Found* means that the numbers of each column
+     tell, as for **Load**. Choose one, and it decides for all: with a comma, ``1.600``
+     is 1600.
+   * **Names in line** and **Numbers from line**, counted from 1 as in an editor; 0 means
+     no names. A click on the number of a line sets them too: **Names in this line**,
+     **Numbers from this line**.
+
+3. In the row **Use as**, choose what each column is: **X** (one at most), **Y** or
+   **Leave out**. Columns without numbers are left out from the start.
+4. **Load as**:
+
+   * **Curves, Y over X**: a curve for each Y. Lines without an x are left out. Without
+     an X, the curves are over the point number (0, 1, 2…).
+   * **Single waves**: a curve over the point number for each column, X included. Put them
+     together later with **Plot Y vs X** (:ref:`plot-y-vs-x`).
+   * **One image of all the numbers**: each line a row of pixels, the first at the top;
+     each column that is not left out a column of pixels.
+
+5. The line at the bottom says what will come. **Import** puts it into the current folder.
+
+**Names.** The datasets are called ``<name>_<column>``, or ``<name>`` when one comes.
+**Name** is the file's name at first; several files keep their own. The columns have the
+names in the header of the table, from the line of the names, with units in brackets as
+``Field (mT)``. Double-click a name to type another one. It stays until you choose
+another line of names.
+
+**What is no number** (``--``, ``n/a``, a word) becomes NaN, an empty point; the status bar
+says how many, and in which lines. Empty lines, lines that start with ``#``, ``%``, ``!``
+or ``//``, and text below the last number are skipped. Dates and times are not read as
+numbers.
+
+**Several files** are all read with the same settings, lines and columns. One that does not
+fit is named in the status bar, and the others load.
+
+**JSON.** Three shapes are read, also deeper inside objects:
+
+.. code-block:: json
+
+   {"energy": [700, 701, 702], "signal": [1.2, 1.5, 1.4]}
+   [{"energy": 700, "signal": 1.2}, {"energy": 701, "signal": 1.5}]
+   [[700, 1.2], [701, 1.5]]
+
+When a file holds several tables (lists of other lengths, several objects), **Table** lists
+them by their place in the file, such as ``scan/data``. ``null``, ``true`` and text are NaN.
+Single numbers beside the lists, such as ``"temperature": 300``, go into the metadata of the
+datasets (``file_numbers``).
+
+Each dataset records the file, the settings and the lines above the numbers
+(``text_spectrum`` in its metadata). In the console and in macros, ``LoadTable`` reads the
+same (:ref:`load-table`).
 
 Color pictures
 ---------------

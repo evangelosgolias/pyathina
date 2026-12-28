@@ -20,7 +20,7 @@ _COMMANDS = "average|bin|crop|duplicate|edges|removelayers|resample|reverse|sele
 # And those that came later: told from a function of the user's by the way they
 # are written ("drift(w)" may do anything).
 _LATER_COMMANDS = (
-    "ApplyDrift", "Background", "Drift", "Flatten", "Keep", "Load", "Normalise", "Normalize", "Shift",
+    "ApplyDrift", "Background", "Drift", "Flatten", "Keep", "Load", "LoadTable", "Normalise", "Normalize", "Shift",
 )
 _COMMANDS += "|" + "|".join(name.casefold() for name in _LATER_COMMANDS)
 _CALL = re.compile(r"\b(\w+)\s*\(")

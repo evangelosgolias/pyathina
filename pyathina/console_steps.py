@@ -1,4 +1,4 @@
-"""The steps of a measurement as console commands: Load, Scale, Drift,
+"""The steps of a measurement as console commands: Load, LoadTable, Scale, Drift,
 ApplyDrift, Shift, Warp, Normalise, Flatten, Background, RotateImage, Repeat,
 XMCD, Formula, Spectrum, MakeStack, Stitch, MagnetizationMap, Keep and Export.
 
@@ -70,6 +70,7 @@ from pyathina.project_io import is_experiment_file
 from pyathina.scripting import PyAthinaSession
 from pyathina.source_files import is_source_file, without_repeats
 from pyathina.stxm import match_i0_spectrum
+from pyathina.table_import import load_table
 from pyathina.text_export import export_profile_item_txt
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 
@@ -439,17 +440,49 @@ def commands(console) -> list[Callable]:
 
         reading.only_reads = True  # Cancel need not wait for a drive that hangs
         data, paths, said = session.long_work("Loading", reading)
+        files = note_read(paths)
+        if said:
+            print(f"{paths[0].name}{said}".replace("; ", ": ", 1))
+        return as_read(data, files)
+
+    def note_read(paths) -> list[str]:
         files = [str(path.absolute()) for path in paths]
         console.files_read += files
         session.note_loaded(files)
-        if said:
-            print(f"{paths[0].name}{said}".replace("; ", ": ", 1))
+        return files
+
+    def as_read(data, files: list[str]) -> "Wave":
+        """What a file holds as a wave that knows its files."""
         wave = (
             Wave(data.data_array, name=data.name) if isinstance(data, ImageStack)
-            else Wave(data, name=str(data.name or paths[0].stem))
+            else Wave(data, name=str(data.name or Path(files[0]).stem))
         )
         wave._files, wave._as_loaded = tuple(files), True
         return wave
+
+    def LoadTable(file, x=0, y=None, separator=None, decimal=None, names=None, first=None, table=None, as_image=False):
+        """LoadTable(file, x=0, y=None): columns of a text or JSON file as curves over the column x; a list of waves, or one where there is one.
+
+        x, y: by number, from 0, or by name; x=None: over the point numbers; y=[1, 3]: these, without it all others with numbers.
+        separator: "tab", "comma", "semicolon", "blanks"; decimal: "." or ","; names: their line, or a list of names; first: the first
+        line of numbers; table: which one of a JSON file; as_image=True: one image of all numbers. Without them: as found."""
+        path = Path(str(file)).expanduser()
+        if not is_file(path):
+            files_named(file)  # says what is wrong with the name
+            raise ValueError(f"LoadTable reads one file, and {path.name} is none.")
+        session.files_needed([path])
+
+        def reading(_progress):
+            return load_table(path, x, y, separator, decimal, names, first, table, as_image)
+
+        reading.only_reads = True
+        made = session.long_work("Loading", reading)
+        said = import_remarks(made)
+        if said:
+            print(said.removeprefix("; "))
+        files = note_read([path])
+        waves = [as_read(data, files) for data in made]
+        return waves[0] if len(waves) == 1 and (as_image or not isinstance(y, (list, tuple))) else waves
 
     def Drift(
         wave, method="Correlation", reference=0, region=None, largest=None, whole_pixels=False, step_by_step=False,
@@ -1182,7 +1215,7 @@ def commands(console) -> list[Callable]:
     return [
         told_shortly(command)
         for command in (
-            Load, Scale, Drift, ApplyDrift, Shift, Warp, Normalise, Flatten, Background, RotateImage, Repeat, XMCD, Formula,
+            Load, LoadTable, Scale, Drift, ApplyDrift, Shift, Warp, Normalise, Flatten, Background, RotateImage, Repeat, XMCD, Formula,
             Spectrum, MakeStack, Stitch, MagnetizationMap, Run, Keep, Export,
         )
     ]

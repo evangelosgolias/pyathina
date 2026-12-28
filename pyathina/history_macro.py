@@ -153,7 +153,7 @@ class _Origin:
     called: str
     files: tuple[str, ...] = ()
     several: bool = False  # a stack of several files, whether they are known or not
-    part: str = ""  # of an HDF5 file
+    part: str = ""  # of an HDF5 file; or LoadTable(...), how a table was read
     item_id: str = ""
 
     @property
@@ -812,6 +812,9 @@ class _Writer:
             self._borrowed.add(given.name)
             self._kept.add(given.name)
             return _Code(given.name)
+        if origin.part.startswith("LoadTable(") and given.kind == "file":
+            told = origin.part.removeprefix("LoadTable(").removesuffix(")")
+            return self.let(None, word, _call("LoadTable", _Code(given.name), *([_Code(told)] if told else [])))
         # (Of several files too: each can hold many, and Load(files) then asks which.)
         part = [origin.part] if origin.part and given.kind in ("file", "files") else []
         return self.let(None, word, _call("Load", _Code(given.name), *part))
@@ -1471,6 +1474,11 @@ class _Typed:
             call.func.id = command
             call.args[1:] = [self._put(one) for one in call.args[1:]]
             call.keywords = [self._put(one) for one in call.keywords]
+            return call
+        if command == "LoadTable" and call.args:  # (its file is no dataset: Load reads it otherwise)
+            files, several = self._files_of(call.args[0])
+            call.args[0] = self._load_argument(files, several, as_files=True)
+            call.func.id = command
             return call
         if command is not None and not self._stands_for_data(call.func.id):
             call.func.id = command  # (in another case than athina's)

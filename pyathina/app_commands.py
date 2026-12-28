@@ -59,6 +59,7 @@ MENU_ACTIONS = (
     ("action_scan_list", "File"),
     ("action_show_import", "File > Import"),
     ("action_browse_experiment", "File > Import"),
+    ("action_import_table", "File > Import"),
     ("action_load_hdf5_folder", "File > Import"),
     ("action_hdf_import_profile", "File > Import"),
     ("action_supported_files", "File > Import"),

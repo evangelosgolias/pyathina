@@ -49,6 +49,9 @@ from pyathina.io import IMPORT_NOTE_KEY
 SOURCE_FORMAT_KEY = "source_format"
 TEXT_SPECTRUM_KEY = "text_spectrum"
 SOURCE_FORMAT = "text_spectrum"
+# In that record, of a file the user said how to read (pyathina.table_import):
+# what LoadTable is to be given to read it so again.
+TABLE_CALL = "load_table"
 
 _COMMENT_PREFIXES = ("#", "%", "!", "//")
 # Separators, most specific first; None: runs of spaces or tabs.
@@ -136,15 +139,14 @@ def _fields(line: str, separator: str | None) -> list[str]:
     return pieces
 
 
-def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], str]:
+def _cells(lines: list[str], separator: str | None, texts: bool = False) -> tuple[list[list[str]], str]:
     """The cells of each line, with the numbers in them as ``_number`` reads
-    them: 1 600 and 1.600,5 become 1600 and 1600,5. Whether 1.600 is 1.6 or
-    1600 follows from its column (_column_sign); where nothing tells, its sign
-    is the decimal one. Beside them, what is to be said of the first number
-    that others decided, or that is not as others of its table are; where all
-    are in doubt, of the first with each sign."""
-    said: dict[str, str] = {}  # by the sign in doubt
+    them (:func:`_thousands`), and what is to be said of these. ``texts``: a
+    cell of text counts as an empty one."""
     rows = [_fields(plain_signs(line), separator) for line in lines]
+    if texts:
+        rows = [numbers_alone(row) for row in rows]
+        return rows, _thousands([row[0] if row else "" for row in rows], rows, separator)
     if not any(WRITTEN_OUT.search(cell) for row in rows for cell in row):
         return rows, ""
     # The usual file, 700.500 and 1.234 in every line, is read at once.
@@ -153,6 +155,22 @@ def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], st
         for row in rows if row and row[0][:1] in _NUMBER_BEGINS for cell in row
     ):
         return rows, ""
+    return rows, _thousands(lines, rows, separator)
+
+
+def numbers_alone(row: list[str]) -> list[str]:
+    """The cells of a line with "" for those that hold no number."""
+    return [cell if number_forms(_unquoted(cell)) or _number(cell, False) is not None else "" for cell in row]
+
+
+def _thousands(lines: list[str], rows: list[list[str]], separator: str | None) -> str:
+    """Put the numbers in ``rows``, the cells of ``lines``, together: 1 600 and
+    1.600,5 become 1600 and 1600,5. Whether 1.600 is 1.6 or 1600 follows from
+    its column (_column_sign); where nothing tells, its sign is the decimal
+    one. The answer is what is to be said of the first number that others
+    decided, or that is not as others of its table are; where all are in
+    doubt, of the first with each sign."""
+    said: dict[str, str] = {}  # by the sign in doubt
     forms = [[number_forms(_unquoted(cell)) for cell in row] for row in rows]
     for table in _tables(lines, rows, forms):
         shown = _decimal_sign([(rows[number], forms[number]) for number in table])
@@ -190,7 +208,7 @@ def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], st
                         if sign == own and shown:
                             said[inside] += f": its column does not tell, others have a decimal {_SIGN_NAMES[shown]}"
                 rows[number][index] = form[sign].replace(".", sign)
-    return rows, "; ".join(said.values())
+    return "; ".join(said.values())
 
 
 _SIGN_NAMES = {".": "point", ",": "comma"}
@@ -489,9 +507,11 @@ def _one_or_two(lines: list[str], one: Columns, two: Columns) -> Columns:
     return two._replace(said=two.said or f"{first} was read as two numbers, not one with a decimal comma")
 
 
-def find_columns(lines: list[str]) -> Columns | None:
+def find_columns(lines: list[str], texts: bool = False) -> Columns | None:
     """The separator, and with it a decimal comma or not. None: no two rows of
-    numbers. In this order:
+    numbers. ``texts``: columns of text may stand beside the numbers (a table
+    of which the user says what is what, :mod:`pyathina.table_import`). In
+    this order:
 
     1. For each separator, what the numbers with thousands apart are: 1 600 is
        one, and 1.600 as its column says (_cells).
@@ -499,22 +519,26 @@ def find_columns(lines: list[str]) -> Columns | None:
        columns, then the first, as they stand in _SEPARATOR_NAMES.
     3. Where two of them read the same lines, and what is a separator to one is
        a sign within a number to the other, the numbers tell: 120 137 beside a
-       tab (_thousands_beside_tabs), and 0,95 (_one_or_two)."""
+       tab (_thousands_beside_tabs), and 0,95 (_one_or_two). Beside texts,
+       1,5 ok 2,7 is two numbers with a decimal comma, not 1 and 7."""
     best = (0, 0)
     chosen: Columns | None = None
     for separator in _SEPARATOR_NAMES:
-        cells, said = _cells(lines, separator)
+        cells, said = _cells(lines, separator, texts)
         commas = any("," in cell for row in cells for cell in row)
         for decimal_comma in (False, True) if commas else (False,):
             blocks = _blocks(lines, cells, decimal_comma)
             if not blocks:
                 continue
             longest = _longest(blocks)
-            score = (len(longest.rows), longest.columns)
+            columns = longest.columns if not texts else int((~np.isnan(longest.rows)).any(axis=0).sum())
+            score = (len(longest.rows), columns)
             read = Columns(separator, decimal_comma, cells, blocks, said)
             if separator is None and chosen:
                 if score[0] == best[0] and chosen.separator == "," and (longest.columns, best[1]) == (1, 2):
                     chosen = _one_or_two(lines, read, chosen)
+                elif texts and decimal_comma and score == best and columns > 1 and chosen.separator == ",":
+                    chosen = read
                 if chosen.separator == "\t" and best[1] > 1 and _thousands_beside_tabs(
                     lines, _longest(chosen.blocks), longest
                 ):

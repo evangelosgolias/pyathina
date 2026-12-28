@@ -167,7 +167,7 @@ macro does not know your datasets by their names. Give them as arguments, or wri
 ``W("CL_raw")`` instead of ``CL_raw``, inside the function. And a name that you give in a macro (``a = …``) is no
 dataset: return it, or ``Keep`` it.
 
-* **athina's commands.** ``Load``, ``Drift``, ``Average``, ``Normalise``, ``Flatten``,
+* **athina's commands.** ``Load``, ``LoadTable``, ``Drift``, ``Average``, ``Normalise``, ``Flatten``,
   ``Background``, ``Smooth``, ``Bin``, ``Crop``, ``RotateImage``, ``XMCD``, ``Spectrum``,
   ``Export`` and others. They calculate as the buttons do. ``Repeat(stack, "threshold_image",
   method="otsu")`` makes any step again that **Repeat Processing** can.
