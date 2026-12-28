@@ -40,6 +40,7 @@ from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.peak_fit_window import PeakFitWindow
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -724,7 +725,7 @@ class ProfileAppTests(MainWindowTestCase):
         self.assertEqual((note["applied_to"], note["line"], note["reference"]), ("dataset", "Au 4f7/2", "Au 4f7/2"))
         self.assertIn("Au4f_stack", note["profile"])
         self.assertEqual(attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]["operation"], "energy_calibration")
-        self.assertIn("⌘Z takes it back", self.window.statusBar().currentMessage())
+        self.assertIn(f"{native_shortcut_text('Ctrl+Z')} takes it back", self.window.statusBar().currentMessage())
         # ⌘Z in the window takes it back, ⇧⌘Z makes it again.
         keys = z.plot_widget.marquee.shortcut_handler
         self.assertTrue(keys("back", True))

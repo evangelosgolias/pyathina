@@ -26,6 +26,7 @@ from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata, mark
 from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, saved_records
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
@@ -573,7 +574,7 @@ class ProfileMarkTests(MainWindowTestCase):
         layer = self.layer
         layer.select([self.mark_id(item)])
         self.assertTrue(palette.btn_delete.isEnabled())
-        self.assertEqual(palette.btn_delete.toolTip(), "Hide on image (⌫)")
+        self.assertEqual(palette.btn_delete.toolTip(), f"Hide on image ({native_shortcut_text('Backspace')})")
         self.assertFalse(palette.btn_duplicate.isEnabled())
         self.assertTrue(palette.spin_font.isEnabled())
         self.assertTrue(palette.btn_clear_all.isEnabled())
@@ -586,7 +587,7 @@ class ProfileMarkTests(MainWindowTestCase):
         dispose(menu)
         text_id = layer.add_record({"kind": "text", "points": [[2, 2]], "text": "x"})
         layer.select([text_id, self.mark_id(item)])
-        self.assertEqual(palette.btn_delete.toolTip(), "Delete (⌫)")
+        self.assertEqual(palette.btn_delete.toolTip(), f"Delete ({native_shortcut_text('Backspace')})")
         palette.close()
 
 

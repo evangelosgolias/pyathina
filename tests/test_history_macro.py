@@ -3,6 +3,7 @@ the same as the buttons did, value by value."""
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import unittest
@@ -370,7 +371,9 @@ class ButtonTests(_Buttons):
         self.assertEqual(self.boxes, [])
         r1, r2 = (self.console.find_wave(name) for name in ("r1", "r2"))
         made = self.assert_does_the_same(r1, "stack = Load(file)", "stack = Reverse(stack)", "stack = Average(stack)")
-        self.assertEqual([(one.kind, one.files) for one in made.given], [("file", (str(self.folder / "w.tif"),))])
+        [given] = made.given
+        self.assertEqual((given.kind, len(given.files)), ("file", 1))
+        self.assertTrue(os.path.samefile(given.files[0], self.folder / "w.tif"))  # (Windows has two names for a folder)
         made = self.assert_does_the_same(r2, "stack = Load(file)", "stack = Reverse(stack)")
         self.assertEqual([one.kind for one in made.given], ["file", "file"])
 

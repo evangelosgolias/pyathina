@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QProgressDialog,
 
 from pyathina import updates
 from pyathina.models import ImageStack
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.window_placement import place_beside
 from tests.main_window_case import MainWindowTestCase
 from tests.test_quit import QUESTION, QuitTests
@@ -69,8 +70,8 @@ class BrowserWindowTests(MainWindowTestCase):
         self.assertTrue(self.display.isVisible())
         self.assertEqual([item.name for item in self.window.experiment.items()], ["image"])
         # How it comes back is said once, in the window in front by then.
-        [told] = [text for text in map(self.said, QApplication.topLevelWidgets()) if "⌘B" in text]
-        self.assertIn("⌘Q", told)
+        [told] = [text for text in map(self.said, QApplication.topLevelWidgets()) if native_shortcut_text("Ctrl+B") in text]
+        self.assertIn(native_shortcut_text("Ctrl+Q"), told)
         # The last window that closes does not end athina now.
         self.assertFalse(QApplication.quitOnLastWindowClosed())
         self.window.run_menu_command("data_browser")
@@ -244,7 +245,7 @@ class BrowserWindowTests(MainWindowTestCase):
         self.window.show_data_browser()
         self.display.show()
         self.close_browser()
-        self.assertIn("⌘B", self.said(self.display))
+        self.assertIn(native_shortcut_text("Ctrl+B"), self.said(self.display))
 
     def test_a_message_is_not_lost_with_a_progress_window(self) -> None:
         # "XMLD fit finished for …" went with the window of the fit.
