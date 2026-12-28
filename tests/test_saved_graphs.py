@@ -33,7 +33,7 @@ from pyathina.saved_graphs import (
     next_graph_name,
     remove_graph,
 )
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, set_scaling
 from tests.qt_cleanup import dispose
 
 TEXT = {"id": "t1", "kind": "text", "points": [[5.0, 6.0]], "text": "domain A"}
@@ -606,6 +606,185 @@ class SavedGraphWindowTests(MainWindowTestCase):
         recreated = self.recreate("Graph")
         self.settle(recreated)
         self.assert_view(recreated, ((20.0, 45.0), (10.0, 30.0)))
+
+    def on_the_page(self, name: str, look):
+        """What ``look`` reads from the image of a figure's panel made of a
+        saved graph whose window is closed."""
+        panel = self.window._figure_panel_of_graph(name)
+        panel.key = "a"
+        hidden = self.window._hidden_image(panel, self.window.experiment.get(panel.item_id))
+        try:
+            return look(hidden), hidden.figure_notes
+        finally:
+            hidden.close()
+            dispose(hidden)
+
+    def test_a_graph_of_a_layer_or_chunk_after_a_new_scale_and_others_removed(self) -> None:
+        # Image 6 (chunk 3) was shown for image 5 (chunk 2), and nothing was
+        # said: the new numbers of the axis were compared with the old ones.
+        def scale(item_id, axis):
+            item = self.window.experiment.get(item_id)
+            scaled = item.full_stack.with_linear_axis_ranges(
+                **{f"{axis}_range": (700.0, 709.0)}, axis_units={axis: "eV" if axis == "z" else "s"}
+            )
+            self.window._record_image_operation(scaled, item, "set_dataset_scaling")
+            self.window.experiment.update_stack(item_id, scaled, update_name=False, whole=True)
+
+        def shows(window) -> float:
+            return float(window.stack.data[window.current_index, 3, 3])
+
+        for axis, shape, kept in (("z", (8, 6, 7), 5), ("t", (4, 2, 6, 7), 2)):
+            for number, steps in enumerate((
+                ("remove", "scale"), ("scale", "remove"), ("rename", "scale", "remove"), ("scale", "remove", "scale"),
+                ("scale", "gone"), ("scale", "turn"), ("turn", "scale"),
+            )):
+                if axis == "t" and "turn" in steps:
+                    continue
+                with self.subTest(axis=axis, steps=steps):
+                    values = np.zeros(shape, np.float32)
+                    values += np.arange(shape[0]).reshape(-1, *[1] * (len(shape) - 1))
+                    item_id = self.window.add_stack_to_experiment(ImageStack(values, name=f"{axis}{number}"))
+                    display = self.window.display_experiment_item(item_id)
+                    if axis == "z":
+                        display.set_frame(kept)
+                    else:
+                        self.window.set_item_chunk(item_id, kept)
+                    name = f"G{axis}{number}"
+                    self.save_graph(display, name=name)
+                    for step in steps:
+                        if step == "scale":
+                            scale(item_id, axis)
+                        elif step == "rename":
+                            self.window.rename_experiment_item(item_id, f"other {axis}{number}")
+                        elif step == "turn":
+                            self.window._set_active_window(item_id, display)
+                            self.window.flip_active_stack()
+                        else:
+                            which = f"{kept}-{kept}" if step == "gone" else "0-0"
+                            self.window._set_active_window(item_id, display)
+                            with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=(which, True)):
+                                (self.window.remove_active_images if axis == "z" else self.window.remove_active_chunks)()
+                    display.close()
+                    shown, notes = self.on_the_page(name, shows)
+                    recreated = self.window.recreate_saved_graph(name)
+                    said = self.window.statusBar().currentMessage()
+                    for text in (said, " ".join(notes)):
+                        self.assertEqual("is no longer in" in text, "gone" in steps, text)
+                    if "gone" not in steps:
+                        self.assertEqual((shown, shows(recreated)), (kept, kept))
+                    recreated.close()
+
+    def test_a_graph_after_layers_turned_round_or_their_values_typed_backwards(self) -> None:
+        # The values of an even axis are kept by its two ends: turned round,
+        # they differed by their rounding, which was taken for a new scale.
+        for number, (step, width) in enumerate((("turned", 0.05), ("typed", 1.0))):
+            with self.subTest(step=step):
+                energies = np.arange(24) * width
+                stack = ImageStack(np.zeros((24, 6, 7), np.float32) + np.arange(24).reshape(-1, 1, 1), name=f"Fe{number}")
+                item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(
+                    stack.data_array.assign_coords(z=("z", energies, {"units": "eV"})), name=stack.name
+                ))
+                display = self.window.display_experiment_item(item_id)
+                display.set_frame(7)
+                self.save_graph(display, name=f"Graph{number}")
+                self.window.rename_experiment_item(item_id, f"Co{number}")  # the images' names do not tell
+                self.window._set_active_window(item_id, display)
+                if step == "turned":
+                    self.window.flip_active_stack()
+                else:
+                    item = self.window.experiment.get(item_id)
+                    scaled = item.full_stack.with_linear_axis_ranges(z_range=(float(energies[-1]), 0.0))
+                    self.window._record_image_operation(scaled, item, "set_dataset_scaling")
+                    self.window.experiment.update_stack(item_id, scaled, update_name=False, whole=True)
+                    with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-0", True)):
+                        self.window.remove_active_images()
+                display.close()
+                shown = self.on_the_page(f"Graph{number}", lambda one: float(one.stack.data[one.current_index, 3, 3]))
+                self.assertEqual(shown, (7.0, []))
+
+    def test_a_graph_of_exchanged_layers_and_chunks_after_restore(self) -> None:
+        # As many layers as chunks: the exchange was taken for a new scale.
+        values = np.arange(6).reshape(-1, 1, 1, 1) * 10.0 + np.arange(6).reshape(-1, 1, 1) + np.zeros((6, 6, 5, 7))
+        stack = ImageStack(values.astype(np.float32), name="Fe").with_linear_axis_ranges(
+            z_range=(700.0, 705.0), t_range=(0.0, 50.0), axis_units={"z": "eV", "t": "s"}
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        display = self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id, display)
+        self.window.swap_active_layers_and_chunks()
+        self.window.set_item_chunk(item_id, 2)
+        display.set_frame(4)
+        self.assertEqual(display.stack.data[4, 0, 0], 42.0)
+        self.save_graph(display)
+        self.window.restore_experiment_backup(item_id)
+        self.window._set_active_window(item_id, display)
+        with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-0", True)):
+            self.window.remove_active_images()
+        display.close()
+        shown = self.on_the_page("Graph", lambda one: float(one.stack.data[one.current_index, 0, 0]))
+        self.assertEqual(shown, (42.0, []))
+
+    def test_a_graph_whose_layer_nothing_tells_says_so(self) -> None:
+        # One of 1.80.3, of a stack that was given energies in that version.
+        item_id, display = self.show_image(shape=(6, 6, 7))
+        display.set_frame(3)
+        self.save_graph(display)
+        record = find_graph(self.window.experiment.metadata, "Graph")
+        record["layers"]["unit"], record["layers"]["names"] = "s", None
+        self.window._set_active_window(item_id, display)
+        with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-0", True)):
+            self.window.remove_active_images()
+        display.close()
+        self.window.recreate_saved_graph("Graph")
+        self.assertIn("Its layer is no longer in", self.window.statusBar().currentMessage())
+
+    def test_a_graph_follows_a_new_scale_and_a_crop(self) -> None:
+        # The rectangle stood in the µm of the old scale, beside its square.
+        def places(window):
+            rectangle = next(one for one in window.viewer.drawing_layer.records() if one["kind"] == "rectangle")
+            coords, values = window.stack.data_array.coords, window.stack.data[0]
+            rows, columns = np.nonzero(values > 0.5)
+            square = [[coords["x"].values[columns[at]], coords["y"].values[rows[at]]] for at in (0, -1)]
+            view = window.viewer.plot.vb.viewRect().normalized()
+            return np.array(rectangle["points"]), np.array(square), (view.center().x(), view.center().y())
+
+        def crop(item) -> None:
+            size = item.stack.data.shape[-1]
+            self.window._crop_to_equal_lateral_dimensions([item], [(size, size), (size - 5, size - 4)], "end", True)
+
+        def restore(item) -> None:
+            self.window.restore_experiment_backup(item.item_id)
+
+        def scale(item) -> None:
+            rows, columns = item.stack.data.shape[-2:]
+            set_scaling(self.window, item, (3.0, 3.0 + 0.05 * (columns - 1)), (0.0, 0.05 * (rows - 1)))
+
+        for number, steps in enumerate(((scale, crop), (crop, scale), (scale, crop, scale), (crop, scale, restore))):
+            with self.subTest(steps=[step.__name__ for step in steps]):
+                values = np.zeros((1, 40, 40), np.float32)
+                values[0, 24:28, 18:22] = 1.0
+                item_id = self.window.add_stack_to_experiment(ImageStack(values, name=f"Fe{number}"))
+                display = self.window.display_experiment_item(item_id)
+                display.viewer.drawing_layer.replace_records(
+                    [{"kind": "rectangle", "pin": "image", "points": [[17.5, 23.5], [21.5, 27.5]]}]
+                )
+                display.viewer.plot.vb.setRange(xRange=(14.5, 24.5), yRange=(20.5, 30.5), padding=0.0)
+                self.app.processEvents()
+                self.save_graph(display, name=f"Graph{number}")
+                display.close()
+                for step in steps:
+                    step(self.window.experiment.get(item_id))
+                item = self.window.experiment.get(item_id)
+                pixel = abs(float(np.diff(item.stack.data_array.coords["x"].values[:2])[0]))
+                (rectangle, square, centre), notes = self.on_the_page(f"Graph{number}", places)
+                self.assertEqual(notes, [])
+                with patch("pyathina.saved_graphs.ask_drawing_choice", return_value="put_back"):
+                    recreated = self.window.recreate_saved_graph(f"Graph{number}")
+                self.settle(recreated)
+                again = places(recreated)
+                for corners, bright, middle in ((rectangle, square, centre), again):
+                    np.testing.assert_allclose(corners, bright + np.array([[-0.5], [0.5]]) * pixel, atol=1e-6)
+                    np.testing.assert_allclose(middle, bright.mean(axis=0), atol=1e-6)
 
     def test_a_graph_of_an_image_that_was_turned(self) -> None:
         """On a square image nothing else tells that k_x is k_y now."""

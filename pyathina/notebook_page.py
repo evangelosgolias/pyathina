@@ -166,7 +166,7 @@ def with_title(title: str, text: str) -> str:
     """The text of a file: with the notebook's title, unless it begins with a
     heading of its own."""
     text = text.removeprefix(_FILE_MARK)  # (behind it, the heading of the first line was none)
-    if re.match(r"\s*# ?\S", text):
+    if re.match(r"(?:[^\S\n]*\n)* {0,3}#{1,6}[ \t]+\S", text):  # (as _HEADING, with words)
         return text
     heading = _SPECIAL.sub(r"\\\1", " ".join(title.split()))
     return f"# {heading}\n\n{text}"

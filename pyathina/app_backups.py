@@ -188,15 +188,7 @@ class BackupsMixin:
                 "Wait for drift correction to finish before restoring this data.",
             )
             return
-        # Set scaling since the backup, or SetScale in the console, and
-        # nothing else that moved pixels: what is placed on the image goes
-        # back to the old axes, as the console's Undo of SetScale does.
         before, shown = source.full_stack, source.stack
-        rescaled_only = (
-            # (a = b of another size in Python says nothing of its pixels.)
-            before.data.shape[-2:] == backup.full_stack.data.shape[-2:]
-            and pixels_stayed(before, backup.full_stack, rescaled=True)
-        )
         scales = self._scales_since_backup(backup, source)
         try:
             source, backup = self.experiment.restore_from_backup(
@@ -208,20 +200,26 @@ class BackupsMixin:
         moves_undone(
             self.experiment, source.item_id, before.data_array.attrs, source.full_stack.data_array.attrs
         )
+        # Set scaling since the backup, or SetScale in the console: what is
+        # placed on the image goes back to the old axes, as the console's Undo
+        # of SetScale does, whatever else was done (cropped, turned).
+        axes = back = self._stack_xy_values(before)
+        if scales:
+            back = self._axes_back(axes, scales)
+        elif scales is None and (
+            # Not known (an older file): when nothing else moved pixels.
+            # (a = b of another size in Python says nothing of its pixels.)
+            before.data.shape[-2:] == source.full_stack.data.shape[-2:]
+            and pixels_stayed(before, source.full_stack, rescaled=True)
+        ):
+            back = self._stack_xy_values(source.full_stack)
         # (An axis given the other way round is no Reverse here, whatever
         # became of the values.)
-        axes = [self._stack_xy_values(stack) for stack in (before, source.full_stack)]
-        # (A drift correction too: the same rows and columns, by the scales.)
-        joined = joined_scales(scales or [])
-        followed = len(joined) == 1 and all(
-            np.array_equal(old, new)
-            for one, other in zip(joined[0], reversed(axes)) for old, new in zip(one, other)
-        )
-        axes = axes if rescaled_only or followed else ()
-        change = tuple(axes) if any(not np.array_equal(old, new) for old, new in zip(*axes)) else None
+        stayed = all(np.array_equal(old, new, equal_nan=True) for old, new in zip(axes, back))
+        change = None if stayed else (axes, back)
         if scales is not None:
             self._saved_geometry_back(source, scales)
-        elif not rescaled_only and rescaled_since(before, source.full_stack):
+        elif change is None and rescaled_since(before, source.full_stack):
             # Set scaling (or SetScale in the console) and a step that moved
             # the values (drift correction): the areas and lines of saved profiles are in the numbers of the
             # scale of now, and go back to the backup's, on the same pixels.
@@ -272,13 +270,15 @@ class BackupsMixin:
                     stays=partial(on_other_axes, image=shown, restored=source.stack),
                 )
             self._windows_to_new_axes(source, old_xy, new_xy)
+            self._forget_drawing_undo(source.item_id)
         else:
             self._show_stack_in_windows(source)
-            if backup_windows:
-                # As they closed, the profiles were measured with the new data
-                # and the windows of the old: turned since, they had other
-                # pixels, and a Z profile kept, and saved, the old values.
-                self._on_datasets_changed([source.item_id])
+        if backup_windows:
+            # As they closed, the profiles were measured with the new data
+            # and the windows of the old: turned or rescaled since, they had
+            # other pixels, and a Z profile kept, and saved, the old values,
+            # or none.
+            self._on_datasets_changed([source.item_id])
         if not drawing_kept:
             # A window that drew apart at the backup gets its drawing of
             # then back, as the image does (on the backup's axes already).

@@ -118,6 +118,10 @@ class GoingBackTests(MainWindowTestCase):
     def scale_in_console(self, _item_id: str) -> None:
         self.console("Fe = Scale(Fe, x=(0, 33))")
 
+    def set_scale(self, _item_id: str) -> None:
+        self.window._console_window().run_igor_command('SetScale/I x, 0, 33, "µm", Fe')
+        QApplication.processEvents()
+
     def saved_and_opened(self, item_id: str) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "experiment.h5"
@@ -172,6 +176,105 @@ class GoingBackTests(MainWindowTestCase):
                 self.restore(item_id)
                 self.assertEqual(self.region(item_id), AREA)
                 self.window._remove_items_now([self.item(item_id)])
+
+    def test_restore_takes_what_is_in_the_window_back_from_the_scale_after_a_turn_or_a_crop(self) -> None:
+        # Only the saved profiles went back when the scale was not the only
+        # thing done: the area was off the image, its Z profile empty.
+        for steps in (
+            (self.scale, self.turn),
+            (self.turn, self.scale),
+            (self.scale, self.crop),
+            (self.crop, self.scale),
+            (self.scale, self.crop, self.scale_in_console),
+            (self.turn, self.crop),
+        ):
+            with self.subTest([step.__name__ for step in steps]):
+                item_id = self.shown(image("Fe"))
+                display = self.display(item_id)
+                display.show_roi(True)
+                display.viewer.set_roi(*AREA)
+                display.start_measurement("distance")
+                for target, place in zip(display.viewer.measurement_targets, MARK):
+                    target.setPos(*place)
+                self.window.plot_z_profile()
+                profile = np.array(self.window.z_profile_window._y)
+                self.window.backup_experiment_item(item_id)
+                for step in steps:
+                    step(item_id)
+                    QApplication.processEvents()
+                self.restore(item_id)
+                self.assertEqual(self.region(item_id), AREA)
+                np.testing.assert_allclose(display.viewer.measurement_points()[:2], MARK)
+                np.testing.assert_allclose(self.window.z_profile_window._y, profile)
+                self.window._remove_items_now([self.item(item_id)])
+
+    def test_restore_after_a_scale_keeps_what_was_drawn_since(self) -> None:
+        # A new scale moves no pixel, and yet the text and the shapes drawn
+        # since the backup were gone, in a second window too.
+        steps = {
+            "scale, draw": (self.scale, None), "draw, scale": (None, self.scale),
+            "in the console": (None, self.set_scale, self.scale),
+        }
+        for name, order in steps.items():
+            with self.subTest(name):
+                item_id = self.shown(image("Fe"))
+                self.window.display_experiment_item(item_id)
+                windows = [self.display(item_id), self.second(item_id)]
+                self.window.backup_experiment_item(item_id)
+                stack = self.item(item_id).stack
+                corners = [[stack.x_coords[k], stack.y_coords[k]] for k in (2, 5)]
+                for step in order:
+                    if step is not None:
+                        step(item_id)
+                        QApplication.processEvents()
+                        continue
+                    now = self.item(item_id).stack
+                    for window in windows:
+                        window.viewer.drawing_layer.add_record({
+                            "kind": "rectangle", "pin": "image",
+                            "points": [[float(now.x_coords[k]), float(now.y_coords[k])] for k in (2, 5)],
+                        })
+                self.assertNotEqual(self.item(item_id).stack.x_coords[-1], stack.x_coords[-1])
+                self.restore(item_id)
+                for window in windows:
+                    self.assertEqual(drawn(window, "rectangle"), [corners])
+                    # No undo step goes back to a place on the other scale.
+                    self.assertFalse(window.viewer.drawing_layer.can_undo())
+                self.window._remove_items_now([self.item(item_id)])
+
+    def test_restore_after_a_scale_measures_the_open_profile_with_the_backups_window_open_too(self) -> None:
+        # The backup's window in front, which closes, left the Z profile
+        # measured at the numbers of the other scale: NaN, off the image.
+        for steps in ((self.scale,), (self.scale, self.turn), (self.crop, self.set_scale)):
+            with self.subTest([step.__name__ for step in steps]):
+                item_id = self.shown(image("Fe"))
+                self.display(item_id).show_roi(True)
+                self.display(item_id).viewer.set_roi(*AREA)
+                self.window.plot_z_profile()
+                profile = np.array(self.window.z_profile_window._y)
+                self.window.backup_experiment_item(item_id)
+                for step in steps:
+                    step(item_id)
+                    QApplication.processEvents()
+                self.window.display_experiment_item(self.window.experiment.backup_for(item_id).item_id)
+                QApplication.processEvents()
+                self.restore(item_id)
+                self.assertEqual(self.region(item_id), AREA)
+                np.testing.assert_allclose(self.window.z_profile_window._y, profile)
+                self.window._remove_items_now([self.item(item_id)])
+
+    def test_restore_keeps_the_undo_steps_of_the_drawing_when_the_scale_is_the_same_again(self) -> None:
+        item_id = self.shown(image("Fe"))
+        self.window.backup_experiment_item(item_id)
+        self.set_scale(item_id)
+        self.window._console_window().run_igor_command("Undo")
+        QApplication.processEvents()
+        layer = self.display(item_id).viewer.drawing_layer
+        layer.add_record(dict(BOX))
+        self.assertTrue(layer.can_undo())
+        self.restore(item_id)
+        self.assertEqual(drawn(self.display(item_id), "rectangle"), [BOX["points"]])
+        self.assertTrue(layer.can_undo())
 
     def test_an_imported_dataset_brings_what_its_backup_needs(self) -> None:
         item_id = self.shown(image("Fe"))
@@ -280,6 +383,18 @@ class GoingBackTests(MainWindowTestCase):
                 self.console("Undo()")
                 self.assertEqual(drawn(second, "rectangle"), [BOX["points"]])
                 self.assertEqual(drawn(second, "profile"), [MARK])
+
+    def test_a_half_turn_in_the_console_of_an_image_in_micrometers(self) -> None:
+        # Its x and y values were the same but for their rounding: that was
+        # taken for another scale, and the saved profile kept its mark.
+        array = image("Fe").data_array
+        array = array.assign_coords({axis: np.arange(array.sizes[axis]) * 0.1 + 0.3 for axis in ("y", "x")})
+        item_id = self.shown(ImageStack.from_xarray(array, name="Fe"))
+        self.measured(item_id)
+        self.console("Fe = RotateImage(Fe, 180)")
+        self.assertEqual(drawn(self.display(item_id), "profile"), [])
+        self.console("Undo()")
+        self.assertEqual(drawn(self.display(item_id), "profile"), [MARK])
 
     def test_restore_after_a_drift_correction_keeps_what_is_typed_for_the_axes(self) -> None:
         item_id = self.shown(image("Fe"))

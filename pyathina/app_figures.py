@@ -28,6 +28,7 @@ from pyathina import saved_graphs as graphs
 from pyathina.analysis import get_analysis_metadata, moves_of
 from pyathina.app_saved_graphs import (
     _axes_changed_since,
+    _on_scales_since,
     _on_image,
     _rect_of,
     _saved_axes,
@@ -48,10 +49,11 @@ from pyathina.figure_window import FigureContext, FigureWindow, OpenWindow, ask_
 from pyathina.formatting import attrs_unit, in_units, same_unit
 from pyathina.graph_axis import taken, usual_title
 from pyathina.graph_look import GraphLook, end_typing_over, look_state
-from pyathina.layer_places import layers_record, saved_numbering
+from pyathina.layer_places import layers_record, saved_numbering, scales_of
 from pyathina.info_cursor import log_axes
 from pyathina.measurement_marks import xy_units
 from pyathina.models import format_axis_value
+from pyathina.plot_options import names_of_options
 from pyathina.profile_style import ProfileCurveStyle
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.repeat_processing import history
@@ -146,38 +148,6 @@ def quantity_of(item: ExperimentItem, stack) -> str:
         return ""
     attrs = stack.data_array.attrs
     return _named(attrs.get("long_name") or attrs.get("quantity"), str(attrs.get("units") or ""))
-
-
-def _name_and_unit(title: str) -> tuple[str, str]:
-    """"Photon energy" and "eV" of "Photon energy (eV)"."""
-    found = re.fullmatch(r"(.*\S)\s*\(([^()]*)\)", title.strip())
-    return (found.group(1), found.group(2).strip()) if found else (title.strip(), "")
-
-
-def names_of_options(options, bottom: str, left: str) -> dict[str, str | None]:
-    """The titles of a graph's axes when its right-click menu shows other
-    numbers than the curves': their derivative, their Fourier transform or the
-    one against the other. ``bottom``, ``left``: the titles of the curves'
-    own. None: nobody can say (the derivative of a transform)."""
-    (x, x_unit), (y, y_unit) = _name_and_unit(bottom), _name_and_unit(left)
-    per_x = x_unit[2:] if x_unit.startswith("1/") else f"1/({x_unit})" if re.search(r"[\s/]", x_unit) else f"1/{x_unit}"
-
-    def titled(text: str, unit: str) -> str:
-        return f"{text} ({unit})" if unit else text
-
-    steepness = titled(f"d({y})/d({x})", per_x if x_unit and not y_unit else f"{y_unit}/{x_unit}" if x_unit else y_unit)
-    names: dict[str, str | None] = {}
-    if "phasemapCheck" in options:  # (it goes before the others)
-        names = {"bottom": left, "left": steepness}
-    elif "fftCheck" in options and "derivativeCheck" in options:
-        return {"bottom": None, "left": None}
-    elif "derivativeCheck" in options:
-        names = {"left": steepness}
-    elif "fftCheck" in options:
-        names = {"bottom": titled("Frequency", per_x if x_unit else ""), "left": titled(f"FFT magnitude of {y}", y_unit)}
-    elif "subtractMeanCheck" in options:
-        names = {"left": titled(f"{y} − mean", y_unit)}
-    return names if x and y else dict.fromkeys(names)
 
 
 class FiguresMixin:
@@ -515,6 +485,7 @@ class FiguresMixin:
             "axis_units": xy_units(item.stack),
             "moves": moves_of(item.stack.data_array.attrs),
             "layers": layers_record(item.stack, item.name),
+            "scales": scales_of(item.full_stack),
         }
         if item.is_4d:
             found["chunks"] = saved_numbering(item.full_stack, "t")
@@ -635,21 +606,23 @@ class FiguresMixin:
         drawing = [record for record in normalize_records(look.get("drawing")) if record["kind"] != PROFILE_KIND]
         if new is not None and new.stack is not None and not new.stack.is_empty:
             if old is not None and old.stack is not None and not old.stack.is_empty:
-                look, drawing, _lost = _without_lost_places({**look, "axes": axes}, drawing, old.stack)
+                look, drawing = _on_scales_since({**look, "axes": axes, "axis_units": units}, drawing, old.full_stack)
+                look, drawing, _lost = _without_lost_places(look, drawing, old.stack)
                 change = _axes_changed_since(look, old.stack)
                 if change is not None:
-                    look, drawing = self._graph_on_new_axes({**look, "axis_units": units}, drawing, old.stack, *change)
+                    look, drawing = self._graph_on_new_axes(look, drawing, xy_units(old.stack), *change)
                 axes, units = _saved_axes(old.stack), xy_units(old.stack)
                 _typed_on(panel, moves_of(old.stack.data_array.attrs), moves_of(new.stack.data_array.attrs))
             look.update(
-                axes=_saved_axes(new.stack), axis_units=xy_units(new.stack), moves=moves_of(new.stack.data_array.attrs)
+                axes=_saved_axes(new.stack), axis_units=xy_units(new.stack), moves=moves_of(new.stack.data_array.attrs),
+                scales=scales_of(new.full_stack),
             )
             shown, before, now = _rect_of(look.get("view_range")), _whole_of(axes), _whole_of(look["axes"])
             factors = _factors(units, look["axis_units"])
             if None not in factors:
                 if factors != [1.0, 1.0]:
                     look, drawing = self._graph_on_new_axes(
-                        look, drawing, new.stack, ([0.0, 1.0], [0.0, 1.0]), tuple([0.0, factor] for factor in factors)
+                        look, drawing, look["axis_units"], ([0.0, 1.0], [0.0, 1.0]), tuple([0.0, factor] for factor in factors)
                     )
                     drawing = [
                         {**record, "length": record["length"] * factors[0]} if record["kind"] == "scalebar" else record
@@ -809,7 +782,7 @@ class FiguresMixin:
             notes.append(f"the image was turned or flipped since; left out: {left_out}")
         change = _axes_changed_since(look, item.stack)
         if change is not None:
-            look, drawing = self._graph_on_new_axes(look, drawing, item.stack, *change)
+            look, drawing = self._graph_on_new_axes(look, drawing, xy_units(item.stack), *change)
         stack, chunk = item.stack, None
         if item.is_4d and "chunk" in look:
             # Its own chunk, whichever the open windows show.
@@ -817,7 +790,6 @@ class FiguresMixin:
             stack = item.full_stack.chunk(chunk)
         window = StackDisplayWindow(item.item_id, stack, item.name, None, own_drawing=[])
         window.display_id = f"figure:{panel.key}"  # none of the windows the tools know
-        window.reads_own_chunk = True
         window.set_frame(_whole_number(look.get("layer"), 0))
         state = look.get("display_state")
         window.restore_display_state(
@@ -833,7 +805,7 @@ class FiguresMixin:
         if rect is None and look.get("view_range") is not None:
             notes.append("the place it showed is not on the image any more, so all of it is shown")
         view.setRange(rect=rect or image, padding=0.0, disableAutoRange=True)
-        if marks and (change is not None or left_out):
+        if marks and (change is not None or left_out or look["scales"] != (panel.look.get("scales") or [])):
             shown = {record.get("source") for record in marks}
             window.profile_marks = lambda: [spec for spec in self._profile_mark_specs(item.item_id) if spec["source"] in shown]
             window.load_drawing()
@@ -994,7 +966,7 @@ class FiguresMixin:
         look, drawing, _lost = _without_lost_places(look, drawing, item.stack)
         change = _axes_changed_since(look, item.stack)
         if change is not None:
-            look, drawing = self._graph_on_new_axes(look, drawing, item.stack, *change)
+            look, drawing = self._graph_on_new_axes(look, drawing, xy_units(item.stack), *change)
         if item.is_4d and "chunk" in look:
             self.set_item_chunk(item.item_id, _whole_number(look["chunk"], item.current_chunk))
         window = self.display_experiment_item(item.item_id)

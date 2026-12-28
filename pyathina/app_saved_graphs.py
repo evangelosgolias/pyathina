@@ -36,7 +36,8 @@ from pyathina.experiment import DRAWING_KEY_KINDS, with_new_ids
 from pyathina.graph_look import look_state
 from pyathina.image_operations import fitted_directions
 from pyathina.layer_places import (
-    axis_values, chunk_taken_out, layers_record, place_now, saved_axis, saved_numbering, swapped_since, swaps_of,
+    axis_values, chunk_taken_out, layers_record, place_now, saved_axis, saved_numbering, scales_of, swapped_since,
+    swaps_of,
 )
 from pyathina.lineslice import LineSliceWindow
 from pyathina.measurement_marks import mark_units, xy_units
@@ -96,6 +97,48 @@ def _axes_changed_since(record: dict, stack: ImageStack):
     if all(then is now for then, now in zip(old, new)):
         return None
     return tuple(old), tuple(new)
+
+
+def _axis_on(saved, old, new) -> list | dict | None:
+    """The values :func:`saved_axis` kept, where the axis values ``old`` of a
+    dataset became ``new``; None when these cannot be followed."""
+    try:
+        to_new = coordinate_map(old, new)
+        return None if to_new is None else saved_axis([to_new(value) for value in axis_values(saved)])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _on_scales_since(record: dict, drawing: list[dict], stack: ImageStack) -> tuple[dict, list[dict]]:
+    """The record and the drawing of a saved graph (a panel of a figure) taken
+    through each change of its dataset's axes since, and back through those
+    undone, as open windows follow them: cropped or with a layer less by now,
+    the image alone does not tell where its places are. (Graphs of 1.80.3 or
+    earlier follow the changes made from then on.)"""
+    own, now, same = record.get("scales") or [], scales_of(stack), 0
+    while same < min(len(own), len(now)) and own[same] == now[same]:
+        same += 1
+    undone = [{axis: ends[::-1] for axis, ends in step.items()} for step in reversed(own[same:])]
+    for step in [*undone, *now[same:]]:
+        values = {axis: [axis_values(end["axis"]) for end in ends] for axis, ends in step.items()}
+        # (Layers and chunks that changed places since are told by their units.)
+        for key, axis in (("layers", "z"), ("chunks", "t")) if not swaps_of(stack) else ():
+            kept = record.get(key)
+            if axis in step and isinstance(kept, dict) and kept.get("unit") == step[axis][0]["unit"]:
+                if (moved := _axis_on(kept.get("axis"), *values[axis])) is not None:
+                    record = {**record, key: {**kept, "axis": moved, "unit": step[axis][1]["unit"]}}
+        axes = record.get("axes")
+        if isinstance(axes, dict) and not {"x", "y"}.isdisjoint(step):
+            ends = [values.get(axis, [[0.0, 1.0], [0.0, 1.0]]) for axis in "xy"]
+            units = [
+                step[axis][1]["unit"] if axis in step else unit
+                for axis, unit in zip("xy", record.get("axis_units") or xy_units(stack))
+            ]
+            record, drawing = SavedGraphsMixin._graph_on_new_axes(record, drawing, units, *zip(*ends))
+            axes = {axis: _axis_on(axes.get(axis), *to) if axis in step else axes.get(axis) for axis, to in zip("xy", ends)}
+            axes = {axis: saved for axis, saved in axes.items() if saved is not None}
+            record = {**record, "axes": axes, "axis_units": units}
+    return {**record, "scales": now}, drawing
 
 
 def _whole_of(axes) -> QRectF | None:
@@ -407,6 +450,7 @@ class SavedGraphsMixin:
             "moves": moves_of(item.stack.data_array.attrs),
             # Its layer, should others be removed or inserted.
             "layers": layers_record(item.stack, item.name),
+            "scales": scales_of(item.full_stack),
             # The window's drawing: the image's, or the window's own when it
             # draws apart (the saved profiles keep their marks).
             "drawing": window.drawing_records(),
@@ -456,7 +500,7 @@ class SavedGraphsMixin:
             gone += f" Its image was turned or flipped since. Left out: {left_out}."
         change = _axes_changed_since(record, item.stack)
         if change is not None:
-            record, drawing = self._graph_on_new_axes(record, drawing, item.stack, *change)
+            record, drawing = self._graph_on_new_axes(record, drawing, xy_units(item.stack), *change)
         apart = any(
             other.shows_image_drawing
             for other in self._stack_displays_for_item(item.item_id)
@@ -498,8 +542,10 @@ class SavedGraphsMixin:
         """The record and the drawing of a saved graph with its layer, its
         chunk and the layers of its marks numbered as they are now, and what
         to say when the layer (chunk) it showed is gone: a graph saved at
-        708 eV showed 710.5 eV after five layers before it were removed."""
+        708 eV showed 710.5 eV after five layers before it were removed. All
+        in the units the dataset has now."""
         gone, stack = "", item.stack
+        record, drawing = _on_scales_since(record, drawing, item.full_stack)
         layers, chunks = record.get("layers"), record.get("chunks")
         layer, chunk = _whole_number(record.get("layer"), -1), _whole_number(record.get("chunk"), -1)
         words = {"layer": "layer", "chunk": "chunk"}
@@ -536,10 +582,11 @@ class SavedGraphsMixin:
         return record, kept, gone
 
     @staticmethod
-    def _graph_on_new_axes(record: dict, drawing: list[dict], stack: ImageStack, old_xy, new_xy):
+    def _graph_on_new_axes(record: dict, drawing: list[dict], units, old_xy, new_xy):
         """The record and the drawing of a saved graph with the view and what
-        is drawn on the same pixels, as open windows keep them."""
-        units, kept = xy_units(stack), record.get("axis_units")
+        is drawn on the same pixels, as open windows keep them. ``units``: the
+        new ones of x and y."""
+        kept = record.get("axis_units")
         old_units = [str(unit) for unit in kept] if isinstance(kept, (list, tuple)) and len(kept) == 2 else None
         moved = rescaled_drawing(with_drawing({}, drawing, mark_units(*units)), old_xy, new_xy, units, old_units)
         if moved is not None:

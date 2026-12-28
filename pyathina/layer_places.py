@@ -12,10 +12,15 @@ from hashlib import blake2b
 
 import numpy as np
 
+from pyathina.analysis import moves_of
 from pyathina.console_lines import command_of, points_stay
-from pyathina.image_operations import CHUNKS_METADATA_KEY, _default_layer_labels, layer_images, layers_known
+from pyathina.image_operations import (
+    CHUNKS_METADATA_KEY, IMAGE_OPERATIONS_METADATA_KEY, _default_layer_labels, layer_images, layers_known,
+)
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import history
+
+RESCALED_KEY = "rescaled"  # in a step of a dataset's history: the axes before and after it
 
 
 def saved_axis(values) -> list | dict | None:
@@ -44,6 +49,45 @@ def saved_numbering(stack: ImageStack, axis: str) -> dict:
     """The z values of a stack's layers (or the t values of its chunks) and
     their unit: by these a graph finds its layer when some were taken out."""
     return {"axis": saved_axis(stack.data_array.coords[axis].values), "unit": stack.axis_units(axis)}
+
+
+def keep_scale_change(before: ImageStack, after: ImageStack) -> None:
+    """``after`` takes the place of ``before`` in a dataset: where its last
+    step gave the same pixels, layers or chunks other axis values or units
+    (Set scaling, SetScale, a calibration), that step keeps both. A saved
+    graph then follows it, also when some were taken out before or since."""
+    records, done = history(after), len(history(before))
+    if before.data.shape != after.data.shape or len(records) <= done or (
+        [record.get("operation") for record in records[:done]] != [record.get("operation") for record in history(before)]
+    ):
+        return  # (or Undo, or another dataset's values)
+    if swaps_of(before) != swaps_of(after):
+        return  # as many layers as chunks: the values went with their images
+    changed = {}
+    for axis in after.data_array.dims:
+        old, new = (saved_numbering(stack, str(axis)) for stack in (before, after))
+        if old == new or old["axis"] is None or new["axis"] is None:
+            continue
+        # Turned round or in another order, the values went with their data
+        # (Reverse), unless these stayed: an axis typed the other way round.
+        # (But for rounding: an even axis is kept by its two ends.)
+        then, now = (axis_values(one["axis"]) for one in (old, new))
+        slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
+        if old["unit"] != new["unit"] or not np.all(np.abs(np.sort(now) - np.sort(then)) <= slack) or (
+            np.array_equal(before.data, after.data, equal_nan=True)
+        ):
+            changed[str(axis)] = [old, new]
+    if changed:
+        after.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [*records[:-1], {**records[-1], RESCALED_KEY: changed}]
+
+
+def scales_of(stack: ImageStack) -> list[dict]:
+    """The changes of a dataset's axes that its history kept, oldest first;
+    not of steps that also moved the pixels (a square image turned)."""
+    return [
+        record[RESCALED_KEY] for record in history(stack)
+        if isinstance(record.get(RESCALED_KEY), dict) and not moves_of({IMAGE_OPERATIONS_METADATA_KEY: [record]})
+    ]
 
 
 def layers_record(stack: ImageStack, name: str) -> dict:
@@ -155,9 +199,10 @@ def place_now(
     is now, and whether it is there still (else: the nearest one): by the name
     of its image, or else by its z (t) value when layers were removed,
     inserted, reversed or averaged since.
-    Its number as it was when they only have other values (calibrated), or
-    when it cannot be told: another quantity, or a graph of athina 1.51 or
-    earlier. ``source_name``: the dataset's, where the layers were named by it
+    Its number as it was when they only have other values (calibrated), or in
+    a graph of athina 1.51 or earlier. Not there, too, when their number is
+    another one and they have another unit: nothing tells which it is.
+    ``source_name``: the dataset's, where the layers were named by it
     already and may be without a name again (Restore from backup)."""
     try:
         then, unit = axis_values(saved["axis"]), str(saved["unit"])
@@ -167,8 +212,10 @@ def place_now(
     if named is not None and named >= 0:
         return named, True
     now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
-    if unit != stack.axis_units(axis) or not 0 <= number < then.size or not np.isfinite(now).all():
+    if not 0 <= number < then.size:
         return number, True
+    if unit != stack.axis_units(axis) or not np.isfinite(now).all():
+        return min(number, now.size - 1), then.size == now.size
     slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
     if named is None and then.size == now.size and (
         # (As they were: a field loop there and back reads the same backwards.)

@@ -461,6 +461,10 @@ class FileTests(unittest.TestCase):
             self.assertNotIn(" ", link)
             self.assertEqual((path.parent / QUrl.fromPercentEncoding(link.encode())).read_bytes(), data)
         self.assertTrue(markdown_of("Log", "# Own title\n", {}, "x").startswith("# Own title"))
+        self.assertTrue(markdown_of("Log", "\n## Own title\n", {}, "x").startswith("\n## Own title"))
+        # Not a heading: a number of a sample, and a line of code.
+        self.assertTrue(markdown_of("Log", "#5 sample\n", {}, "x").startswith("# Log\n\n#5 sample"))
+        self.assertTrue(markdown_of("Log", "    # code\n", {}, "x").startswith("# Log\n\n    # code"))
         # Brackets in a caption, as every surface has them.
         self.assertIn("![Co on Fe [110]](x/picture-1.png)", markdown_of("Log", "![Co on Fe [110]](picture-1.png)", held, "x"))
 

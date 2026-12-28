@@ -94,7 +94,7 @@ EMPTY = "Choose Panels, and tick open windows or saved graphs."
 # Of an image window's look what says nothing about the picture.
 _NOT_SEEN = frozenset({
     "plot", "view_range", "key_place", "hist_visible", "lock_contrast", "tight_display", "contrast_mode", "axes",
-    "axis_units", "moves", "layers", "chunks", "shape", "extent", "contrast_mode_before", "gradient_before",
+    "axis_units", "moves", "layers", "chunks", "scales", "shape", "extent", "contrast_mode_before", "gradient_before",
 })
 _RANGES = frozenset({"area", "levels"})  # of a look: pairs of ends, compared by what lies between them
 
