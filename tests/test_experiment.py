@@ -396,6 +396,28 @@ class ExperimentTests(unittest.TestCase):
             ["stack_items"],
         )
 
+    def test_a_stack_of_maps_of_numbers_holds_numbers(self) -> None:
+        # Of domains, say: turned or moved, it takes the nearest pixels as each
+        # of its maps does, not the 1 of a negative domain between 0 and 2.
+        from pyathina.image_operations import is_numbered_map, rotate_stack
+
+        experiment = Experiment()
+        values = np.zeros((1, 12, 12))
+        values[:, 3:9, 3:9] = 2.0
+        ids = {}
+        for name, record in (("one", True), ("two", True), ("counts", False)):
+            stack = ImageStack(values.copy(), name=name)
+            if record:
+                stack.data_array.attrs["DomainSegmentation"] = {"mode": "signed"}
+            ids[name] = experiment.add_stack(stack).item_id
+        joined = experiment.stack_items([ids["one"], ids["two"]])
+        self.assertTrue(is_numbered_map(joined.stack))
+        turned = rotate_stack(joined.stack, 13.0).data
+        self.assertEqual(np.unique(turned[np.isfinite(turned)]).tolist(), [0.0, 2.0])
+        again = experiment.stack_items([joined.item_id, ids["one"]])
+        self.assertTrue(is_numbered_map(again.stack))
+        self.assertFalse(is_numbered_map(experiment.stack_items([ids["one"], ids["counts"]]).stack))
+
     def test_stacking_single_images_numbers_the_layers(self) -> None:
         experiment = Experiment()
         first = experiment.add_stack(ImageStack(np.zeros((1, 4, 4)), name="a"))

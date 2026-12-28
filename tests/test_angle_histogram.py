@@ -674,6 +674,55 @@ class WindowTests(MainWindowTestCase):
             histogram.show_dataset_series()
         self.assertIn("4D datasets are left out", told.call_args.args[2])
 
+    def test_dataset_series_counts_the_layer_each_window_shows(self) -> None:
+        # The first layer of each was counted, and nothing said so.
+        def add(name: str, angles) -> str:
+            stack = ImageStack(np.stack([np.full((30, 40), angle) for angle in angles]), name=name)
+            stack.data_array.attrs["units"] = "deg"
+            return self.window.add_stack_to_experiment(stack)
+
+        ids = [add("Fe", (12.0, 42.0, 72.0)), add("Co", (102.0, 132.0, 162.0)), add("closed", (22.0, 52.0))]
+        for item_id, layer in zip(ids[:2], (1, 2)):
+            self.window.display_experiment_item(item_id)
+            display = self.window.stack_display_windows[item_id]
+            display.set_frame(layer)
+        self.window._set_active_window(ids[1], display)
+        histogram = self.open_histogram()
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=ids):
+            histogram.show_dataset_series()
+        entries = histogram.series_windows[-1].entries
+        self.assertEqual([list(counted.centers[counted.counts > 0]) for _, counted in entries], [[42.5], [162.5], [22.5]])
+        # A map of two layers cannot pick the pixels of the third one.
+        weight = self.window.add_stack_to_experiment(ImageStack(np.ones((2, 30, 40)), name="weight"))
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=ids), patch.object(
+            histogram, "_only_where_item", return_value=self.window.experiment.get(weight)
+        ), patch.object(QMessageBox, "information") as told:
+            histogram.show_dataset_series()
+        self.assertEqual(told.call_args.args[2], "weight has only 2 layers, none for layer 2 of Co.")
+        # Nor those of the window's image, when layers of the map were removed since.
+        self.window._set_active_window(ids[1], display)
+        with patch.object(histogram, "_only_where_item", return_value=self.window.experiment.get(weight)):
+            histogram.refresh()
+        self.assertEqual(histogram.lbl_error.text(), "weight has only 2 layers, none for layer 2 of this image.")
+
+    def test_the_bin_width_shown_is_the_one_used(self) -> None:
+        histogram = self.open_histogram()
+        self.addCleanup(histogram.cmb_period.setCurrentIndex, histogram.cmb_period.findData(180))
+        self.addCleanup(histogram.spin_bin.setValue, 5.0)
+        for period, typed, shown in ((180, 7.0, 6.9), (180, 25.0, 25.7), (90, 20.0, 22.5), (360, 28.0, 27.7), (180, 5.0, 5.0)):
+            histogram.cmb_period.setCurrentIndex(histogram.cmb_period.findData(period))
+            histogram.spin_bin.setValue(typed)
+            histogram.spin_bin.editingFinished.emit()
+            self.settle()
+            self.assertEqual(histogram.spin_bin.value(), shown)
+            self.assertAlmostEqual(histogram.histogram.bin_width, shown, delta=0.051)
+        # Another symmetry has other widths.
+        histogram.spin_bin.setValue(20.0)
+        histogram.spin_bin.editingFinished.emit()
+        self.assertEqual(histogram.spin_bin.value(), 20.0)
+        histogram.cmb_period.setCurrentIndex(histogram.cmb_period.findData(90))
+        self.assertEqual(histogram.spin_bin.value(), 22.5)
+
     def test_dataset_series_reads_each_map_in_its_own_unit(self) -> None:
         # Three maps that all point to 32°: in degrees, in radians, and in
         # radians without units (read in the window's unit: 0.56°).

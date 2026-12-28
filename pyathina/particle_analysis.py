@@ -40,7 +40,7 @@ from pyathina.formatting import same_unit
 from pyathina.image_operations import angle_period, period_record, select_stack_layers
 from pyathina.models import (
     ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, runs_one_way, strays_note, without_strays,
-    yen_border,
+    triangle_border, yen_border,
 )
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
@@ -373,7 +373,7 @@ def analyze_particles(
     threshold_functions = {
         "otsu": otsu_border,
         "yen": yen_border,
-        "triangle": filters.threshold_triangle,
+        "triangle": triangle_border,
         "li": filters.threshold_li,
     }
     block_size = int(local_block_size)

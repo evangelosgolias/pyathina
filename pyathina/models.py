@@ -104,9 +104,28 @@ def yen_border(values: np.ndarray) -> float:
     return _class_border(values, edges[np.searchsorted(edges, threshold_yen(values))])
 
 
+def triangle_border(values: np.ndarray) -> float:
+    """The threshold of the triangle method (finite values, not
+    :func:`is_flat`). Where the grey levels are fewer than the 256 bins of its
+    histogram, as whole numbers are, each level is one bin: the empty bins
+    between them were taken for the foot of the histogram's peak, and the
+    threshold lay in the middle of the ground's noise. It lies between two
+    levels then, on the peak's side of the foot."""
+    from skimage.filters import threshold_triangle
+
+    values = np.asarray(values, dtype=np.float64).ravel()
+    levels = np.unique(values)
+    step = float(np.diff(levels).min())
+    if levels[-1] - levels[0] > 254.5 * step:
+        return float(threshold_triangle(values))
+    numbers = np.rint((values - levels[0]) / step).astype(np.int64)
+    foot, peak = int(threshold_triangle(numbers)), int(np.argmax(np.bincount(numbers)))
+    return float(levels[0] + step * (foot + 0.5 * np.sign(peak - foot)))
+
+
 def without_strays(image: np.ndarray) -> tuple[np.ndarray, int]:
-    """``image`` for :func:`otsu_border` and :func:`yen_border`, and how many
-    stray pixels were cut in it. One hot pixel of 65535 stretched their
+    """``image`` for :func:`otsu_border`, :func:`yen_border` and
+    :func:`triangle_border`, and how many stray pixels were cut in it. One hot pixel of 65535 stretched their
     histogram until all the others lay in a few of its bins. The grey levels
     of the image are those that three of 3 × 3 pixels reach, at both ends.
     Strays make the range more than three times as wide, and are the pixels
@@ -302,13 +321,14 @@ def _settings(coords: np.ndarray, units: str) -> np.ndarray:
 
 
 def fit_unit(values) -> float:
-    """A unit to fit ``values`` in: their spread (if they are one value, its
-    size), or 1 where that is neither small nor large. The solvers stop at,
-    and step by, absolute numbers of about 1e-8: a spectrum of 1e-10 A came
-    back as it was started, one of 1e9 counts with wrong errors."""
+    """The unit to fit ``values`` in: their spread (if they are one value, its
+    size; of zeros 1). The solvers stop at, and step by, absolute numbers of
+    about 1e-8 and, near a bound, by the distance to it: a spectrum of 1e-10 A
+    came back as it was started, and a line of 20 000 counts was not found
+    where the same line of height 1 was."""
     low, high = float(np.min(values)), float(np.max(values))
     spread = max(abs(low), abs(high)) if is_flat(low, high) else high - low
-    return 1.0 if spread == 0.0 or 0.1 <= spread <= 1e6 else spread
+    return spread or 1.0
 
 
 AXES_3D = ("z", "y", "x")

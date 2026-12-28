@@ -19,6 +19,15 @@ def _exact_threshold(matrix: np.ndarray, threshold: float) -> np.ndarray:
 
 
 class RobustPCATests(unittest.TestCase):
+    def test_the_sparse_fraction_is_that_of_the_values(self) -> None:
+        # The limit grew with the image: of a large one it was 0 %.
+        rng = np.random.default_rng(1)
+        for pixels in (32 * 32, 128 * 128):
+            background = np.outer(1.0 + 0.01 * np.arange(12), 1000.0 + 50.0 * np.sin(np.arange(pixels) / 99.0))
+            foreground = 3.0 * (rng.random(background.shape) < 0.05)
+            _low, _sparse, info = robust_pca_decompose(background + foreground, tolerance=1e-5)
+            self.assertAlmostEqual(info["sparse_fraction"], np.mean(foreground > 0.0), delta=0.001)
+
     def test_recovers_the_published_benchmark(self) -> None:
         """Lin, Chen & Ma (arXiv:1009.5055), Sec. 5 set-up: a random rank-r
         matrix plus 5% gross errors uniform in [-500, 500], lambda = 1/sqrt(m).

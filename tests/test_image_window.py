@@ -2180,6 +2180,11 @@ class ImageWindowTests(MainWindowTestCase):
         self.assertIn("Linked view with badge-first", second.lbl_active.toolTip())
         self.assertIn("act on this window", first.lbl_active.toolTip())
         self.assertIn("Linked view with badge-second", first.lbl_active.toolTip())
+        # The layers go together as well, by their number, and it says so.
+        first.set_frame(2)
+        self.assertEqual(second.current_index, 2)
+        self.assertIn("layer", first.lbl_active.toolTip())
+        self.assertIn("layers", self.window.processing.btn_linked_view.toolTip())
         # Clicking the other window of the pair swaps the badges; an unlinked
         # window active leaves both with "L".
         self.window._set_active_window(second_id, second)

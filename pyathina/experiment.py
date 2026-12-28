@@ -15,7 +15,7 @@ import xarray as xr
 
 from pyathina.console_lines import command_of, points_stay
 from pyathina.formatting import composed, same_unit, storable
-from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
+from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY, xy_units
 from pyathina.models import ImageStack
 
 ROOT_FOLDER_ID = "root"
@@ -143,27 +143,31 @@ def _leave_the_pixels(records: list[dict], *, rescaled: bool) -> bool:
 def keep_what_is_drawn(present: ImageStack, restored: ImageStack) -> bool:
     """Restore from backup: give ``restored`` (the backup's image) the
     drawing and the marks ``present`` has now, when every pixel is where it
-    was at the backup: the same rows, columns, layers and x and y values, and
-    since then only operations that change values. What was drawn after the
-    backup is as right on the restored image. False (and nothing changed)
-    otherwise: the backup's own drawing is the right one."""
-    if present.data.shape != restored.data.shape:
-        return False
-    for axis in ("x", "y"):
-        if not np.array_equal(
-            present.data_array.coords[axis].values,
-            restored.data_array.coords[axis].values,
-            equal_nan=True,
-        ):
-            return False
-    if not pixels_stayed(present, restored):
+    was at the backup: the same rows, columns and layers, and since then only
+    operations that change values, or the scale; then they go to the backup's
+    axes on the same pixels. What was drawn after the backup is as right on
+    the restored image. False (and nothing changed) otherwise: the backup's
+    own drawing is the right one."""
+    if present.data.shape != restored.data.shape or not pixels_stayed(present, restored, rescaled=True):
         return False
     since = _recorded_operations(present)[len(operation_names(restored)) :]
     if any(record["operation"] == "console" and not record.get("drawing_kept") for record in since):
         return False  # w = other in Python: what is drawn is the other image's
+    drawn = present.data_array.attrs
+    axes, units = zip(*(
+        ([stack.data_array.coords[axis].values for axis in ("x", "y")], xy_units(stack)) for stack in (present, restored)
+    ))
+    followed = [np.array_equal(old, new, equal_nan=True) for old, new in zip(*axes)]
+    if not all(followed) or units[0] != units[1]:
+        # Lazily, as in pyathina.scripting: the drawing module needs Qt.
+        from pyathina.drawing import coordinate_map, rescaled_drawing
+
+        if any(not same and coordinate_map(old, new) is None for same, old, new in zip(followed, *axes)):
+            return False  # no place can follow
+        drawn = rescaled_drawing(drawn, *axes, units[1], units[0]) or drawn
     for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY):
-        if key in present.data_array.attrs:
-            restored.data_array.attrs[key] = deepcopy(present.data_array.attrs[key])
+        if key in drawn:
+            restored.data_array.attrs[key] = deepcopy(drawn[key])
         else:
             restored.data_array.attrs.pop(key, None)
     return True
@@ -359,6 +363,15 @@ class ExperimentItem:
         if full is None or not full.is_4d:
             return 0
         return min(max(int(self.chunk_index), 0), full.n_chunks - 1)
+
+    def stack_beside(self, shown: ImageStack) -> ImageStack:
+        """What of this dataset goes with ``shown``, the data of another one
+        or a chunk of it: of 4D data with as many chunks the one of the same
+        number, else the chunk this dataset shows."""
+        chunk = shown.chunk_info
+        if self.is_4d and chunk is not None and chunk.count == self.full_stack.n_chunks:
+            return self.full_stack.chunk(chunk.index)
+        return self.stack
 
     def change_signature(self) -> ChangeSignature:
         """Identity of the current data and metadata objects.
@@ -1332,10 +1345,15 @@ class Experiment:
             stack.data_array.attrs[USER_NOTE_METADATA_KEY] = deepcopy(
                 user_note
             )
+        before = item.full_stack
         if whole:
             item.full_stack = stack
         else:
             item.stack = stack
+        if before is not None and before is not item.full_stack:
+            from pyathina.layer_places import keep_scale_change
+
+            keep_scale_change(before, item.full_stack)
         self.touch(item.item_id)
         if update_name:
             item.name = self._unique_name(

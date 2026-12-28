@@ -576,6 +576,43 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertEqual(edges(), (1.5, 41.5, 0.5, 30.5))
         self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (2, 1))
 
+    def test_of_4d_data_each_chunk_goes_with_its_own(self) -> None:
+        # The arrows, their weights and the polar plot took the chunk that the
+        # other dataset last showed, and said nothing.
+        from pyathina.chunks import combine_stacks
+
+        def four_d(name, values, units):
+            parts = [ImageStack(np.full((1, 32, 32), value), name=name) for value in values]
+            for part in parts:
+                part.data_array.attrs["units"] = units
+            item_id = self.window.add_stack_to_experiment(combine_stacks(parts, name=name))
+            self.window.display_experiment_item(item_id)
+            return item_id, self.window.stack_display_windows[item_id]
+
+        angle_id, angles = four_d("Fe_angle", (10.0, 40.0, 70.0), "deg")
+        size_id, sizes = four_d("Fe_size", (1.0, 2.0, 3.0), "")
+        settings = ArrowMapSettings(angle_item_id=angle_id, weight_item_id=size_id, block=8)
+        for chunk, window, angle, weight in ((2, sizes, 70.0, 3.0), (1, angles, 40.0, 2.0)):
+            window._request_chunk(chunk)
+            blocks = self.window._arrow_map_field(window, settings)
+            np.testing.assert_allclose(blocks.angle, angle)
+            np.testing.assert_allclose(blocks.weight, weight)
+            self.assertEqual(self.window._arrow_map_layers_note(window, settings), "")
+        # Of other data, or as many chunks as another: the one shown, by name.
+        other_id, others = four_d("Co", (0.0, 0.0), "")
+        np.testing.assert_allclose(self.window._arrow_map_field(others, settings).angle, 40.0)
+        self.assertIn("chunk 1/2 is used", self.window._arrow_map_layers_note(others, settings))
+
+        def choose(dialog):
+            dialog.cmb_angle.setCurrentIndex(dialog.cmb_angle.findData(angle_id))
+            dialog.cmb_radius.setCurrentIndex(dialog.cmb_radius.findData(size_id))
+            return True
+
+        with patch("pyathina.app_xmcd.run_dialog", choose):
+            self.window.make_domain_polar_plot()  # (the angle map shows chunk 1, the other one chunk 2)
+        profile = self.window.domain_polar_windows[-1].profile
+        self.assertEqual(float(np.nanmax(profile.base_radius)), 2.0)
+
     def _picture(self) -> np.ndarray:
         """The plot of the image window as painted now (RGB), once the
         contrast that follows the view (30 ms after it changes) has been

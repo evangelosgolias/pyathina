@@ -207,21 +207,20 @@ class ArrowMapMixin:
         return angle_like + others, weights
 
     @staticmethod
-    def _arrow_map_unit(item, layer: int = 0) -> str:
+    def _arrow_map_unit(stack, layer: int = 0) -> str:
         """"degrees" or "radians": from the units, else from the values of
         the layer the arrows take (radians when all lie within ±2π and
         spread over more than half a radian, as the angle histogram reads
         the layer it counts)."""
-        stack = item.stack
         units = str(stack.data_array.attrs.get("units", "") or "")
         layer = min(max(int(layer), 0), stack.n_images - 1)
         return guess_angle_unit(np.asarray(stack.data[layer]), units)
 
-    def _arrow_map_unit_note(self, item, layer: int = 0) -> str:
+    def _arrow_map_unit_note(self, item, window) -> str:
         """How the angles were read, when the dataset has no angle units."""
         if _units_of(item):
             return ""
-        if self._arrow_map_unit(item, layer) == "radians":
+        if self._arrow_map_unit(item.stack_beside(window.stack), self._arrow_map_layer(item, window)) == "radians":
             return "No units: read as radians (values within ±2π)."
         return "No units: read as degrees."
 
@@ -646,12 +645,15 @@ class ArrowMapMixin:
 
     def _arrow_map_layers_note(self, window, settings: ArrowMapSettings) -> str:
         """That the arrows do not follow the window's layers, as a map of
-        several layers has not as many (_arrow_map_layer takes the first)."""
+        several layers has not as many (_arrow_map_layer takes the first), or
+        its chunks, as 4D data has not as many (stack_beside takes the one it shows)."""
         shown = window.stack.n_images
         for what, item_id in (("angle", settings.angle_item_id), ("weight", settings.weight_item_id)):
             source = self.experiment.get(item_id) if item_id and item_id != window.item_id else None
             if source is not None and source.stack is not None and source.stack.n_images not in (1, shown):
                 return f"⚠ The {what} map has {source.stack.n_images} layers, this image {shown}: its layer 0 is used."
+            if source is not None and source.is_4d and source.stack_beside(window.stack) is source.stack:
+                return f"⚠ The {what} map has other chunks than this image: its {source.stack.chunk_info.text()} is used."
         return ""
 
     def _arrow_map_field(self, window, settings: ArrowMapSettings):
@@ -665,18 +667,17 @@ class ArrowMapMixin:
         if complex_data.is_complex(angle.stack.data):
             raise ValueError(f"'{angle.name}' holds complex values: extract its phase first.")
         layer = self._arrow_map_layer(angle, window)
-        # (A figure's panel of 4D data shows a chunk of its own.)
-        own = getattr(window, "reads_own_chunk", False) and angle.item_id == window.item_id
-        angle_stack = window.stack if own else angle.stack
+        # (Of 4D data the window's chunk: a figure's panel shows one of its own.)
+        angle_stack = angle.stack_beside(window.stack)
         # (the unit of the layer shown: it was guessed from the first one)
-        degrees = to_degrees(angle_stack.along(window.stack).data[layer], self._arrow_map_unit(angle, layer))
+        degrees = to_degrees(angle_stack.along(window.stack).data[layer], self._arrow_map_unit(angle_stack, layer))
         weight = None
         if settings.weight_item_id:
             source = self.experiment.get(settings.weight_item_id)
             if source is None or source.stack is None or tuple(source.stack.shape2d) != degrees.shape:
                 raise ValueError("The weight map is gone, or does not have the window's pixels.")
             weight = np.asarray(
-                source.stack.along(window.stack).data[self._arrow_map_layer(source, window)],
+                source.stack_beside(window.stack).along(window.stack).data[self._arrow_map_layer(source, window)],
                 dtype=np.float64,
             )
             if source.stack.data_array.attrs.get("quantity") == "XMLD amplitude" and not (weight > 0).any():
@@ -750,7 +751,7 @@ class ArrowMapMixin:
             angle = self.experiment.get(settings.angle_item_id)
             notes = (
                 self._arrow_map_layers_note(window, settings),
-                self._arrow_map_unit_note(angle, self._arrow_map_layer(angle, window)),
+                self._arrow_map_unit_note(angle, window),
             )
             self._show_arrow_map_status(window, dialog, settings, lines + [note for note in notes if note])
 

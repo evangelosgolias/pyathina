@@ -22,7 +22,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QAbstractItemView, QApplication, QFileDialog, QMessageBox
 from skimage import morphology, restoration
 
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, triangle_border
 from pyathina.particle_analysis import (
     PARTICLE_COLUMNS,
     ParticleAnalysisWindow,
@@ -298,6 +298,34 @@ class ParticleAnalysisTests(unittest.TestCase):
         )
         self.assertEqual(len(result.measurements), 60)
         self.assertEqual(int(result.labels.max()), 60)  # relabelled 1..N
+
+    def test_triangle_on_whole_numbers(self) -> None:
+        # An 8-bit picture has fewer levels than the histogram had bins: the
+        # empty bin beside the peak of the ground was taken for its foot.
+        rng = np.random.default_rng(3)
+        yy, xx = np.mgrid[:120, :120]
+        true = np.zeros((120, 120), bool)
+        for cy in range(20, 120, 40):
+            for cx in range(20, 120, 40):
+                true |= (yy - cy) ** 2 + (xx - cx) ** 2 <= 81
+        values = np.rint(np.where(true, 160.0, 60.0) + rng.normal(0.0, 5.0, true.shape))
+        for name, image, dark in (
+            ("8 bit", values, False), ("dark", 255.0 - values, True), ("normalised", values / 255.0, False),
+            ("counts", rng.poisson(np.where(true, 40.0, 5.0)).astype(float), False),
+            ("two levels", true * 1.0, False), ("three levels", true * 1.0 + (true & (xx > 60)), False),
+        ):
+            with self.subTest(name):
+                found = analyze_particles(
+                    image, x_coords=np.arange(120.0), y_coords=np.arange(120.0), threshold_method="triangle",
+                    polarity="dark" if dark else "bright", gaussian_sigma=0.0, fill_holes=False,
+                )
+                self.assertEqual(len(found.measurements), 9)
+                self.assertLess(np.mean((found.labels > 0) != true), 0.01)
+        # With as many levels as bins it is as it was.
+        from skimage.filters import threshold_triangle
+
+        many = rng.normal(0.0, 1.0, 5000)
+        self.assertEqual(triangle_border(many), threshold_triangle(many))
 
     def test_opening_and_closing_use_current_scikit_image(self) -> None:
         image = _disks()

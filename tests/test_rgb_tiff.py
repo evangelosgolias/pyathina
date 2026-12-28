@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+import warnings
 
 import numpy as np
 import tifffile
@@ -317,6 +318,28 @@ class RgbTiffTests(unittest.TestCase):
                 stack = load_stack_from_tiff(path)
                 np.testing.assert_array_equal(stack.data, images)
                 self.assertNotIn("source_color_mode", stack.data_array.attrs)
+
+    def test_images_a_script_saved_are_layers(self) -> None:
+        # tifffile marks three or four of them as red, green and blue; they
+        # were added up to one image, the fourth dropped (2026-12-28).
+        with TemporaryDirectory() as directory, warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            path = Path(directory) / "energies.tif"
+            for count in (2, 3, 4, 5):
+                for dtype in (np.uint8, np.uint16, np.float32, np.float64):
+                    images = np.arange(count * 6 * 7).reshape(count, 6, 7).astype(dtype)
+                    with self.subTest(count=count, dtype=dtype.__name__):
+                        tifffile.imwrite(path, images)
+                        stack = load_stack_from_tiff(path)
+                        np.testing.assert_array_equal(stack.data, images)
+                        self.assertNotIn("source_color_mode", stack.data_array.attrs)
+            # A color picture of another program stays one, also in planes.
+            colors = np.stack([np.full((6, 7), value, np.uint8) for value in (100, 50, 25)])
+            gray = 100 * 0.2126 + 50 * 0.7152 + 25 * 0.0722
+            tifffile.imwrite(path, colors, photometric="rgb", planarconfig="separate", software="Camera")
+            stack = load_stack_from_tiff(path)
+            np.testing.assert_allclose(stack.data, np.full((1, 6, 7), gray), rtol=1e-6)
+            self.assertEqual(stack.data_array.attrs["source_color_mode"], "RGB")
 
     def test_gray_with_transparency_and_more_samples(self) -> None:
         # Each row came as a layer of 7 x 2 pixels (2026-12-13).

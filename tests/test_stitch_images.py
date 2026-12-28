@@ -440,6 +440,18 @@ class WindowTests(MainWindowTestCase):
         np.testing.assert_allclose(again.x_coords, item.stack.x_coords)
         self.assertEqual(again.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][0]["places_xy"], step["places_xy"])
 
+    def test_the_console_says_that_it_takes_the_amplitude(self) -> None:
+        # As the window does; a map of real values came without a word.
+        experiment, out = Experiment(), StringIO()
+        for name, value in (("left", 3 + 4j), ("right", 6 + 8j)):
+            experiment.add_stack(ImageStack(np.full((1, 6, 6), value), name=name))
+        console = WaveConsole(PyAthinaSession(experiment))
+        with redirect_stdout(out), redirect_stderr(out):
+            console.push("m = Stitch([left, right], [(0, 0), (6, 0)])")
+        self.assertEqual(out.getvalue(), "Stitch: complex values: the amplitude.\n")
+        made = next(one for one in experiment.items() if one.name == "m").stack.data[0]
+        np.testing.assert_allclose(made[:, [0, -1]], np.tile([5.0, 10.0], (6, 1)))
+
     def in_units(self, units, name: str) -> list[str]:
         """The three pieces on axes that begin at 5, 19 and 33 µm (y: 2, 1.6 and 2.4), each in a unit of its own."""
         ids = []

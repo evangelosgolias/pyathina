@@ -20,7 +20,6 @@ positions within a window around the window's fit.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import partial
 from typing import Callable
 
 import numpy as np
@@ -422,12 +421,9 @@ def _pixel_fits(
     low, high = template.fit_range
     in_range = x[within(x, min(low, high), max(low, high))]
     widest = 0.999 * pf._bounds("fwhm_g", 0.0, float(in_range.min()), float(in_range.max()))[1]
-    fit = pf.fit_model
-    if moving:
-        # Ten times brighter than the window's spectrum, a pixel's widths
-        # and positions went astray. The fit from its own heights must be
-        # clearly the better one: of two poor fits neither places a line.
-        fit = partial(pf.fit_spectrum, better=0.25)
+    # Ten times brighter than the window's spectrum, a pixel's widths and
+    # positions went astray (heights alone cannot).
+    fit = pf.fit_spectrum if moving else pf.fit_model
     for count, pixel in enumerate(chosen):
         if cancelled is not None and cancelled():
             raise InterruptedError("Fit maps cancelled.")

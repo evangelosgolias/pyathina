@@ -366,6 +366,7 @@ def pca_outputs(result: SpectralPCAResult, count: int, *, source_metadata: dict,
                 reconstruction: bool = False, cancelled=None) -> dict[str, xr.DataArray]:
     """Build calibrated experiment datasets with snapshot provenance."""
     from pyathina.analysis import ANALYSIS_METADATA_KEY, ANALYSIS_SCHEMA_VERSION
+    from pyathina.image_operations import CLUSTER_MAP
 
     if not 1 <= count <= len(result.components):
         raise ValueError("Invalid retained component count.")
@@ -411,7 +412,7 @@ def pca_outputs(result: SpectralPCAResult, count: int, *, source_metadata: dict,
                 {"z": result.source.data_array.coords["z"].isel(z=result.layers), **spatial},
                 signal_domain=result.settings["preprocessing"])
     if clusters is not None:
-        for name, values in (("Cluster labels", clusters.labels), ("Cluster distances", clusters.distances)):
+        for name, values in ((CLUSTER_MAP, clusters.labels), ("Cluster distances", clusters.distances)):
             add(name, values[None].copy(), ("z", "y", "x"), {"z": [0], **spatial})
         for i, (spectrum, std) in enumerate(zip(clusters.spectra, clusters.standard_deviations)):
             for suffix, values in (("spectrum", spectrum), ("std", std)):

@@ -359,7 +359,7 @@ class XMCDMixin:
         try:
             profile = build_domain_polar_profile(
                 angle_item.stack.data,
-                radius_item.stack.along(angle_item.stack, layers=True).data,
+                radius_item.stack_beside(angle_item.stack).along(angle_item.stack, layers=True).data,
                 periodicity=settings["periodicity"],
                 bins=settings["bins"],
                 statistic=settings["statistic"],

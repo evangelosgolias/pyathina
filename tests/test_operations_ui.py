@@ -2019,6 +2019,22 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual((operation["mean"], operation["angle_period"]), ("circular", 180.0))
         self.assertIn("circular means over 180°", self.window.statusBar().currentMessage())
 
+    def test_binning_a_map_of_numbers_says_what_its_means_are(self) -> None:
+        # The mean of 0 (none) and 2 (a positive domain) is 1, a negative one.
+        for record, says in (({"mode": "signed"}, True), (None, False)):
+            stack = ImageStack(np.tile([0.0, 2.0], (1, 4, 4)), name="domains" if record else "counts")
+            if record:
+                stack.data_array.attrs["DomainSegmentation"] = record
+            item_id = self.window.add_stack_to_experiment(stack)
+            self.window.display_experiment_item(item_id)
+            self.window._set_active_window(item_id)
+            with patch("pyathina.app_image_operations.BinningDialog") as dialog_type:
+                dialog_type.return_value.exec.return_value = QDialog.DialogCode.Accepted
+                dialog_type.return_value.factors.return_value = (1, 2, 2)
+                self.window.bin_active_image()
+            np.testing.assert_array_equal(self.window.experiment.items()[-1].stack.data, np.ones((1, 2, 4)))
+            self.assertEqual("map of numbers" in self.window.statusBar().currentMessage(), says)
+
     def test_image_binning_dialog_saves_px_dataset(self) -> None:
         stack = ImageStack(
             np.arange(4 * 6 * 8, dtype=np.float64).reshape(4, 6, 8),

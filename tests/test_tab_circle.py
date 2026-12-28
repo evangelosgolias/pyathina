@@ -7,6 +7,8 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -95,6 +97,24 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(self.press("W('so", "Tab"), ["W('source [bin]"])
         self.assertEqual(self.press('cd("ra', "Tab"), ['cd("raw data/'])
         self.assertEqual(self.press("w1[0].me", "Tab"), ["w1[0].me"])  # not known: nothing else either
+
+    def test_a_name_with_an_apostrophe_in_igor(self) -> None:
+        # It was put in quotes that ended at its apostrophe.
+        console = self.window.console
+        self.window.set_mode("igor")
+        console.push('Make/O/N=3 $"it\'s 5\\" wide" = 7')
+        line = "Print mean(it"
+        start, names = console_suggestions.igor(console, line)
+        self.assertEqual(names[0], '$"it\'s 5\\" wide"')
+        line = line[:start] + names[0] + ")"
+        stream = StringIO()
+        with redirect_stdout(stream):
+            console.push(line)
+        self.assertEqual(stream.getvalue().strip(), "7")
+        self.assertIn("WaveMax", console_suggestions.igor(console, line + " + WaveM")[1])  # and it opens no quoted name
+        # Within quotes, or in a path, it cannot be written.
+        self.assertEqual(console_suggestions.igor(console, "Print mean('it")[1], [])
+        self.assertEqual(console_suggestions.igor(console, "Print mean(root:it")[1], [])
 
     def test_igor(self) -> None:
         self.window.set_mode("igor")

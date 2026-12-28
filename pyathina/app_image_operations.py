@@ -43,6 +43,7 @@ from pyathina.image_operations import (
     fov_rotation_from_metadata,
     histogram_has_two_peaks,
     interpolation_for,
+    is_numbered_map,
     nearest_pixels_note,
     keep_every_layer_marks,
     layer_labels,
@@ -754,8 +755,13 @@ class ImageOperationsMixin:
             if period is not None
             else ""
         )
+        numbers = (
+            " It is a map of numbers, and the mean of two is that of another thing: bin the image, then make its map."
+            if is_numbered_map(item.stack)
+            else ""
+        )
         self.statusBar().showMessage(
-            f"Binned {item.name} as {saved.name} ({target_shape}{angles})."
+            f"Binned {item.name} as {saved.name} ({target_shape}{angles}).{numbers}"
         )
 
     def resample_active_image(self) -> None:

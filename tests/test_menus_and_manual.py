@@ -24,13 +24,14 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import QRectF
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QMessageBox, QTabWidget
 
 from pyathina import app_image_operations, app_stack_editing, command_search
 from pyathina.app_subject_menus import Ask, Button, Cmd, places
 from pyathina.app_window_menus import WINDOW_MENU
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import ChoiceDialog
+from pyathina.preferences import Preferences, PreferencesDialog
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -336,6 +337,17 @@ class PathTests(MenusCase):
     def test_no_text_names_a_menu_that_is_gone(self) -> None:
         gone = re.compile(r"(?<!Igor's )(?<!Igor Pro's )\b(Data|Drift|Profiles|Magnetism|STXM|Scripts|Macros|Utilities)\W* menu\b")
         self.assertEqual([f"{where}: …{text[max(0, found.start() - 30):found.end()]}" for where, text in self.texts() for found in gone.finditer(text)], [])
+
+    def test_the_manual_names_the_tabs_of_preferences(self) -> None:
+        # It spoke of six and had the check for updates in another one (2026-12-28).
+        dialog = PreferencesDialog(Preferences())
+        self.addCleanup(dispose, dialog)
+        tabs = dialog.findChild(QTabWidget)
+        page = (ROOT / "docs/how_to_display_export.rst").read_text(encoding="utf-8")
+        section = page.split("Application preferences\n---", 1)[1].split("**Apply**", 1)[0]
+        self.assertEqual(re.findall(r"^\* \*\*(.+?):\*\*", section, re.M), [tabs.tabText(index) for index in range(tabs.count())])
+        general = next(tabs.widget(index) for index in range(tabs.count()) if tabs.tabText(index) == "General")
+        self.assertTrue(general.isAncestorOf(dialog.check_updates))
 
 
 if __name__ == "__main__":

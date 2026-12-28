@@ -62,6 +62,7 @@ QUERIES = {
     "calibration": "tip:calibrate", "save": "action_save_experiment", "save as": "action_save_experiment_as", "open": "action_open_experiment",
     "import": "action_show_import", "load stack": "action_show_import", "history": "metadata", "ROI": P + "btn_draw_rectangle",
     "manual": "manual", "help": "manual", "sort by date": "tip:sort",
+    "graph": "tip:axis", "graph sliders": "linked_view", "link or unlink graph sliders": "linked_view", "same layer": "linked_view",
 }
 # With a graph in front the same words are about its spectrum.
 AT_A_GRAPH = {

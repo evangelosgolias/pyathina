@@ -138,7 +138,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "square_image": ("aspect ratio", "square pixels"),
     "info_cursor": ("pixel value", "coordinates", "readout", "value under the mouse"),
     "drawing_tools": ("scale bar", "annotate", "annotation", "text on image", "text on graph", "annotate graph", "arrow", "label", "color wheel", "rectangle", "draw"),
-    "linked_view": ("synchronize windows", "compare images", "side by side", "same zoom"),
+    "linked_view": ("synchronize windows", "compare images", "side by side", "same zoom", "same layer", "link or unlink graph sliders"),
     "overlay": (
         "transparency", "opacity", "transparent", "alpha", "compare images", "compare two images", "blink",
         "flicker", "swipe", "wipe", "fade", "blend", "crossfade", "superimpose", "difference of images", "before and after",

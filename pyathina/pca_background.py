@@ -239,8 +239,11 @@ def robust_pca_decompose(
         "converged": bool(relative_error <= stopping_tolerance),
         "relative_error": relative_error,
         "rank": int(rank),
+        # Of the values, those that are not 0: above the tolerance times the
+        # root mean square. (Times the norm, which grows with the image, a
+        # real foreground of a large image was called 0 %.)
         "sparse_fraction": float(
-            np.mean(np.abs(sparse) > stopping_tolerance * norm_data)
+            np.mean(np.abs(sparse) > stopping_tolerance * norm_data / np.sqrt(data.size))
         ),
         "lambda": float(regularization),
     }

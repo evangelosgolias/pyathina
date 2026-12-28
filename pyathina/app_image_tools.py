@@ -658,6 +658,7 @@ class ImageToolsMixin:
                 ),
                 item_path=lambda item: self.experiment.item_path(item.item_id),
                 list_names=lambda items: self.experiment.list_names(items),
+                layer_shown=self._rgb_composite_layer,
             )
             self.angle_histogram_window = window
         target = self._angle_histogram_target()

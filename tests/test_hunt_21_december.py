@@ -200,13 +200,13 @@ class CountedPixelsTests(MainWindowTestCase):
         item_id, display = self.show(ImageStack(np.stack([first, np.full((32, 32), 120.0)]), name="spin_angle"))
         display.set_frame(1)
         item = self.window.experiment.get(item_id)
-        self.assertEqual((self.window._arrow_map_unit(item, 0), self.window._arrow_map_unit(item, 1)), ("radians", "degrees"))
+        self.assertEqual((self.window._arrow_map_unit(item.stack, 0), self.window._arrow_map_unit(item.stack, 1)), ("radians", "degrees"))
         self.window.open_arrow_map_dialog()
         dialog = self.window._arrow_map_dialog_for(display)
         self.addCleanup(dialog.close)
         blocks = self.window._arrow_map_field(display, dialog.settings())
         np.testing.assert_allclose(blocks.angle, 120.0)
-        self.assertEqual(self.window._arrow_map_unit_note(item, 1), "No units: read as degrees.")
+        self.assertEqual(self.window._arrow_map_unit_note(item, display), "No units: read as degrees.")
 
 
 if __name__ == "__main__":

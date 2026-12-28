@@ -968,10 +968,14 @@ def period_text(stack: ImageStack) -> str:
     return f"{period / np.pi:g}π rad".replace("1π", "π")
 
 
-# The records of the maps whose pixels hold the number of something: of a
-# particle (Particle analysis), a kind of domain or a domain (Segment), an
-# overlap class (RGB composite).
-NUMBERED_MAP_KEYS = ("pyathina_particle_analysis", "DomainSegmentation", "pyathina_overlap_classes")
+# The mark of a dataset joined from maps whose pixels hold the number of
+# something, and the records of such maps: of a particle (Particle analysis),
+# a kind of domain or a domain (Segment), an overlap class (RGB composite).
+JOINED_NUMBERS_KEY = "pyathina_joined_numbers"
+NUMBERED_MAP_KEYS = (
+    "pyathina_particle_analysis", "DomainSegmentation", "pyathina_overlap_classes", JOINED_NUMBERS_KEY,
+)
+CLUSTER_MAP = "Cluster labels"  # the output of Spectral PCA whose pixels hold the number of a cluster
 
 
 def is_numbered_map(stack: ImageStack) -> bool:
@@ -979,7 +983,7 @@ def is_numbered_map(stack: ImageStack) -> bool:
     those of two neighbours belongs to neither, or to another thing (between
     0, background, and 2, a positive domain, lies 1, a negative one)."""
     attrs, values = stack.data_array.attrs, np.asarray(stack.data)
-    if not any(isinstance(attrs.get(key), dict) for key in NUMBERED_MAP_KEYS):
+    if attrs.get("output") != CLUSTER_MAP and not any(isinstance(attrs.get(key), dict) for key in NUMBERED_MAP_KEYS):
         return False
     # (Smoothed since, say, it holds amounts.)
     return values.dtype.kind in "iu" or bool(np.all(np.isnan(values) | (values == np.rint(values))))
@@ -3656,13 +3660,16 @@ def _in_one_unit(frames: list[dict]) -> list[dict]:
 def joined_recorded_values(stacks: Sequence[ImageStack]) -> dict[str, Any]:
     """The recorded values (:func:`_recorded_values`) of ``stacks`` for the
     metadata of the stack they make, one after the other: every layer its
-    own, as Append images gives them."""
+    own, as Append images gives them. And that its pixels hold numbers of
+    things (:func:`is_numbered_map`), when those of all do."""
     attrs: dict[str, Any] = {}
     for keys, entry in _recorded_values(stacks[0].data_array.attrs).items():
         group = attrs if len(keys) == 1 else attrs.setdefault(keys[0], {})
         group[keys[-1]] = deepcopy(entry)
     order = list(range(sum(stack.n_images for stack in stacks)))
     _join_recorded_values(attrs, stacks, order, lacking_is_none=True)
+    if all(is_numbered_map(stack) for stack in stacks):
+        attrs[JOINED_NUMBERS_KEY] = {"datasets": len(stacks)}
     return attrs
 
 

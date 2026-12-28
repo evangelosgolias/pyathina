@@ -118,6 +118,11 @@ def fit_of(stack) -> str:
     return str(last.get("fit_id") or "") if isinstance(last, dict) and last.get("operation") == "xmld_map_fit" else ""
 
 
+def bins_round(period: int, bin_width: float) -> int:
+    """How many bins of about ``bin_width`` degrees one ``period`` has."""
+    return max(1, int(round(period / bin_width)))
+
+
 def count_angles(
     angles,
     *,
@@ -135,7 +140,7 @@ def count_angles(
     width = float(bin_width)
     if not np.isfinite(width) or width <= 0.0:
         raise ValueError("The bin width must be above 0°.")
-    bins = max(1, int(round(period / width)))
+    bins = bins_round(period, width)
     given = np.asarray(angles)
     values = given.astype(np.float64)
     selected = np.isfinite(values)
@@ -564,9 +569,11 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         save_profile: Callable[[xr.DataArray, str], Any],
         item_path: Callable[[Any], str] | None = None,
         list_names: Callable[[list], list[str]] | None = None,
+        layer_shown: Callable[[Any], int] = lambda _item: 0,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Angle histogram")
+        self._layer_shown = layer_shown
         self._item_for = item_for
         self._item_path = item_path
         self._list_names = list_names or (lambda items: [str(item.name) for item in items])
@@ -740,6 +747,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             combo.currentIndexChanged.connect(self._options_changed)
         for spin in (self.spin_threshold, self.spin_bin):
             spin.valueChanged.connect(self._options_changed)
+        self.spin_bin.editingFinished.connect(self._snap_bin_width)
+        self.cmb_period.currentIndexChanged.connect(self._snap_bin_width)
         self.chk_area.toggled.connect(self._options_changed)
         for edit in (self.edit_first, self.edit_second):
             edit.editingFinished.connect(self._options_changed)
@@ -759,6 +768,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             bin_width = DEFAULT_BIN_WIDTH
         self.spin_bin.setValue(bin_width)
         self._select(self.cmb_period, settings.value(f"{key}/period", 180), int)
+        self._snap_bin_width()
         self._select(self.cmb_radius, settings.value(f"{key}/radius", "percent"), str)
         self.chk_area.setChecked(settings.value(f"{key}/area_true", False, type=bool))
         self._select(self.cmb_labels, settings.value(f"{key}/labels", "degrees"), str)
@@ -934,12 +944,18 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         if directions == self._counts_directions:
             return
         self._counts_directions = directions
-        with signals_blocked(self.cmb_period):
+        with signals_blocked(self.cmb_period, self.spin_bin):
             if directions:
                 self._select(self.cmb_period, 360, int)
             else:
                 self.cmb_period.setCurrentIndex(self.cmb_period.findData(180))
                 self._select(self.cmb_period, app_settings().value(f"{_SETTINGS_PREFIX}/period", 180), int)
+            self._snap_bin_width()
+
+    def _snap_bin_width(self, *_args) -> None:
+        """Show the bin width that is used, as the Domain Polar Plot does: a
+        whole number of bins goes round (90° in bins of 20°: 22.5°)."""
+        self.spin_bin.setValue(self.period / bins_round(self.period, self.spin_bin.value()))
 
     def _significance_of(self, stack):
         """The significance of the XMLD fit whose map ``stack`` is, or None."""
@@ -1082,6 +1098,9 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             stack = item.stack.along(scanned, layers=True).along(window.stack)
             if tuple(stack.shape2d) != tuple(shape):
                 raise LookupError(f"{item.name} has another size than the image.")
+            if layer >= stack.n_images > 1:  # another dataset of a series, or layers removed since
+                image = "this image" if counted is None else counted.name
+                raise LookupError(f"{item.name} has only {stack.n_images} layers, none for layer {layer} of {image}.")
             values = np.asarray(stack.data[layer if stack.n_images > 1 else 0])
             threshold = float(self.spin_threshold.value())
             with np.errstate(invalid="ignore"):
@@ -1346,9 +1365,9 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self._open_series(entries, f"{item.name}: angles per layer")
 
     def show_dataset_series(self) -> None:
-        """One rose per dataset selected in the Data Browser (their first
-        layers), counted as the window counts, each in its own unit, on
-        one scale."""
+        """One rose per dataset selected in the Data Browser (the layers
+        that their windows show), counted as the window counts, each in its
+        own unit, on one scale."""
         window = self.target
         selected = [item for item in self._selected_items() if item.stack is not None]
         items = [item for item in selected if not item.is_4d]
@@ -1385,13 +1404,14 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 # In the window's rows and columns: the ROI and the Only
                 # where map are places on the sample, and a dataset stored
                 # from high y to low was counted in other pixels.
-                image = np.asarray(item.stack.along(window.stack).data[0])
+                layer = self._layer_shown(item)
+                image = np.asarray(item.stack.along(window.stack).data[layer])
                 unit = self._dataset_unit(item)
                 if complex_data.is_complex(image):
                     if not window.is_complex:  # it shows no part to take
                         raise LookupError(complex_data.REAL_ONLY_MESSAGE.format(name=item.name))
                     image, unit = self._part_shown(image, window), self.unit
-                entries.append((name, self.count(image, window, 0, unit, item)))
+                entries.append((name, self.count(image, window, layer, unit, item)))
                 turned.append(self._turned_note(item.stack, item))
             shown = self.count(window.viewer.current_image, window, int(window.current_index))
         except LookupError as exc:

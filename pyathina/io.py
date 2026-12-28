@@ -686,11 +686,14 @@ _TIFF_COLORS = ("RGB", "YCBCR", "LINEAR_RAW", "CMYK")
 
 def _tiff_photometric(page) -> str:
     """What the values of a TIFF page say they are: CMYK of four inks, which
-    could be others (InkSet). Complex values are never colours, though
-    tifffile writes three or four images of them as RGB."""
+    could be others (InkSet). Complex values are never colours. Nor is RGB
+    in separate planes from tifffile (and so from scikit-image) a word of
+    who wrote the file: it calls any three or four images of a script so."""
     if page.dtype is not None and np.dtype(page.dtype).kind == "c":
         return ""
     name = str(getattr(page.photometric, "name", ""))
+    if name == "RGB" and page.planarconfig == 2 and str(page.software).startswith("tifffile"):
+        return ""
     return "CMYK" if name == "SEPARATED" and int(page.tags.valueof("InkSet", 1)) == 1 else name
 
 

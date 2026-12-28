@@ -829,7 +829,7 @@ class CommandsMixin:
             ),
             UserCommand(
                 "linked_view",
-                "Link or unlink graph sliders",
+                "Linked view: link or unlink two image windows",
                 self.toggle_linked_view,
                 "View",
                 has_active,

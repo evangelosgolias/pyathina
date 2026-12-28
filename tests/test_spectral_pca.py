@@ -179,6 +179,27 @@ class SpectralPCATests(unittest.TestCase):
             self.assertEqual(metadata["parameters"]["layers"], [0, 2, 4])
             self.assertEqual(metadata["analysis_id"], result.analysis_id)
 
+    def test_the_map_of_clusters_holds_numbers(self):
+        # Between cluster 1 and cluster 3 no pixel of cluster 2 may appear.
+        from pyathina.image_operations import is_numbered_map, resample_stack, rotate_stack
+        from pyathina.spectral_pca import SpectralClusterResult
+
+        labels = np.ones((6, 8), dtype=np.int32)
+        labels[1:5, 2:6] = 3
+        clusters = SpectralClusterResult(
+            labels, np.zeros((6, 8)), np.ones((3, 5)), np.zeros((3, 5)), np.array([32, 0, 16]), {},
+        )
+        outputs = pca_outputs(fit_spectral_pca(mixture()), 1, source_metadata={}, clusters=clusters)
+        numbers, distances = (
+            ImageStack.from_xarray(outputs[name], name=name) for name in ("Cluster labels", "Cluster distances")
+        )
+        self.assertTrue(is_numbered_map(numbers))
+        self.assertFalse(is_numbered_map(distances))
+        turned = rotate_stack(numbers, 13.0).data
+        larger = resample_stack(numbers, (1, 31, 31), method="linear", source_name="clusters").data
+        for values in (turned[np.isfinite(turned)], larger):
+            self.assertEqual(np.unique(values).tolist(), [1.0, 3.0])
+
     def test_pca_works_without_sklearn_and_clustering_explains_requirement(self):
         with patch.dict("sys.modules", {"sklearn.cluster": None}):
             result = fit_spectral_pca(mixture())

@@ -1537,7 +1537,8 @@ class ProcessingPanel(QWidget):
         measurement_layout.addWidget(self.chk_inverse_two_pi)
         self.btn_linked_view.setToolTip(
             "Link the active image window to another displayed window. "
-            "Zooming either window synchronizes the physical view; hold "
+            "Zooming either window synchronizes the physical view, and the "
+            "layers go together by their number; hold "
             "Shift while moving the mouse to mark the same axis position."
         )
         view_group = QGroupBox("Views")
