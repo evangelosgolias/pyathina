@@ -591,6 +591,8 @@ def commands(console) -> list[Callable]:
         own_shifts, own = drift.corrections_in_own_rows(result, measured_on, applied)
         if turned:
             print(drift.turned_axes_text(turned, name))
+        if other := drift.other_pixels_text(measured_on, stack.data.shape, name):
+            print(other)
         if uneven := drift.uneven_text(result, own_shifts):
             print(f"{uneven}.")
         applied_models = models if whole is None else ["translation"] * len(whole)

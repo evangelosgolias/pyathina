@@ -364,6 +364,18 @@ def _running_integral(x, values) -> np.ndarray:
     return np.concatenate([[0.0], np.cumsum(steps)])
 
 
+def weights_up_to(x: np.ndarray, end: float) -> np.ndarray:
+    """What the values at ``x`` count in their integral up to ``end``, along
+    straight lines between them: also in the step that ``end`` lies in, of
+    which only the part before it counts."""
+    widths = np.diff(x)
+    share = np.clip((end - x[:-1]) / np.where(widths > 0.0, widths, 1.0), 0.0, 1.0)  # of each step
+    weights = np.zeros(x.size)
+    weights[:-1] += widths * share * (1.0 - 0.5 * share)
+    weights[1:] += widths * 0.5 * share**2
+    return weights
+
+
 def moments(
     p: float,
     q: float,
@@ -437,7 +449,7 @@ def analyse(x, w1, w2, settings: SumRuleSettings) -> SumRuleResult:
     cumulative_xmcd = _running_integral(xs, xmcd)
     r = float(cumulative_xas[-1])
     q = float(cumulative_xmcd[-1])
-    p = float(np.interp(split, xs, cumulative_xmcd))
+    p = float(weights_up_to(xs, split) @ xmcd)
     result = SumRuleResult(
         x=x, plus=plus, minus=minus, mean=mean, background=background,
         levels=(float(levels[0]), float(levels[1])), jump=jump, split=split,

@@ -52,7 +52,7 @@ without sample; ``I₀ from`` says where it comes from:
    both give energies in one unit (meV, eV and keV are converted), they must
    agree: an I₀ recorded the other way round is reversed, one at other energies
    is refused (off by half an energy step or more, at any energy: in fine steps
-   over an edge half a fine step). So is an I₀ over binding energy for a stack over
+   over an edge half a fine step). So is one of which an energy is missing, and an I₀ over binding energy for a stack over
    kinetic energy, or the other way round.
 
 **Calculate OD** saves ``<name>_od``, with the same axes, and opens it. Where

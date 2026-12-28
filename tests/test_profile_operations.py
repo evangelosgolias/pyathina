@@ -47,6 +47,16 @@ class ProfileOperationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_angles_measured_again_at_the_only_energy(self) -> None:
+        # Of one energy the plain mean was taken: 0° for 89° and -89°, which
+        # lie 2° apart. A point elsewhere must not change it.
+        for x, angles, wanted in (
+            ([1.0, 1.0], [89.0, -89.0], 90.0), ([1.0, 1.0, 2.0], [89.0, -89.0, 20.0], 90.0), ([1.0, 1.0], [10.0, 20.0], 15.0),
+            ([1.0, 1.0], [0.0, 90.0], np.nan),  # no direction
+        ):
+            [mean] = aligned_profile_values([1.0], x, angles, period=180.0)
+            np.testing.assert_allclose(mean, wanted, atol=1e-9)
+
     def test_expression_combines_profiles_and_functions(self) -> None:
         w1 = np.array([1.0, 2.0, 3.0])
         w2 = np.array([1.0, 10.0, 100.0])

@@ -55,8 +55,9 @@ I0_SOURCE_LABELS = {
 
 def broadcast_i0(i0, shape) -> np.ndarray:
     """I₀ in the shape of a stack ``(layers, rows, columns)``: from a number,
-    a spectrum (one value per layer), an image ``(rows, columns)`` or a stack
-    of that shape."""
+    a spectrum (one value per layer, also as a stack of one pixel), an image
+    ``(rows, columns)`` or a stack of that shape. By its axes as they are: a
+    stack of 4 energies and one row is no image of 4 rows."""
     layers, rows, columns = (int(value) for value in shape)
     # No copy of a whole stack: a number or a spectrum is broadcast, and a
     # stack is read as it is (optical_density converts a layer at a time).
@@ -68,14 +69,11 @@ def broadcast_i0(i0, shape) -> np.ndarray:
     if reference.shape == (layers, rows, columns):
         return reference
     if reference.shape in ((1, rows, columns), (rows, columns)):
-        # First: an image of one row or column looks like a spectrum squeezed.
         image = np.asarray(reference, dtype=np.float64).reshape(1, rows, columns)
         return np.broadcast_to(image, (layers, rows, columns))
-    squeezed = np.asarray(np.squeeze(reference), dtype=np.float64)
-    if squeezed.ndim == 1 and squeezed.size == layers:
-        return np.broadcast_to(squeezed[:, None, None], (layers, rows, columns))
-    if squeezed.shape == (rows, columns):
-        return np.broadcast_to(squeezed[None], (layers, rows, columns))
+    if reference.shape in ((layers,), (layers, 1, 1)):
+        spectrum = np.asarray(reference, dtype=np.float64).reshape(layers, 1, 1)
+        return np.broadcast_to(spectrum, (layers, rows, columns))
     raise ValueError(
         f"I₀ has the shape {tuple(reference.shape)}; it needs one value, "
         f"{layers} values (one per layer), an image of {columns} × {rows} "
@@ -108,7 +106,8 @@ def _half_steps(layers: np.ndarray, is_energy: bool) -> np.ndarray:
         one = np.ptp(layers[start:end]) <= same
         step = min(beside[start], beside[end]) if one else float(np.percentile(steps[start : end - 1], 80))
         allowed[start:end] = min(most, 0.5 * step)
-    return np.maximum(allowed, 1e-9)
+    # (Just below: half a step off, a value is as near to the next layer.)
+    return np.maximum(allowed * (1.0 - 1e-9), 1e-9)
 
 
 def match_i0_spectrum(
@@ -117,9 +116,11 @@ def match_i0_spectrum(
     """An I₀ spectrum in the order of the stack's layers. When the spectrum
     and the stack both give energies in one unit (meV, eV, keV are converted),
     they must agree (a spectrum running the other way is reversed); otherwise
-    the values are taken in order. ValueError when the energies differ, which
-    calls the spectrum ``what``, or when its axis, by its ``name``, has binding
-    energies and the stack kinetic ones, or the other way round."""
+    the values are taken in order. ValueError, which calls the spectrum
+    ``what``, when the energies differ or one is missing (they were taken in
+    order then, also when they ran opposite ways), or when its axis, by its
+    ``name``, has binding energies and the stack kinetic ones, or the other
+    way round."""
     values = np.asarray(values, dtype=np.float64).ravel()
     z_units = str(stack.axis_units("z") or "").strip()
     units = str(units or "").strip()
@@ -131,13 +132,17 @@ def match_i0_spectrum(
     layers = np.asarray(stack.z_coords, dtype=np.float64).ravel()
     if energies.size != values.size or layers.size != values.size or layers.size < 2:
         return values
-    if not (np.all(np.isfinite(energies)) and np.all(np.isfinite(layers))):
-        return values
     unlike = unlike_energies(name, stack.axis_label("z"))
     if unlike is not None:  # equal numbers are other energies
         raise ValueError(
             f"The {what} is over {unlike[0]}, the stack over {unlike[1]}: use one over the stack's energies."
         )
+    for whose, theirs in ((f"The {what}", energies), ("The stack", layers)):
+        if not np.all(np.isfinite(theirs)):
+            raise ValueError(
+                f"{whose} has no {'value' if ev_in(z_units) is None else 'energy'} for layer "
+                f"{int(np.argmin(np.isfinite(theirs)))}: give its axis all of them first (Change Scaling…)."
+            )
     allowed = _half_steps(layers, ev_in(z_units) is not None)
     if np.all(np.abs(energies - layers) <= allowed):
         return values

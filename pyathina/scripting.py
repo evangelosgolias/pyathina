@@ -29,6 +29,7 @@ from pyathina.formatting import composed
 from pyathina.image_operations import (
     DRIFT_KEYS,
     IMAGE_OPERATIONS_METADATA_KEY,
+    SAVED_DRIFT_METADATA_KEY,
     SCRIPT_OPERATION_METADATA_KEY,
     append_operation_name,
     apply_image_filter,
@@ -36,6 +37,7 @@ from pyathina.image_operations import (
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
+    drift_of_other_size,
     forget_saved_drift,
     remove_stack_layers,
     resample_stack,
@@ -696,6 +698,11 @@ class PyAthinaSession:
         before, attrs = item.full_stack, stack.data_array.attrs
         if before is None or not any(key in attrs for key in DRIFT_KEYS):
             return
+        saved = before.data_array.attrs.get(SAVED_DRIFT_METADATA_KEY)
+        if saved is not None and attrs.get(SAVED_DRIFT_METADATA_KEY) == saved:
+            # Its own images, with rows or columns more or less (InsertPoints);
+            # not others under a name that was used before.
+            drift_of_other_size(attrs, before.data.shape, stack.data.shape)
         moved = item.item_id in self.pixels_moved
         if not moved and before.data.shape == stack.data.shape:
             axes = [

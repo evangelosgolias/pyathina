@@ -33,6 +33,7 @@ from pyathina.drift import (
     moved_before_text,
     layers_where,
     moved_as_saved,
+    other_pixels_text,
     repaired_saved_drift_transforms,
     saved_drift_in,
     saved_drift_ranks,
@@ -1312,6 +1313,7 @@ class AlignmentMixin:
             f"Applied saved drift corrections from {source.name} to {chunks}{target.name}{angles}."
             + (" Their z values run opposite ways: layers were paired by number." if opposite else "")
             + (f" {turned_axes_text(turned, source.name)}" if turned else "")
+            + (f" {other}" if (other := other_pixels_text(measured_on, target.stack.data.shape, source.name)) else "")
             + (f" {uneven}." if (uneven := uneven_text(result, applied_shifts)) else "")
             + not_saved
             + (f" {again}" if again else "")

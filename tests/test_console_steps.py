@@ -742,6 +742,26 @@ class DriftOfAnotherTests(_Console, unittest.TestCase):
         np.testing.assert_array_equal(self.data("c")[:, 8:-8, 8:-8], self.data("b1")[:, 8:-8, 8:-8])
 
 
+    def test_images_that_had_another_size_since(self) -> None:
+        # Cropped and resampled to the old size: a later correction went on
+        # from the old one, in pixels of another width.
+        for name in ("a", "b"):
+            self.experiment.add_stack(stack_of(frames(size=64), name))
+        self.line("s = Shift(a, 0, 1)")
+        for text in ("s[:, :, 8:40]", "s.isel(x=slice(8, 40))", "s[:, 4:]"):
+            with self.subTest(text):
+                self.assertEqual(self.line(f"c = {text}; r = Resample(c, 5, 64, 64); e = Shift(r, 0, 1)").count("Traceback"), 0)
+                stack = self.console.find_wave("e").full_stack
+                self.assertIsNone(drift.saved_drift_in(stack.data_array.attrs, stack.data.shape))
+                # Applied to a stack of that size it is said: the size does not tell whose pixels they are.
+                self.assertIn("cropped, binned or resampled since", self.line("d = ApplyDrift(b, r)"))
+        self.assertEqual(self.line("d = ApplyDrift(b, s)"), "")
+        self.assertEqual(self.line("d = ApplyDrift(b, c)"), "")  # (of another size: b has the old pixels)
+        # A name used again: s was never cropped.
+        self.assertEqual(self.line("c = a[:, 4:]; c = Shift(a, 0, 1); d = ApplyDrift(b, c)"), "")
+        self.assertEqual(self.line("c = s[:, 4:]; c = s; d = ApplyDrift(b, c)"), "")
+
+
 class MapsOfNumbersMovedTests(_Console, unittest.TestCase):
     def test_a_map_of_domains_gets_no_numbers_of_others(self) -> None:
         # Between 0 (none) and 2 (a positive domain) came a rim of 1, a

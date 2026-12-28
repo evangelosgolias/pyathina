@@ -62,6 +62,46 @@ def stxm_stack(name: str = "Fe_stack") -> ImageStack:
 
 
 class FunctionTests(unittest.TestCase):
+    def test_i0_of_another_shape_is_refused(self) -> None:
+        # A stack of 4 energies and one row was taken as an image of 4 rows,
+        # and an image of 3 pixels as a spectrum of 3 energies.
+        for shape in ((4, 1, 5), (4, 5, 1), (1, 1, 3), (1, 3, 1), (3, 1), (1, 3), (3, 1, 5), (3, 4, 1)):
+            with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "has the shape"):
+                broadcast_i0(np.ones(shape), (3, 4, 5))
+        for shape in ((3,), (3, 1, 1), (4, 5), (1, 4, 5), (3, 4, 5)):
+            self.assertEqual(broadcast_i0(np.ones(shape), (3, 4, 5)).shape, (3, 4, 5))
+
+    def _over(self, energies) -> ImageStack:
+        values = np.ones((len(energies), 2, 2))
+        coords = {"z": ("z", np.asarray(energies, dtype=float), {"units": "eV"})}
+        return ImageStack.from_xarray(xr.DataArray(values, dims=("z", "y", "x"), coords=coords), name="Fe")
+
+    def test_a_missing_energy_is_told(self) -> None:
+        # Nothing was compared then: an I₀ that ran the other way was not
+        # turned round.
+        nan = np.nan
+        for energies, layers, told in (
+            ([703, nan, 701, 700], [700, 701, 702, 703], "I₀ spectrum has no energy for layer 1"),
+            ([703, 702, 701, 700], [700, 701, nan, 703], "The stack has no energy for layer 2"),
+        ):
+            with self.assertRaisesRegex(ValueError, told):
+                match_i0_spectrum([1, 2, 3, 4], energies, "eV", self._over(layers))
+        # Two images at each energy: plus stays before minus.
+        pairs = self._over([700, 700, 701, 701, 702, 702])
+        np.testing.assert_array_equal(
+            match_i0_spectrum([1, 2, 3, 4, 5, 6], [702, 702, 701, 701, 700, 700], "eV", pairs), [5, 6, 3, 4, 1, 2]
+        )
+
+    def test_half_a_step_off_is_refused(self) -> None:
+        # As the manual says: it is as near to the next energy.
+        for step in (1.0, 0.1):
+            energies = 700.0 + step * np.arange(6)
+            stack = self._over(energies)
+            np.testing.assert_array_equal(match_i0_spectrum(np.arange(6), energies + 0.49 * step, "eV", stack), np.arange(6))
+            for off in (0.5, -0.5):
+                with self.assertRaisesRegex(ValueError, "energies"):
+                    match_i0_spectrum(np.arange(6), energies + off * step, "eV", stack)
+
     def test_broadcast_i0(self) -> None:
         shape = (3, 2, 4)
         self.assertTrue(np.all(broadcast_i0(5.0, shape) == 5.0))
@@ -268,6 +308,22 @@ class FunctionTests(unittest.TestCase):
 
 
 class STXMPanelTests(MainWindowTestCase):
+    def test_an_i0_stack_of_plus_and_minus_the_other_way_round(self) -> None:
+        # Two images at each energy: plus stays before minus.
+        def stack(name: str, levels, energies) -> str:
+            values = np.broadcast_to(np.asarray(levels, dtype=float)[:, None, None], (6, 4, 5)).copy()
+            coords = {"z": ("z", np.asarray(energies, dtype=float), {"units": "eV"})}
+            return self.window.add_stack_to_experiment(
+                ImageStack.from_xarray(xr.DataArray(values, dims=("z", "y", "x"), coords=coords), name=name)
+            )
+
+        levels = np.array([200.0, 400.0, 300.0, 600.0, 400.0, 800.0])
+        target = self.window.experiment.get(stack("Fe", np.full(6, 100.0), [700, 700, 701, 701, 702, 702]))
+        reference = stack("I0", levels, [702, 702, 701, 701, 700, 700])
+        with patch.object(self.window.processing, "stxm_i0_dataset_id", return_value=reference):
+            values, _record = self.window._stxm_i0_from_dataset(target)
+        np.testing.assert_array_equal(np.asarray(values)[:, 0, 0], [400, 800, 300, 600, 200, 400])
+
     def setUp(self) -> None:
         super().setUp()
         self.window._suppress_close_save_prompt = True

@@ -389,15 +389,7 @@ def pixel_moments(
     trapezoid = np.zeros(grid.size)  # weights of the whole integral
     trapezoid[:-1] += 0.5 * widths
     trapezoid[1:] += 0.5 * widths
-    right = int(np.clip(np.searchsorted(grid, split), 1, grid.size - 1))
-    t = (split - grid[right - 1]) / (grid[right] - grid[right - 1])
-    up_to = np.zeros(grid.size)  # weights of the integral up to the split
-    for index in range(right - 1):
-        up_to[index] += 0.5 * widths[index]
-        up_to[index + 1] += 0.5 * widths[index]
-    # The running integral interpolated at the split (as sum_rules.analyse).
-    up_to[right - 1] += t * 0.5 * widths[right - 1]
-    up_to[right] += t * 0.5 * widths[right - 1]
+    up_to = sr.weights_up_to(grid, split)
 
     _layers, rows, columns = first.shape
     pixels = rows * columns

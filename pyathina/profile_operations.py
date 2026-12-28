@@ -599,7 +599,7 @@ def aligned_profile_values(
     source_y = np.bincount(inverse, weights=profile_y[placed], minlength=source_x.size) / counts
     values = np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
     period = _period_of(profile_y, period)
-    if period is None or source_x.size < 2:
+    if period is None:
         return values
     from pyathina.image_operations import mean_direction
 
@@ -612,6 +612,8 @@ def aligned_profile_values(
         )
         source_y = np.where(counts > 1, mean_direction(c, s, period, positive=positive), source_y)
         values = np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
+    if source_x.size < 2:
+        return values
     # Only where the two neighbours are on both sides of the fold.
     after = np.clip(np.searchsorted(source_x, x), 1, source_x.size - 1)
     low, high = source_y[after - 1], source_y[after]

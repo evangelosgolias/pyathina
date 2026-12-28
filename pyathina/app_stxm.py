@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
-from pyathina.models import ImageStack, ev_in, layers_turned_round
+from pyathina.models import ImageStack, ev_in
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import (
     STXM_METADATA_KEY,
@@ -55,10 +55,16 @@ class STXMMixin:
             # turned round where it was scanned the other way (a field).
             units = str(reference.stack.axis_units("z") or "").strip()
             turned = reference.stack.along(target.stack, layers=not ev_in(units))
-            order = np.arange(turned.n_images)
+            in_order = np.arange(turned.n_images)
+            order = in_order
             if ev_in(units):
-                order = match_i0_spectrum(order, turned.z_coords, units, target.stack, "I₀ stack", name=turned.axis_label("z"))
-            values = turned.data if order[0] == 0 else turned.data[layers_turned_round(turned.z_coords, units)]
+                order = match_i0_spectrum(order, turned.z_coords, units, target.stack, "I₀ stack", name=turned.axis_label("z")).astype(int)
+            if np.array_equal(order, in_order):
+                values = turned.data
+            elif np.array_equal(order, in_order[::-1]):
+                values = turned.data[::-1]  # (not copied)
+            else:
+                values = turned.data[order]
         else:
             raise ValueError(f"{reference.name} cannot give I₀.")
         record = {

@@ -33,6 +33,7 @@ from pyathina.image_operations import (
     bin_stack,
     crop_stack_to_roi,
     insert_stack_data,
+    resample_stack,
     rotate_axes,
     rotate_stack,
 )
@@ -1569,6 +1570,16 @@ class DriftCorrectionTests(MainWindowTestCase):
         for name, change in (
             ("cropped", lambda stack: crop_stack_to_roi(stack, (4, 4, 40, 40), source_name="plus")),
             ("binned", lambda stack: bin_stack(stack, (1, 2, 2), source_name="plus")),
+            # Their old size again, with other pixels.
+            ("cropped and resampled", lambda stack: resample_stack(
+                crop_stack_to_roi(stack, (4, 4, 40, 40), source_name="plus"), stack.data.shape, source_name="plus",
+            )),
+            ("binned and resampled", lambda stack: resample_stack(
+                bin_stack(stack, (1, 2, 2), source_name="plus"), stack.data.shape, source_name="plus",
+            )),
+            ("finer and back", lambda stack: resample_stack(
+                resample_stack(stack, (3, 90, 90), source_name="plus"), stack.data.shape, source_name="plus",
+            )),
             ("turned", lambda stack: rotate_axes(stack, "YXZ")),
             ("turned round", lambda stack: rotate_stack(stack, 180)),
             ("appended", lambda stack: insert_stack_data(

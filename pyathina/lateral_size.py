@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from pyathina.image_operations import drift_of_other_size
 from pyathina.models import ImageStack, falls
 
 START, END, BOTH = "start", "end", "both"
@@ -100,4 +101,5 @@ def crop_laterally(stack: ImageStack, crop: LateralCrop) -> ImageStack:
         x=slice(x_start, nx - x_end),
         y=slice(y_start, ny - y_end),
     ).copy(deep=True)
+    drift_of_other_size(result.attrs, da.shape, result.shape)
     return ImageStack.from_xarray(result, name=stack.name, source_path=stack.source_path)

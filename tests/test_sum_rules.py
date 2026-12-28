@@ -234,6 +234,17 @@ class EdgeStepTests(unittest.TestCase):
 
 
 class SumRuleTests(unittest.TestCase):
+    def test_the_integral_up_to_a_split_between_two_energies(self) -> None:
+        # The step that the split lies in counted by its share of the whole
+        # step, as if the signal were the same all over it.
+        x = np.array([0.0, 1.0, 3.0, 4.0, 4.5])
+        values = np.array([0.0, 2.0, -1.0, 5.0, 1.0])
+        fine = np.linspace(0.0, 4.5, 450_001)
+        for end in (-1.0, 0.0, 0.3, 1.0, 1.7, 2.9, 3.0, 4.2, 4.5, 9.0):
+            inside = fine <= end + 1e-9
+            wanted = np.trapezoid(np.interp(fine[inside], x, values), fine[inside]) if inside.sum() > 1 else 0.0
+            self.assertAlmostEqual(float(sr.weights_up_to(x, end) @ values), wanted, places=4)
+
     def test_the_formulas(self) -> None:
         moments = sr.moments(P, Q, R, holes=3.39)
         self.assertAlmostEqual(moments["orbital"], -4.0 / 3.0 * Q * 3.39 / R)
@@ -581,6 +592,17 @@ class WindowTests(unittest.TestCase):
     def tearDown(self) -> None:
         dispose(self.window)
         app_settings().remove("sum_rules")
+
+    def test_p_lies_on_the_drawn_integral(self) -> None:
+        window = self.window
+        x = window.result.xs
+        at = int(np.searchsorted(x, 714.0))
+        for split in (x[at], 0.7 * x[at] + 0.3 * x[at + 1]):
+            window.settings.split = float(split)
+            window.refresh()
+            drawn_x, drawn_y = window.curve_cum_xmcd.getData()
+            self.assertAlmostEqual(window.result.split, split)
+            self.assertAlmostEqual(float(np.interp(split, drawn_x, drawn_y)), window.result.p, places=12)
 
     def test_the_spectra_get_their_edges_element_and_moments(self) -> None:
         window = self.window

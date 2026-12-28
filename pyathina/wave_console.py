@@ -65,6 +65,7 @@ from pyathina.image_operations import (
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
+    drift_of_other_size,
     energy_per_pixel_to_new_pixels,
     rearrange_layers,
     remove_stack_layers,
@@ -1024,6 +1025,7 @@ class Wave(NDArrayOperatorsMixin):
                 part._take_layers(self, layers.tolist())
             if "t" in self._da.dims or any(name in self._da.attrs for name in DRIFT_KEYS):
                 part._drop_drift_of_others(self._da, key)
+                part._mark_other_size(self._da)
             apart = _pixels_apart(self._da, key)
             part._widths = self._widths[0] * apart[0], self._widths[1] * apart[1]
         else:
@@ -1059,6 +1061,15 @@ class Wave(NDArrayOperatorsMixin):
             self._da.attrs = without_drift_of_others(
                 dict(self._da.attrs), None if turned else int(chunk[0]) if len(chunk) == 1 else -1
             )
+
+    def _mark_other_size(self, whole: xr.DataArray) -> None:
+        """A part of the rows or columns of ``whole``, or more of them: the
+        saved drift corrections are of the pixels as they were."""
+        sizes = [tuple(one.sizes.get(axis, 0) for axis in "yx") for one in (whole, self._da)]
+        if sizes[0] != sizes[1] and any(name in self._da.attrs for name in DRIFT_KEYS):
+            self._da = self._da.copy(deep=False)
+            self._da.attrs = dict(self._da.attrs)
+            drift_of_other_size(self._da.attrs, *sizes)
 
     def _selected(self, name: str, data: xr.DataArray, /, *args, **kwargs):
         """What xarray's method ``name`` picks or makes of the layers and
@@ -1130,6 +1141,7 @@ class Wave(NDArrayOperatorsMixin):
                 own = int(chunks[0]) if chunks.size == 1 and float(chunks[0]).is_integer() else -1
                 part._da = part._da.copy(deep=False)
                 part._da.attrs = without_drift_of_others(dict(part._da.attrs), own)
+        part._mark_other_size(self._da)
         return part
 
     def _picked(self, key):

@@ -1822,6 +1822,7 @@ def bin_stack(
             ],
         )
     attrs = energy_per_pixel_to_new_pixels(attrs, x_factor, y_factor)
+    drift_of_other_size(attrs, da.shape, binned.shape)
 
     result = xr.DataArray(
         binned,
@@ -3240,6 +3241,7 @@ def resample_stack(
             f"{source_name} resampled z[{index}]"
             for index in range(target[0])
         ]
+    drift_of_other_size(attrs, source_shape, target)
     # The first and last pixel stay where they are: so many steps for so many.
     along_y, along_x = (
         (source_shape[index] - 1) / (target[index] - 1) if target[index] > 1 else 1.0
@@ -3509,6 +3511,7 @@ def crop_stack_to_roi(
         n_images=stack.n_images,
         source_name=source_name,
     )
+    drift_of_other_size(result.attrs, da.shape, result.shape)
     return ImageStack.from_xarray(
         result,
         name=stack.name,
@@ -3521,6 +3524,7 @@ DRIFT_KEYS = ("alignment_shifts", "alignment_transforms", "alignment_models", SA
 # In the metadata of data that drift corrections moved, or may have moved,
 # which are not known in its rows, columns and layers as they are now.
 DRIFT_NOT_KNOWN = "pyathina_drift_not_known"
+OTHER_SIZE_SINCE = "other_size_since"  # in the saved corrections: drift_of_other_size
 
 
 def start_without_drift(attrs: dict) -> None:
@@ -3537,6 +3541,17 @@ def forget_saved_drift(attrs: dict) -> None:
     if it were."""
     if any([attrs.pop(key, None) is not None for key in DRIFT_KEYS]):
         attrs[DRIFT_NOT_KNOWN] = True
+
+
+def drift_of_other_size(attrs: dict, before, after) -> None:
+    """The images of ``attrs`` have other rows and columns now (``after``, the
+    shape was ``before``). The saved drift corrections stay those of the images
+    as they were, for a partner stack of that size; but a later correction does
+    not go on from them, also not when the images get the old size again: their
+    pixels are others."""
+    saved = attrs.get(SAVED_DRIFT_METADATA_KEY)
+    if tuple(before[-2:]) != tuple(after[-2:]) and isinstance(saved, dict):
+        attrs[SAVED_DRIFT_METADATA_KEY] = {**saved, OTHER_SIZE_SINCE: True}
 
 
 def _saved_drift_on_layers(saved, indices: list[int], n_images: int):

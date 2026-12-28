@@ -19,6 +19,7 @@ from pyathina.image_frame import _own_chunks
 from pyathina.image_operations import (
     DRIFT_KEYS,
     DRIFT_NOT_KNOWN,
+    OTHER_SIZE_SINCE,
     IMAGE_OPERATIONS_METADATA_KEY,
     forget_saved_drift,
     moved_by_nearest_pixels,
@@ -308,6 +309,18 @@ def turned_axes_text(axes: list[str], name: str) -> str:
     return f"{axis} {'run' if len(axes) > 1 else 'runs'} the other way than in {name}: the shifts along {axis} were turned round."
 
 
+def other_pixels_text(measured_on: ImageStack | None, shape, name: str) -> str:
+    """A sentence where ``name`` was cropped, binned or resampled after its
+    drift correction and has the size of the images (``shape``) again that are
+    moved by it: whether these are the pixels of then, the size does not tell."""
+    if measured_on is None or measured_on.shape2d != tuple(shape[-2:]):
+        return ""
+    saved = saved_drift_in(measured_on.data_array.attrs, measured_on.data.shape) or {}
+    if not saved.get(OTHER_SIZE_SINCE):
+        return ""
+    return f"{name} was cropped, binned or resampled since: the shifts are in the pixels it had before."
+
+
 def corrections_in_own_rows(stack: ImageStack, measured_on: ImageStack | None, transforms) -> tuple:
     """(shifts, matrices) of the corrections ``measured_on`` got, in the rows
     and columns of ``stack``, which :func:`moved_as_saved` moved by them: what
@@ -333,10 +346,10 @@ def composed_saved_drift(
     corrected again by ``transforms``, as one matrix per layer: Apply saved
     then moves a partner stack as all the corrections together moved this
     one (it moved it by the last only). None without earlier corrections of
-    these layers and this image size.
+    these layers and these pixels.
     apply_warp takes each output pixel from the input at matrix · position,
     so the earlier correction's matrix comes first: previous @ new."""
-    if not isinstance(previous, dict):
+    if not isinstance(previous, dict) or previous.get(OTHER_SIZE_SINCE):
         return None
     shape = tuple(int(value) for value in shape)
     saved_shape = previous.get("source_shape")
