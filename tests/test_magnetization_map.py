@@ -481,7 +481,8 @@ class CommandTests(unittest.TestCase):
         np.testing.assert_array_equal(stack.z_coords, (0, 120, 240))
         self.assertEqual(stack.axis_units("z"), "deg")
         self.assertEqual(turn_left(stack), (20.0, True))  # how the images lie is known, as after Make Stack
-        self.assertEqual(self.line("t = MakeStack([p2, s])"), "")
+        # (An image that has no direction: those of s are lost, and it is said.)
+        self.assertIn("its layers only numbered: the z axes are not all z (deg)", self.line("t = MakeStack([p2, s])"))
         self.assertEqual(self.line('u = MakeStack(s, [10, 130, 250], "deg")'), "")  # one stack gets other values
         np.testing.assert_array_equal(self.dataset("u").z_coords, (10, 130, 250))
         self.assertEqual(turn_left(self.dataset("u")), (20.0, True))

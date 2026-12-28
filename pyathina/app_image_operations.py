@@ -34,6 +34,7 @@ from pyathina.image_operations import (
     apply_image_filter,
     average_stack,
     bin_stack,
+    by_number_note,
     centre_stack_histograms,
     circular_mean_record,
     dark_flat_note,
@@ -912,7 +913,8 @@ class ImageOperationsMixin:
         )
         # (One of the two tells what is dark in the image divided by.)
         dark = left_out.dark_note(percent) or dark_flat_note(reference.stack, reference.name)
-        self.statusBar().showMessage(f"Normalised {item.name} by {reference.name} as {saved.name}{dark}.")
+        apart = by_number_note(item.stack, reference.stack, (item.name, reference.name))
+        self.statusBar().showMessage(f"Normalised {item.name} by {reference.name} as {saved.name}{dark}.{apart}")
 
     @staticmethod
     def _values_by_layer(values, axis, reference: ExperimentItem, item: ExperimentItem, what: str) -> np.ndarray:
@@ -1092,6 +1094,7 @@ class ImageOperationsMixin:
         self.statusBar().showMessage(
             f"Normalised {item.name} by {reference.name} ({used}) as "
             f"{saved.name}."
+            f"{by_number_note(item.stack, reference.stack, (item.name, reference.name), layers=layers is None)}"
         )
 
     def centre_active_histogram(self) -> None:

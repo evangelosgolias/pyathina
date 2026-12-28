@@ -33,6 +33,7 @@ from pyathina.image_operations import (
     angle_period,
     angles_wrap,
     append_operation_name,
+    by_number_note,
     forget_saved_drift,
     interpolation_for,
     is_numbered_map,
@@ -40,6 +41,7 @@ from pyathina.image_operations import (
     normalize_stack_by_image,
     normalize_stack_by_line,
     normalize_stack_by_stack,
+    only_numbered_note,
     period_record,
     remove_background,
     remove_background_by_flattening,
@@ -59,6 +61,7 @@ from pyathina.io import (
     load_h5_file,
     load_stack_auto,
     load_stacks_from_files,
+    loaded_files,
     reading_error,
     stack_name_from_pattern,
     with_files_read_along,
@@ -221,7 +224,7 @@ def _turned(data: ImageStack | xr.DataArray) -> str:
 
 def _files_of(stack: ImageStack, paths: list[Path]) -> list[Path]:
     """The files of a stack, in the order of its layers."""
-    return [Path(str(path)) for path in stack.data_array.attrs.get("source_files", ())] or paths
+    return [Path(path) for path in loaded_files(stack.data_array.attrs)] or paths
 
 
 def _for_all_files(paths: list[Path], part, profile) -> dict | None:
@@ -733,6 +736,7 @@ def commands(console) -> list[Callable]:
             )))
             if percent:
                 print(left_out.dark_text(percent))
+            say_by_number(wave, by)
             return with_step(
                 result, wave, "normalise_by_image", "normalize_stack_by_image", others=(by,), reference=operand(by),
                 **left_out.dark_record(percent),
@@ -743,10 +747,19 @@ def commands(console) -> list[Callable]:
             wave, "Normalise",
             every_chunk(lambda stack: normalize_stack_by_stack(stack, reference, layers=layers)),
         )
+        say_by_number(wave, by, layers=layers is None)
         return with_step(
             result, wave, "normalise_by_stack", "normalize_stack_by_stack", others=(by,),
             reference=operand(by), reference_layers=list(layers) if isinstance(layers, tuple) else layers,
         )
+
+    def say_by_number(wave, by, *, layers: bool = True) -> None:
+        """As the window's status line: that the axes say something else."""
+        stacks = [console._stack_of(one) for one in (wave, by)]
+        names = (wave.name or "the first", by.name or "the second")
+        said = by_number_note(*(one.chunk(0) if one.is_4d else one for one in stacks), names, layers=layers)
+        if said:
+            print(said.strip())
 
     def one_a_layer(wave, by) -> np.ndarray:
         """The numbers to divide each layer by: a spectrum's by energy, as
@@ -886,6 +899,7 @@ def commands(console) -> list[Callable]:
         ))
         if percent:
             print(left_out.dark_text(percent))
+        say_by_number(first, second)
         if np.min(factor) > 0 and (count := beyond_one(result)):
             print(beyond_one_text(count, result.data_array.size))
         wave = Wave(first._own(), name=f"{first.name or 'w1'}_xmcd", item_id=first.item_id)._made_of(first, second)
@@ -911,6 +925,7 @@ def commands(console) -> list[Callable]:
                 stack, b.chunk(next(numbers)) if b.is_4d else b, expression=str(text)
             ), progress=progress
         ))
+        say_by_number(w1, second)
         wave = Wave(w1._own(), name=f"{w1.name or 'w1'}_calc", item_id=w1.item_id)._made_of(w1, second)
         return with_step(
             result, wave, "image_calculation", "calculate_image_expression_stack", factor=1.0, formula=str(text),
@@ -1009,6 +1024,8 @@ def commands(console) -> list[Callable]:
             stack = ImageStack.from_xarray(stack.data_array.assign_coords(z=z), name=stack.name, source_path=stack.source_path)
         elif unit:
             raise ValueError("MakeStack: a unit needs the values it belongs to, MakeStack([a, b], [0, 90], \"deg\").")
+        elif note := only_numbered_note([item.stack for item in items]):
+            print(f"MakeStack: {note.removeprefix(', ')}.")
         sources = {f"image {number + 1}": operand(wave) for number, wave in enumerate(waves)}
         known = stack.data_array.attrs.get(STACKED_IMAGE_SOURCES_METADATA_KEY) if len(items) > 1 else None
         for entry in known or ():  # which dataset each was: that experiment is gone
@@ -1058,7 +1075,7 @@ def commands(console) -> list[Callable]:
             if given is not None and np.shape(given)[-1:] != (len(found),):
                 raise ValueError(f"Stitch: {name} needs a number for each of the {len(found)} pieces.")
         from pyathina.layer_places import layers_record
-        from pyathina.stitching import map_of, record_of
+        from pyathina.stitching import energies_note, map_of, record_of
 
         spline = _spline(order)
         names = [f"layer {layer}" for layer in layers] if one else [wave.name or f"image {n + 1}" for n, wave in enumerate(waves)]
@@ -1066,6 +1083,8 @@ def commands(console) -> list[Callable]:
             print("Stitch: complex values: the amplitude.")
         settings = dict(factors=factors, offsets=offsets, blend=str(blend), order=spline, origin=origin, without_rim=bool(without_rim))
         result = session.long_work("Stitch", lambda progress: map_of(found, layers, places, names, **settings, progress=progress))
+        if layers is None and (note := energies_note(found, names)):
+            print(f"Stitch:{note}")
         sources = {f"image {number + 1}": operand(wave) for number, wave in enumerate(waves)}
         first = waves[0]
         wave = Wave(first._own(), name=f"{first.name or 'image'}_map", item_id=first.item_id)._made_of(*waves)

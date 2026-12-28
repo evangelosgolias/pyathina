@@ -219,6 +219,7 @@ def remove_chunks(stack: ImageStack, indices: Sequence[int]) -> ImageStack:
         "operation": "remove_chunks",
         "removed_chunks": removed,
         "removed_t_values": _t_values(stack, removed),
+        **({"value_left": _t_values(stack, keep)[0]} if len(keep) == 1 else {}),
     }
     result.data_array.attrs[CHUNKS_METADATA_KEY] = history
     return result
@@ -255,7 +256,9 @@ def swap_z_and_t(stack: ImageStack) -> ImageStack:
         name=da.name,
     )
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
-    return _with_record(result, {"operation": "swap_z_and_t"})
+    # Of one layer the result has no axis that tells which it was.
+    left = {"value_left": float(z_coord.values[0])} if stack.n_images == 1 else {}
+    return _with_record(result, {"operation": "swap_z_and_t", **left})
 
 
 def reduce_chunks(

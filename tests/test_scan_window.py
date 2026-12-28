@@ -2032,6 +2032,9 @@ class PreviewTests(ScanCase):
 
         for attrs, said in (
             ({"FOV": entry(10.0, "um"), "Camera Exposure": entry(0.5, "s"), "Start Voltage": entry(2.2000000476, "V")}, "10 µm, 0.5 s, start voltage 2.2 V"),
+            # As the header has them, in single precision: four digits made two images of a scan alike.
+            ({"Start Voltage": entry(float(np.float32(148.35)), "V")}, "start voltage 148.35 V"),
+            ({"Start Voltage": entry(float(np.float32(1000.35)), "V")}, "start voltage 1000.35 V"),
             ({"FOV": entry("LEEM"), "Start Voltage": entry(None, "V")}, "LEEM"), ({}, ""), ({"FOV": "5 um"}, ""),
         ):
             self.assertEqual(header_text(attrs), said)

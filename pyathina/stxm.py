@@ -35,7 +35,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.energy_calibration import unlike_energies
-from pyathina.models import SAME_ENERGY, ImageStack, ev_in, layers_turned_round, unit_scale
+from pyathina.models import SAME_ENERGY, ImageStack, ev_in, layers_turned_round, paired_by_values, unit_scale
 
 STXM_METADATA_KEY = "pyathina_stxm"
 OD_KIND = "optical density"
@@ -152,6 +152,39 @@ def match_i0_spectrum(
         f"{layers[apart]:.6g} {z_units}): use one recorded at the stack's "
         f"{'values' if ev_in(z_units) is None else 'energies'}."
     )
+
+
+def energies_apart(energies, units: str, others, other_units: str, names, what: str = "layer") -> str:
+    """Where two energy scans that are put together by number, ``others`` in
+    the order in which they are taken, are not at one energy by the measure of
+    :func:`match_i0_spectrum`: "layer 7 is at 707 eV in plus and at 708 eV in
+    minus". "" where they agree or their axes do not tell: other quantities
+    (times are never the same twice), one energy measured again and again (as
+    images before an edge, to divide those at it by), other lengths."""
+    if ev_in(units) is None or ev_in(other_units) is None:
+        return ""
+    here, given = (np.asarray(values, dtype=np.float64).ravel() for values in (energies, others))
+    there = given * unit_scale(other_units, units)
+    if here.size != there.size or not (paired_by_values(here, units) and paired_by_values(there, units)):
+        return ""
+    apart = np.abs(there - here) > _half_steps(here, True)
+    if not apart.any():
+        return ""
+    first = int(np.argmax(apart))  # (where an image was lost, not the widest step after it)
+    return (
+        f"{what} {first} is at {here[first]:.6g} {units} in {names[0]} "
+        f"and at {given[first]:.6g} {other_units} in {names[1]}"
+    )
+
+
+def layers_apart(stack: ImageStack, other: ImageStack, names) -> str:
+    """:func:`energies_apart` of the layers of two stacks as
+    ImageStack.along(layers=True) puts them together. (Binding and kinetic
+    energies are other numbers in one scan: those do not tell.)"""
+    if unlike_energies(stack.axis_label("z"), other.axis_label("z")) is not None:
+        return ""
+    there = other.z_coords[other.layers_along(stack)]
+    return energies_apart(stack.z_coords, stack.axis_units("z"), there, other.axis_units("z"), names)
 
 
 def optical_density(intensity, i0) -> tuple[np.ndarray, int]:

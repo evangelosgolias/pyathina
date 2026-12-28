@@ -286,6 +286,8 @@ Command line
   ``Undo``.
 * Execution stops at the first error, as in Igor. An error is
   printed as ``error: …``.
+  An operation on several waves (``Sort energy, energy, signal``) that
+  refuses one of them changes none.
 * ``Print`` writes numbers with six significant digits after two spaces
   (``  0.333333``); ``Print/D`` gives 15 digits; waves print as
   ``  w[0]= {1,2,3}``.

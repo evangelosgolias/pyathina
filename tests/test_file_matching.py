@@ -11,6 +11,7 @@ import tifffile
 from pyathina.io import (
     filename_pattern_regex,
     find_files_matching,
+    in_name_order,
     load_stacks_from_files,
     stack_name_from_pattern,
     with_files_read_along,
@@ -62,6 +63,42 @@ class FilenamePatternTests(unittest.TestCase):
             for files in (paths, find_files_matching(self.root, name.format("*"))):
                 stack = load_stacks_from_files(files)
                 self.assertEqual(np.asarray(stack.data)[:, 0, 0].tolist(), list(values))
+
+    def test_the_first_of_a_series_may_have_no_number(self) -> None:
+        # The name was sorted with its ending, and "w1" comes before "w.": the
+        # first image was the last layer, and an XMCD changed its sign.
+        for names in (
+            ("w.tif", "w1.tif", "w2.tif", "w10.tif"), ("Co.tif", "Co 2.tif", "Co 3.tif"), ("b.tif", "b (1).tif", "b (2).tif"),
+            ("T.tif", "T=-1.5.tif", "T=-0.5.tif", "T=1.tif"),
+        ):
+            with self.subTest(names[0]), tempfile.TemporaryDirectory() as folder:
+                paths = [Path(folder) / name for name in names]
+                for number, path in enumerate(paths):
+                    tifffile.imwrite(path, np.full((4, 4), number, np.float32))
+                for files in (paths[::-1], find_files_matching(folder, f"{names[0][0]}*.tif")):
+                    stack = load_stacks_from_files(files)
+                    self.assertEqual(np.asarray(stack.data)[:, 0, 0].tolist(), list(range(len(names))))
+
+    def test_names_that_differ_only_in_their_ending_stay_together(self) -> None:
+        names = ["w.dat", "w.tif", "w1.dat", "w1.tif", "w2.dat", "w10.tif"]
+        self.assertEqual([path.name for path in in_name_order(reversed(names))], names)
+
+    def test_the_rest_of_a_number_is_no_ending(self) -> None:
+        # Folders of a macro's list of files, and files that are counted at
+        # their end: ".25" was compared as text, and -0.25 came before -0.5.
+        for names in (
+            ["T=-0.5", "T=-0.25", "T=0.25"], ["run 1.9", "run 1.10", "run 1.11"], ["s.1", "s.2", "s.10"],
+            ["run 700.25", "run 700.5", "run 701"],
+        ):
+            with self.subTest(names[0]):
+                self.assertEqual([path.name for path in in_name_order(reversed(names))], names)
+
+    def test_a_folder_has_no_ending(self) -> None:
+        names = ["run 700.25/a.dat", "run 700.5/a.dat", "run 700.5/a1.dat"]
+        for name in names:
+            (self.root / name).parent.mkdir(exist_ok=True)
+            (self.root / name).write_bytes(b"x")
+        self.assertEqual(self.names(find_files_matching(self.root, "a*.dat", include_subfolders=True)), names)
 
     def test_subfolders_come_after_the_folder_itself(self) -> None:
         self.assertEqual(

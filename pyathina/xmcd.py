@@ -215,11 +215,10 @@ def calculate_xmcd_stack(
     below so many % of its median light (:func:`without_light`), each layer by
     itself; ``left_out`` takes how many pixels that are, layer by layer.
     ``progress(done, total)`` is told before each and may raise to cancel."""
-    if w1.data.shape != w2.data.shape:
-        raise ValueError("w1 and w2 must have identical dimensions.")
+    beside = _w2_beside(w1, w2)
     first = np.asarray(w1.data, dtype=np.float64)
     factors = np.asarray(factor, dtype=np.float64)  # one for all layers, or one for each
-    second = factors.reshape(-1, 1, 1) * np.asarray(w2.along(w1, layers=True).data, dtype=np.float64)
+    second = factors.reshape(-1, 1, 1) * np.asarray(beside.data, dtype=np.float64)
     denominator = first + second
     result = np.full(first.shape, np.nan, dtype=np.float64)
     np.divide(
@@ -308,6 +307,16 @@ def _error_of_mean(values: np.ndarray, both: np.ndarray) -> float:
     return alone * float(np.sqrt(max(1.0, 1.0 + shared / own)))
 
 
+def _w2_beside(w1: ImageStack, w2: ImageStack) -> ImageStack:
+    """w2 in the order of w1's axes, to be compared with it pixel by pixel.
+    ValueError where the two are of other sizes. (Of other energies, it is
+    said and not refused: those of the two helicities are often read back some
+    0.1 eV apart: image_operations.by_number_note.)"""
+    if w1.data.shape != w2.data.shape:
+        raise ValueError("w1 and w2 must have identical dimensions.")
+    return w2.along(w1, layers=True)
+
+
 def factors_for_zero(w1: ImageStack, w2: ImageStack, region, *, left_out: np.ndarray | None = None) -> list[float]:
     """The factors of :func:`factors_and_errors`."""
     return [factor for factor, _error in factors_and_errors(w1, w2, region, left_out=left_out)]
@@ -322,13 +331,11 @@ def factors_and_errors(
     photon flux, which is the same all over the image; not for light that is
     uneven across it. ``left_out``: pixels of the image that do not count."""
     x, y, width, height = (int(value) for value in region)
-    if w1.data.shape != w2.data.shape:
-        raise ValueError("w1 and w2 must have identical dimensions.")
+    second = _w2_beside(w1, w2)
     rows, columns = w1.shape2d
     if width < 1 or height < 1 or x < 0 or y < 0 or x + width > columns or y + height > rows:
         raise ValueError(f"The region {(x, y, width, height)} is not inside the image of {columns} × {rows} pixels.")
     inside = np.s_[y:y + height, x:x + width]
-    second = w2.along(w1, layers=True)
     factors = []
     for layer in range(w1.n_images):
         of = f"layer {layer}: " if w1.n_images > 1 else ""
@@ -1936,13 +1943,15 @@ class InteractiveXMCDWindow(QMainWindow):
     def _place_zero_roi(self) -> None:
         if self._zero_roi is not None:
             # (Not over a result that was turned by itself: it is a place of w1.)
-            as_w1 = self._result is None or all(
-                np.array_equal(getattr(self._result, axis), getattr(self._w1, axis)) for axis in ("x_coords", "y_coords")
-            ) and not self._turned_by_itself()
+            as_w1 = self._result is None or self._lies_as_w1(self._result)
             self._zero_roi.setVisible(self.chk_zero.isChecked() and not self._aligning and as_w1)
 
-    def _turned_by_itself(self) -> bool:
-        return any(record.get("operation") == "rotate_axes" for record in history_in(self._result.data_array.attrs))
+    def _lies_as_w1(self, result: ImageStack) -> bool:
+        """Whether the pixels of a result are those of w1: it was neither
+        cropped nor turned by itself."""
+        return all(
+            np.array_equal(getattr(result, axis), getattr(self._w1, axis)) for axis in ("x_coords", "y_coords")
+        ) and not any(record.get("operation") == "rotate_axes" for record in history_in(result.data_array.attrs))
 
     def _outside_w2(self) -> np.ndarray | None:
         """The pixels that no pixel of w2 lies on, once it was moved or warped:
@@ -2302,6 +2311,14 @@ class InteractiveXMCDWindow(QMainWindow):
             area_mask(self.viewer.selection_geometry(), stack.x_coords, stack.y_coords)
         ]
 
+    def _counted_of(self, result: ImageStack) -> np.ndarray:
+        """The same of a result, without the pixels that no pixel of w2 lies
+        on. (One that was cropped or turned by itself has others.)"""
+        values, outside = np.asarray(result.data[0], dtype=np.float64), self._outside_w2()
+        if outside is not None and self._lies_as_w1(result):
+            values = np.where(outside, np.nan, values)
+        return self._counted(values, result)
+
     @staticmethod
     def _summary(values: np.ndarray) -> dict[str, float | int]:
         finite = np.asarray(values, dtype=np.float64)
@@ -2340,7 +2357,7 @@ class InteractiveXMCDWindow(QMainWindow):
             both &= ~outside
         w1 = self._counted(np.where(both, first, np.nan), self._w1)
         w2 = self.factor * self._counted(np.where(both, second, np.nan), self._w1)
-        xmcd = self._counted(self._result.data[0], self._result)
+        xmcd = self._counted_of(self._result)
         w1_summary = self._summary(w1)
         w2_summary = self._summary(w2)
         xmcd_summary = self._summary(xmcd)
@@ -2878,12 +2895,10 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         )
 
     def statistics(self) -> dict:
-        result = self._counted(self._result.data[0], self._result)
+        result = self._counted_of(self._result)
         second_result = None
         if self._second_operation_enabled() and self._second_result is not None:
-            second_result = self._summary(
-                self._counted(self._second_result.data[0], self._second_result)
-            )
+            second_result = self._summary(self._counted_of(self._second_result))
         return {
             **self._statistics_scope(),
             "formula": self.expression,

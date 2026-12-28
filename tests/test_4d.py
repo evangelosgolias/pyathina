@@ -1370,6 +1370,22 @@ class AppUITests(MainWindowTestCase):
         self.window.reduce_active_chunks("sum")
         np.testing.assert_allclose(self.items_named("hs_tsum")[0].full_stack.data, hyper().sum(axis=0))
 
+    def test_split_without_the_memory_leaves_no_folder(self) -> None:
+        real, calls = chunks.extract_chunks, []
+
+        def second(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise MemoryError("Unable to allocate 1 GiB")
+            return real(*args, **kwargs)
+
+        with patch("pyathina.chunks.extract_chunks", second), self.assertRaises(MemoryError):
+            self.window.split_active_chunks_to_folder()
+        names = lambda: [folder.name for folder in self.window.experiment.folders()]
+        self.assertNotIn("hs_chunks", names())
+        self.window.split_active_chunks_to_folder()
+        self.assertEqual([name for name in names() if name.startswith("hs_chunks")], ["hs_chunks"])
+
     def test_remove_and_swap_in_place_with_backup(self) -> None:
         self.window.set_item_chunk(self.item_id, 2)
         with patch.object(QInputDialog, "getText", return_value=("0", True)):

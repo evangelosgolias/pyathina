@@ -391,7 +391,7 @@ class CalibrationUndoOnAProfileTests(unittest.TestCase):
         item_id = window.experiment.add_profile(profile, name="spec", kind="z profile").item_id
         window._calibration_count += 1
         number = window._calibration_count
-        record = {"id": "c1", "shift": 2.0, "method": "test"}
+        record = {"id": "c1", "shift_axis": 2.0, "applied_to": "dataset", "method": "test"}
         window._calibrations[number] = {
             "delta": 2.0, "record": record, "actions": [("axis", item_id), ("note", item_id)], "applied": False,
         }

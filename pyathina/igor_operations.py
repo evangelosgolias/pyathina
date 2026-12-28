@@ -13,6 +13,7 @@ import math
 import re
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import wraps
 
 import numpy as np
 import xarray as xr
@@ -240,6 +241,9 @@ def _store(runtime: IgorRuntime, item, data: xr.DataArray, *, pixels_moved: bool
     the values went to other points under the same axes (a flip, a sort, a
     rotation of the points), which nothing else can tell: text, shapes and
     marks drawn on the image have no place on it any more."""
+    if runtime.held is not None:
+        runtime.hold(item, lambda: _store(runtime, item, data, pixels_moved=pixels_moved))
+        return None
     if not pixels_moved:
         return runtime.replace_data(item, data)
     runtime.session.pixels_moved.add(item.item_id)
@@ -247,6 +251,25 @@ def _store(runtime: IgorRuntime, item, data: xr.DataArray, *, pixels_moved: bool
         return runtime.replace_data(item, data)
     finally:
         runtime.session.pixels_moved.discard(item.item_id)
+
+
+def _all_or_none(impl):
+    """An operation on a list of waves works all of them out before it stores
+    the first: when it refuses one of them, or memory runs out, none has
+    changed. (Sort had sorted the key and the waves before the refused one;
+    the command typed again then found the key in order, and left the others
+    as they were.)"""
+
+    @wraps(impl)
+    def run(runtime, cursor, name) -> None:
+        runtime.held = []
+        try:
+            impl(runtime, cursor, name)
+            runtime.store_held()
+        finally:
+            runtime.held = None
+
+    return run
 
 
 def _result_dtype(dtype):
@@ -416,6 +439,7 @@ def op_movewave(runtime, cursor, name) -> None:
 
 
 @operation("Redimension", summary="Redimension [/N=n or (rows,cols,layers,chunks) /D/S/I/W/B/U /C /R /E=1] wave, …", flags="L Y T")
+@_all_or_none
 def op_redimension(runtime, cursor, name) -> None:
     flags = cursor.flags()
     _no_text(flags, "Redimension")
@@ -468,6 +492,7 @@ def op_redimension(runtime, cursor, name) -> None:
 
 
 @operation("SetScale", summary='SetScale [/I/P] x|y|z|d, num1, num2 [, "units"], wave, …')
+@_all_or_none
 def op_setscale(runtime, cursor, name) -> None:
     flags = cursor.flags()
     which = cursor.word("x, y, z, t or d").casefold()
@@ -524,6 +549,7 @@ def op_setscale(runtime, cursor, name) -> None:
 
 
 @operation("CopyScales", summary="CopyScales [/I/P] source, wave, …")
+@_all_or_none
 def op_copyscales(runtime, cursor, name) -> None:
     flags = cursor.flags()
     source = cursor.wave()
@@ -698,11 +724,13 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
 
 
 @operation("InsertPoints", summary="InsertPoints [/M=dim /V=value] before, count, wave, …")
+@_all_or_none
 def op_insertpoints(runtime, cursor, name) -> None:
     _insert_or_delete(runtime, cursor, delete=False)
 
 
 @operation("DeletePoints", summary="DeletePoints [/M=dim] start, count, wave, …")
+@_all_or_none
 def op_deletepoints(runtime, cursor, name) -> None:
     _insert_or_delete(runtime, cursor, delete=True)
 
@@ -797,6 +825,7 @@ def op_concatenate(runtime, cursor, name) -> None:
 
 
 @operation("Sort", summary="Sort [/R/A] key or {key1, key2}, wave, …")
+@_all_or_none
 def op_sort(runtime, cursor, name) -> None:
     flags = cursor.flags()
     if cursor.tok.is_op("{"):
@@ -838,13 +867,14 @@ def _dim_flag(flags, default: int) -> int:
 
 
 @operation("Reverse", summary="Reverse [/DIM=d /P] wave [/D=dest], …")
+@_all_or_none
 def op_reverse(runtime, cursor, name) -> None:
     flags = cursor.flags()
     dim = _dim_flag(flags, -1)
     jobs = []
     while True:
         item = cursor.wave()
-        own = cursor.flags()
+        own = cursor.flags(of_wave=True)
         jobs.append((item, own.name_node("D")))
         if not cursor.accept(","):
             break
@@ -878,15 +908,21 @@ def op_reverse(runtime, cursor, name) -> None:
 def _write_result(
     runtime, cursor, item, dest_node, data: xr.DataArray, *, pixels_moved: bool = False
 ) -> None:
-    """In place, or into /D=dest (created or overwritten)."""
+    """In place, or into /D=dest (created or overwritten), of an operation
+    that is _all_or_none."""
     if dest_node is None:
         _store(runtime, item, data, pixels_moved=pixels_moved)
         return
     folder, dest_name = cursor.target(dest_node)
-    runtime.create_wave(folder, dest_name, data, overwrite=True)
+    runtime.check_wave_name(folder, dest_name)
+    runtime.hold(
+        runtime.find_wave(dest_name, folder, alias=False),
+        lambda: runtime.create_wave(folder, dest_name, data, overwrite=True),
+    )
 
 
 @operation("Rotate", summary="Rotate points, wave, …")
+@_all_or_none
 def op_rotate(runtime, cursor, name) -> None:
     shift = whole(round_away(cursor.number()), "Rotate: the number of points")
     cursor.expect(",")
@@ -912,6 +948,7 @@ def op_rotate(runtime, cursor, name) -> None:
 
 
 @operation("Unwrap", summary="Unwrap modulus, wave, …")
+@_all_or_none
 def op_unwrap(runtime, cursor, name) -> None:
     """Undo ``wave = mod(wave, modulus)``: wherever a value jumps from the
     one before by more than half the modulus, it and the rest of the wave
@@ -936,7 +973,8 @@ def op_unwrap(runtime, cursor, name) -> None:
         finite = np.isfinite(result)
         if np.count_nonzero(finite) > 1:
             result[finite] = np.unwrap(result[finite], period=period)
-        runtime.write_values(item, cast_to(result, _result_dtype(values.dtype)))
+        data = wave._own().copy(deep=False, data=cast_to(result, _result_dtype(values.dtype)))
+        _store(runtime, item, data)
 
 
 @operation("SplitWave", summary='SplitWave [/N=baseName or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave', flags="FREE OREF")
@@ -1072,7 +1110,7 @@ def _calculus_jobs(runtime, cursor):
     jobs = []
     while True:
         item = cursor.wave()
-        own = cursor.flags()
+        own = cursor.flags(of_wave=True)
         xnode = own.name_node("X")
         jobs.append((item, own.name_node("D"), cursor.wave(xnode) if xnode is not None else None))
         if not cursor.accept(","):
@@ -1082,6 +1120,7 @@ def _calculus_jobs(runtime, cursor):
 
 
 @operation("Differentiate", summary="Differentiate [/DIM=d /METH=m /EP=e /P] wave [/X=xw] [/D=dest], …")
+@_all_or_none
 def op_differentiate(runtime, cursor, name) -> None:
     flags, jobs = _calculus_jobs(runtime, cursor)
     method = flags.choice("METH", (0, 1, 2), 0)
@@ -1120,6 +1159,7 @@ def op_differentiate(runtime, cursor, name) -> None:
 
 
 @operation("Integrate", summary="Integrate [/DIM=d /METH=m /T /P] wave [/X=xw] [/D=dest], …")
+@_all_or_none
 def op_integrate(runtime, cursor, name) -> None:
     flags, jobs = _calculus_jobs(runtime, cursor)
     method = 1 if "T" in flags else flags.choice("METH", (0, 1, 2), 0)
@@ -1255,6 +1295,7 @@ def _running_percentile(y: np.ndarray, width: int, percentile: float) -> np.ndar
 
 
 @operation("Smooth", summary="Smooth [/B[=passes] /M=threshold /S=2|4 /E=e /DIM=d] num, wave, …", flags="EVEN MPCT R")
+@_all_or_none
 def op_smooth(runtime, cursor, name) -> None:
     flags = cursor.flags()
     num = cursor.number()
@@ -1282,7 +1323,7 @@ def op_smooth(runtime, cursor, name) -> None:
             width = int(num)
 
             def one(y):
-                if width <= 1:
+                if width <= 1 or not y.size:
                     return y.astype(np.float64)
                 smooth = _running_percentile(y, width, percentile)
                 if threshold is None or threshold == 0:
@@ -2462,6 +2503,7 @@ def op_makeindex(runtime, cursor, name) -> None:
 
 
 @operation("IndexSort", summary="IndexSort indexWave, wave, …")
+@_all_or_none
 def op_indexsort(runtime, cursor, name) -> None:
     index_item = cursor.wave()
     cursor.expect(",")

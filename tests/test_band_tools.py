@@ -14,7 +14,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina.band_sharpen_dialog import SharpenDialog
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
@@ -46,6 +46,19 @@ def angle_scan() -> ImageStack:
 
 class BandToolsTests(MainWindowTestCase):
     CLEAR_SETTINGS = ("band_sharpen", "k_conversion")
+
+    def test_the_waiting_cursor_goes_also_without_memory(self) -> None:
+        self.show(angle_scan())
+        with (
+            patch.object(KConversionDialog, "exec", return_value=QDialog.DialogCode.Accepted),
+            patch("pyathina.app_band_tools.convert", side_effect=MemoryError("Unable to allocate 1 GiB")),
+            self.assertRaises(MemoryError),
+        ):
+            self.window.convert_angles_to_k()
+        waiting = QApplication.overrideCursor() is not None
+        while QApplication.overrideCursor() is not None:  # (for the tests after this one)
+            QApplication.restoreOverrideCursor()
+        self.assertFalse(waiting)
 
     def show(self, stack: ImageStack):
         self.item_id = self.window.add_stack_to_experiment(stack)

@@ -108,6 +108,13 @@ class SliceNumbersTests(unittest.TestCase):
         for text, value in (("44.2 eV", 44.2), ("−0.4 1/Å", -0.4), ("1e3", 1000.0), ("eV", None), ("", None), ("nan", None),
                             ("700,5 eV", 700.5), ("1 234", 1234.0), ("1 234,5 1/Å", 1234.5), ("1 23", None)):
             self.assertEqual(number_in(text), value)
+        # Behind it the unit of the axis, or another of the same quantity.
+        for text, unit, value in (("-300 meV", "eV", -0.3), ("−0,3 eV", "eV", -0.3), ("0.05 keV", "eV", 50.0), ("50", "eV", 50.0),
+                                  ("500 nm", "µm", 0.5), ("2 um", "µm", 2.0), ("0.1 1/Å", "1/Å", 0.1), ("5 nm", "eV", None),
+                                  ("5 eV", "", 5.0), ("3 px", "index", 3.0), ("1 23 eV", "eV", None),
+                                  ("−0.2 Å⁻¹", "1/Å", -0.2), ("0.2 1/Å", "Å^-1", 0.2), ("2 1/nm", "1/Å", 0.2), ("0.2 Å", "1/Å", None)):
+            with self.subTest(text=text, unit=unit):
+                self.assertEqual(number_in(text, unit), value)
 
 
 class SliceViewerTests(MainWindowTestCase):
@@ -210,7 +217,7 @@ class SliceViewerTests(MainWindowTestCase):
         np.testing.assert_array_equal(views["x"].values, viewer.stack.data[:, :, 3])
         self.assertEqual(views["x"].edit.text(), coordinate_text(KX, 3, "1/Å"))
         edit = views["z"].edit
-        for text, index in (("43.4", 2), ("99 eV", 6), ("nonsense", 6)):
+        for text, index in (("43.4", 2), ("99 eV", 6), ("nonsense", 6), ("0.0434 keV", 2), ("99 nm", 2), ("99 eV", 6)):
             edit.setText(text)
             edit.setModified(True)
             edit.editingFinished.emit()

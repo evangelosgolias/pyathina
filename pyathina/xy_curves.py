@@ -10,6 +10,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY
+from pyathina.stxm import energies_apart
 
 Y_VS_X = "y_vs_x"  # the operation in the record of such a curve
 
@@ -25,8 +26,9 @@ def is_y_vs_x(attrs) -> bool:
 
 def curve_over(y, x) -> tuple[xr.DataArray, str]:
     """The values of the dataset ``y`` over those of ``x`` (items with a name
-    and a profile), in their order, and a note: points without an x are left
-    out. ValueError when the two make no curve."""
+    and a profile), point by point in their order, and a note: points without
+    an x are left out; the two were recorded over other energies. ValueError
+    when the two make no curve."""
     for item in (y, x):
         if item.profile is None:
             raise ValueError(f"{item.name} is no curve but an image or a stack")
@@ -50,7 +52,17 @@ def curve_over(y, x) -> tuple[xr.DataArray, str]:
         np.array(y.profile.values)[there], dims=("x",), coords={"x": ("x", places[there], axis)}, attrs=attrs
     )
     left_out = int(places.size - there.sum())
-    return curve, f"{left_out} point(s) without an x left out" if left_out else ""
+    energies, others = ((axis.values, str(axis.attrs.get("units", ""))) for axis in (_axis(y), _axis(x)))
+    apart = energies_apart(*energies, *others, (y.name, x.name), "point")
+    notes = [
+        f"{left_out} point(s) without an x left out" if left_out else "",
+        f"note: {apart}" if apart else "",
+    ]
+    return curve, "; ".join(filter(None, notes))
+
+
+def _axis(item) -> xr.DataArray:
+    return item.profile[item.profile.dims[0]]  # its positions where it has no values
 
 
 def interpolated(xs, ys, at, *, spline: bool, natural: bool = False) -> np.ndarray:

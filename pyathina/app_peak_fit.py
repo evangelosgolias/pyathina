@@ -689,13 +689,20 @@ class PeakFitMixin:
             return True
         # The shift is a number of the energy axis it was made on, in its unit
         # and its direction. An axis that has another unit since (Change Scaling,
-        # SetScale; after Rotate Axes the layers are rows, in pixels), or
-        # kinetic for binding energies, is left as it is.
+        # SetScale; after Rotate Axes the layers are rows, in pixels), kinetic
+        # for binding energies, or energies that are not among those it had
+        # (fewer are, after layers were removed), is left as it is.
         item = self.experiment.get(dict(entry["actions"]).get("axis", ""))
         if item is not None and (item.is_image or item.profile is not None):
             now = item.stack.axis_label("z") if item.is_image else self._profile_axis_label(item.profile)
-            made_on = entry.setdefault("made_on", now)
-            if unit_scale(axis_unit(made_on), axis_unit(now)) != 1.0 or ec.unlike_energies(made_on, now):
+            measured = self._uncalibrated_axis(item)
+            made_on, then = entry.setdefault("made_on", (now, measured))
+            slack = 1e-3 * (np.nanmax(then) - np.nanmin(then)) / then.size  # (some can be NaN)
+            if (
+                unit_scale(axis_unit(made_on), axis_unit(now)) != 1.0
+                or ec.unlike_energies(made_on, now)
+                or not self._are_among(measured, then, slack)
+            ):
                 self.notify(
                     f"{'Undo' if undo else 'Redo'} of the energy calibration left "
                     f"{item.name} as it is: its energies were given another scale since."
@@ -744,6 +751,27 @@ class PeakFitMixin:
                 f"{'no longer' if undo else 'already'} hold it (restored from a backup, say)."
             )
         return not left
+
+    @staticmethod
+    def _are_among(energies: np.ndarray, known: np.ndarray, slack: float) -> bool:
+        """Whether each of the ``energies`` is one of the ``known``, both in
+        rising order. (One that is no number says nothing.)"""
+        energies, known = energies[~np.isnan(energies)], known[~np.isnan(known)]
+        if not known.size:
+            return not energies.size
+        above = np.clip(np.searchsorted(known, energies), 0, known.size - 1)
+        apart = np.minimum(np.abs(energies - known[above]), np.abs(energies - known[np.maximum(above - 1, 0)]))
+        return bool(np.all(apart <= slack + 1e-9 * np.abs(energies)))
+
+    def _uncalibrated_axis(self, item: ExperimentItem) -> np.ndarray:
+        """The energies of a dataset without what calibrations moved them by,
+        in rising order (Reverse only turns them round)."""
+        if item.is_image:
+            energies = item.stack.z_coords
+        else:
+            axis = item.profile.dims[0]
+            energies = item.profile[axis].values  # (0, 1, 2… without an axis)
+        return np.sort(np.asarray(energies, dtype=np.float64)) - self._noted_shift(item)
 
     @staticmethod
     def _carries_calibration(item: ExperimentItem, record_id: str) -> bool:

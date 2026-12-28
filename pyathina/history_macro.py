@@ -39,6 +39,7 @@ from pyathina.drift import METHODS, MOVEMENTS, REGION_COUNT, UPSAMPLE_FACTOR, im
 from pyathina.experiment import ExperimentItem
 from pyathina.file_checks import folder_name_of, is_there, name_of
 from pyathina.image_frame import _CHUNK_COMMAND, TURNED_AS_SEEN, _runs_backwards, _turned_the_other_way
+from pyathina.io import loaded_files
 from pyathina.macros import Dataset, MacroFile, run
 from pyathina.operands import history_in, operand_metadata, operands_of, part_of, whole_history
 from pyathina.processing import (
@@ -848,7 +849,10 @@ class _Writer:
         first = history[0].get("source") if history else None
         # What a line of the console gave has no file itself: that of the
         # dataset that the first step was made on.
-        path = str(source.get("system_path") or (first.get("system_path") if isinstance(first, Mapping) else "") or "")
+        path = str(
+            source.get("system_path") or (first.get("system_path") if isinstance(first, Mapping) else "")
+            or (_goes_on_from(history[0]).get("file") if history else "")
+        )
         if not files and item is not None and _name_and_steps_fit(item, source, history):
             files = _files(item)
         if not files and path and Path(path).suffix:
@@ -1029,9 +1033,13 @@ class _Writer:
 
     def _begun_or_other(self, record: Mapping, begun: Callable[[], _Code], word: str) -> _Code:
         """What to go on with when the first step cannot be written: the raw
-        data; or its first dataset, when it was made of several."""
+        data; or, when it was made of several datasets, the one that it goes on
+        from, or the first where that was not recorded."""
         sources = record.get("sources")
         sources = list(sources.values()) if isinstance(sources, Mapping) else sources
+        goes_on_from = _goes_on_from(record)
+        if goes_on_from and isinstance(sources, (list, tuple)):  # (none of them after flat = Load(...) - dark)
+            sources = [one for one in sources if isinstance(one, Mapping) and one.get("item_id") == goes_on_from.get("item_id")]
         if isinstance(sources, (list, tuple)) and sources and isinstance(sources[0], Mapping):
             try:
                 with self._as_before_when_refused():
@@ -1076,6 +1084,18 @@ def _as_loaded(history: list[dict]) -> bool:
     )
 
 
+def _goes_on_from(record: Mapping) -> Mapping:
+    """What the result of a line of the console has its axes and metadata of:
+    the "file" that it loaded, or the "item_id" of a dataset. Empty where that
+    is not recorded."""
+    parameters = record.get("parameters")
+    parameters = parameters if isinstance(parameters, Mapping) else {}
+    if isinstance(parameters.get("goes_on_from"), Mapping):
+        return parameters["goes_on_from"]
+    files = parameters.get("files") or ()
+    return {"file": files[0]} if len(files) == 1 and not record.get("sources") else {}
+
+
 def _steps(item: ExperimentItem) -> list[dict]:
     return history_in(item.full_stack.data_array.attrs if item.full_stack is not None else item.profile.attrs)
 
@@ -1086,9 +1106,9 @@ def _files(item: ExperimentItem) -> tuple[str, ...]:
     if item.full_stack is None:
         file = file_of_spectrum(item.profile.attrs)
         return (file,) if file else ()
-    listed = item.full_stack.data_array.attrs.get("source_files")
-    if isinstance(listed, (list, tuple)) and len(listed) > 1:
-        return tuple(str(file) for file in listed)
+    listed = loaded_files(item.full_stack.data_array.attrs)
+    if len(listed) > 1:
+        return tuple(listed)
     path = str(item.full_stack.source_path or "")
     return (path,) if Path(path).suffix else ()
 

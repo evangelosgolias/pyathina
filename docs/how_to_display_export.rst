@@ -425,7 +425,8 @@ example the images of the other helicity: a stack with as many layers as there
 are pieces, or datasets that you select in the Data Browser while the window is
 open, as many as pieces, in the order of their names. When the pieces are stacks,
 **Every layer of the pieces** makes the map a stack; of pieces scanned in opposite
-directions, layers of the same energy come together. The other set needs pixels
+directions, layers of the same energy come together; the status bar says
+so when pieces were scanned at other energies. The other set needs pixels
 of the same size. If the sample drifted between the two sets, correct that first,
 piece by piece: the places are the same, so a drift stays in the maps.
 **Its factors** is then a choice:

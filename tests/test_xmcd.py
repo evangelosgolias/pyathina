@@ -613,6 +613,32 @@ class XMCDTests(unittest.TestCase):
         stats = window.statistics()
         self.assertEqual((stats["scope"], stats["w1"]["count"]), ("full image", 21 * 25))
 
+    def test_statistics_without_the_border_of_a_shifted_w2(self) -> None:
+        # An XMC(L)D of 0.1 in every pixel that both images have. Where w2,
+        # moved back by 4 px, only repeats its border, it is any other number.
+        scene = np.random.default_rng(5).uniform(500.0, 1500.0, (20, 34))
+        w1, w2 = 1.1 * scene[:, 4:], 0.9 * scene[:, :-4]
+        for kind in (InteractiveXMCDWindow, InteractiveImageCalculationWindow):
+            with self.subTest(kind=kind.__name__):
+                window = kind(ImageStack(w1[None]), ImageStack(w2[None]), w1_name="w1", w2_name="w2")
+                self.addCleanup(window.close)
+                if kind is InteractiveImageCalculationWindow:
+                    window.edit_expression.setText("(w1-w2)/(w1+w2)")
+                    window.edit_second_expression.setText("w1/w2")
+                    window.chk_second_operation.setChecked(True)
+                window._drift_yx[:] = [0.0, -4.0]
+                window._resample_w2()
+                window.recalculate()
+                stats = window.statistics()
+                means = {"xmcd": 0.1} if "xmcd" in stats else {"result": 0.1, "second_result": 1.1 / 0.9}
+                for name, mean in means.items():
+                    self.assertEqual(stats[name]["count"], 20 * 26)
+                    self.assertAlmostEqual(stats[name]["mean"], mean, places=12)
+                    self.assertAlmostEqual(stats[name]["std"], 0.0, places=12)
+                window.viewer.set_selection_geometry({"type": "rectangle", "bounds": [21.6, 1.6, 7.8, 2.8]})
+                stats = window.statistics()  # columns 22 to 29, of which 26 to 29 are the border
+                self.assertEqual([stats[name]["count"] for name in means], [3 * 4] * len(means))
+
     def test_statistics_of_a_result_cropped_by_itself(self) -> None:
         rows, columns = np.indices((12, 14))
         window = self._interactive(100.0 * rows + columns, np.ones((12, 14)))

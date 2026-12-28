@@ -1933,8 +1933,19 @@ def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
 def in_name_order(paths: Iterable[str | Path]) -> list[Path]:
     """Files in the order of their names, as a person sorts them (name_order)."""
     paths = [Path(path) for path in paths]
-    order = name_order(path.name for path in paths)
+    order = _file_order(path.name for path in paths)
     return sorted(paths, key=lambda path: order[path.name])
+
+
+def _file_order(names: Iterable[str]) -> dict[str, tuple]:
+    """name_order of files: by what stands before the ending, or w.tif, the
+    first of a series, came after w1.tif and w2.tif. What begins with a digit
+    is no ending: the rest of a number, of the folder "T=-0.25", or a count,
+    "s.10", which name_order reads."""
+    parts = {name: (Path(name).stem, Path(name).suffix) for name in names}
+    parts = {name: (name, "") if ending[1:2].isdigit() else (stem, ending) for name, (stem, ending) in parts.items()}
+    order = name_order(stem for stem, _ending in parts.values())
+    return {name: (order[stem], ending.casefold(), name) for name, (stem, ending) in parts.items()}
 
 
 # Load matching gathers these (not Igor waves, which may be spectra).
@@ -1981,8 +1992,9 @@ def find_files_matching(
 
     # Files in the folder itself first, then subfolder by subfolder.
     parts = {path: path.relative_to(root).parts for path in matches}
-    order = name_order(part for own in parts.values() for part in own)
-    matches.sort(key=lambda path: (len(parts[path]), [order[part] for part in parts[path]]))
+    folders = name_order(folder for own in parts.values() for folder in own[:-1])
+    files = _file_order(own[-1] for own in parts.values())
+    matches.sort(key=lambda path: (len(parts[path]), [folders[one] for one in parts[path][:-1]], files[parts[path][-1]]))
     return prefer_data_files(matches)
 
 
@@ -2589,6 +2601,16 @@ def load_stacks_from_files(
         name=stack_name,
         source_path=source_path,
     )
+
+
+def loaded_files(attrs) -> list[str]:
+    """The files to load for data with these metadata, as far as they are
+    known: each file of a stack made of several, one after the other; else the
+    one file. That one can have others read along with it, which cannot be
+    loaded: the .xim images of a .hdr header, a detector's file."""
+    files = attrs.get("source_files")
+    files = [str(path) for path in files] if isinstance(files, (list, tuple)) else []
+    return files if attrs.get("source_format") == "multi_file_stack" else files[:1]
 
 
 def load_dat_folder(

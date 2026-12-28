@@ -885,6 +885,30 @@ class SavedGraphWindowTests(MainWindowTestCase):
                         recreated = self.window.recreate_saved_graph(f"S{number}")
                     self.assertEqual(recreated.stack.data[recreated.current_index, 3, 3], 10.0)
 
+    def test_a_graph_whose_layer_is_gone_when_one_is_left_and_swapped(self) -> None:
+        # The layers became chunks, one of which was left: the data were 3D,
+        # and nothing was said of another layer shown.
+        for number, (layers, removed, then) in enumerate(((2, "0", ""), (2, "1", ""), (3, "0", "0"), (3, "2", "1"))):
+            with self.subTest(layers=layers, removed=removed, then=then):
+                item_id, display = self.show_chunks(3, layers)
+                self.save_graph(display, name=f"L{number}")
+                self.window._set_active_window(item_id, display)
+                with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=(f"{removed}-{removed}", True)):
+                    self.window.remove_active_images()
+                self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+                self.window.swap_active_layers_and_chunks()
+                if then:
+                    self.remove_chunks(item_id, then)
+                self.assertFalse(self.window.experiment.get(item_id).is_4d)
+                with patch("pyathina.saved_graphs.ask_drawing_choice", return_value="keep"):
+                    recreated = self.window.recreate_saved_graph(f"L{number}")
+                said = self.window.statusBar().currentMessage()
+                gone = removed == "0"
+                self.assertEqual("Its layer is no longer in hs" in said, gone, said)
+                self.assertEqual(
+                    recreated.stack.data[recreated.current_index, 3, 3], 10.0 + (layers - 1 if gone else 0)
+                )
+
     def test_a_graph_finds_its_layer_after_swaps_and_new_scales(self) -> None:
         # Layers and chunks exchanged at any time, before the graph was saved
         # too, and new scales were not followed: another image came back, or

@@ -48,7 +48,7 @@ from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.export_dialogs import export_folder, file_name, may_export_to
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.figure_export import picture_file, write_whole
-from pyathina.formatting import compact_number, parse_finite
+from pyathina.formatting import compact_number, in_units, no_unit, parse_finite, unit_inverted
 from pyathina.graph_look import ImageLook
 from pyathina.icons import icon
 from pyathina.image_operations import (
@@ -251,14 +251,25 @@ def coordinate_text(coords: np.ndarray, index: int, unit: str = "") -> str:
     return f"{text} {unit}".strip()
 
 
-def number_in(text: str) -> float | None:
-    """The number a value box holds, with or without a unit behind it."""
+def number_in(text: str, unit: str = "") -> float | None:
+    """The number a value box holds, in ``unit``, that of its axis; behind it
+    can stand this unit or another of the same quantity (-300 meV on an axis
+    in eV)."""
     words = str(text).split()
     for count in range(len(words), 0, -1):  # 1 234,5 eV
         value = parse_finite(" ".join(words[:count]))
         if value is not None:
-            # Behind it a unit, not another number (1 23).
-            return value if count == len(words) or parse_finite(words[count]) is None else None
+            behind = words[count:]
+            if behind and parse_finite(behind[0]) is not None:  # another number (1 23)
+                return None
+            if not behind or no_unit(unit):  # by its number, as a curve without a unit is
+                return value
+            typed = " ".join(behind)
+            if unit_inverted(typed) and unit_inverted(unit):  # 1 1/nm in 1/Å is 1 Å in nm
+                value = in_units(value, unit_inverted(unit), unit_inverted(typed))
+            else:
+                value = in_units(value, typed, unit)
+            return None if value is None else float(value)
     return None
 
 
@@ -337,6 +348,7 @@ class SliceView(QWidget):
         self.side = side  # where its vertical axis is, or None
         self._syncing = False
         self._titles = ("", "", "")
+        self.unit = ""  # of the values typed into its box
         self.manual_levels = False  # moved by the user: kept for new slices
         self.values = np.zeros((0, 0))
 
@@ -461,7 +473,7 @@ class SliceView(QWidget):
         if self._syncing or not self.edit.isModified():
             return
         self.edit.setModified(False)
-        value = number_in(self.edit.text())
+        value = number_in(self.edit.text(), self.unit)
         # No number: the box shows the slice again.
         self.value_typed.emit(self.cut.axis, math.nan if value is None else value)
 
@@ -1004,6 +1016,7 @@ class SliceViewerWindow(QMainWindow):
             view._syncing = False
             view.spin.setToolTip(f"Slice along {names[axis]}: 0 to {size - 1}")
             view.edit.setToolTip(f"{axis_label(self.dataset, axis)}: type a value for the nearest slice")
+            view.unit = self.dataset.axis_units(axis)
             view.set_title(f"{names[cut.up]}–{names[cut.across]}", axis_name(self.dataset, axis))
             view.plot.setLabel("bottom", axis_label(stack, cut.across))
             view._read_labels = {

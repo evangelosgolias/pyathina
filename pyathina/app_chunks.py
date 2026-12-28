@@ -136,12 +136,15 @@ class ChunksMixin:
         if context is None:
             return
         item, _display = context
+        # Copied before there is a folder: without the memory for all of
+        # them the experiment stays as it was.
+        chunks = chunk_ops.split_chunks(item.full_stack)
         folder = self.experiment.create_folder(
             self._unique_child_folder_name(item.parent_id, f"{item.name}_chunks"),
             parent_id=item.parent_id,
         )
         saved_items = []
-        for index, chunk in enumerate(chunk_ops.split_chunks(item.full_stack)):
+        for index, chunk in enumerate(chunks):
             self._record_image_operation(
                 chunk,
                 item,

@@ -21,6 +21,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QLabel, QMessageBox
 from scipy.special import erfc
 
@@ -177,6 +178,21 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(dialog.calibration().reference_energy, 1482.0)
         dialog.cmb_reference.setCurrentIndex(dialog.cmb_reference.findText(TYPED))
         self.assertEqual(dialog.shift(), 0.0)  # from no shift again
+
+    def test_the_reference_is_the_number_typed(self) -> None:
+        # 16.56 is what the box shows of 16.5649: typed, it was left out, and
+        # the shift stayed 0. The third decimal of 16.555 could not be typed.
+        for text, tried in (("16.56", 16.56), ("16.57", 16.57), ("16.555", 16.555), ("16.565", 16.565)):
+            with self.subTest(text=text):
+                dialog = self.dialog([("Line", 16.5649, 0.0004)], axis="kinetic")
+                self.assertEqual((dialog.spin_reference.text(), dialog.shift()), ("16.56", 0.0))
+                dialog.spin_reference.selectAll()
+                QTest.keyClicks(dialog.spin_reference, text)
+                dialog.spin_reference.interpretText()
+                self.assertEqual((dialog.spin_reference.text(), dialog.reference_energy()), (text, tried))
+                self.assertAlmostEqual(dialog.shift(), tried - 16.5649, places=9)
+                self.assertTrue(dialog.btn_shift.isEnabled())
+                self.assertEqual(dialog.calibration().reference_energy, tried)
 
     def test_lines_found_in_a_curve(self) -> None:
         app_settings().setValue("calibrate/apply_to", "open_fits")
@@ -821,6 +837,9 @@ class ProfileAppTests(MainWindowTestCase):
         for unit, name, scaled in (
             ("keV", "Binding energy", lambda energies: energies / 1000.0),
             ("eV", "Kinetic energy", lambda energies: 1486.6 - energies),
+            # (Other numbers alone, too: 80 to 95 eV became 79.7 to 94.7.)
+            ("eV", "Binding energy", lambda energies: energies + [0.0, 3.0]),
+            ("eV", "Binding energy", lambda energies: energies + 1.0),
         ):
             for undone_first in (False, True):
                 with self.subTest(unit=unit, undone_first=undone_first):
@@ -843,6 +862,86 @@ class ProfileAppTests(MainWindowTestCase):
                         " as it is: its energies were given another scale since",
                         self.window.statusBar().currentMessage(),
                     )
+
+    def test_undo_after_a_saved_profile_was_given_other_energies(self) -> None:
+        x, y = au4f()
+        energy = xr.DataArray(x, dims=("energy",), attrs={"units": "eV", "long_name": "Binding energy"})
+        wave = xr.DataArray(y, dims=("energy",), coords={"energy": energy}, name="Au4f")
+        item = self.window.experiment.add_profile(wave, name="Au4f", kind="Igor wave")
+        self.window.display_experiment_item(item.item_id)
+        viewer = self.window.saved_profile_windows[item.item_id]
+        self.calibrate(viewer)
+        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                patch.object(DatasetScalingDialog, "scaling", return_value=(
+                    {"energy": (80.0, 95.0)}, {"energy": "Binding energy"}, {"energy": "eV"},
+                )):
+            self.window.set_item_scaling(item.item_id)
+        self.assertTrue(viewer.plot_widget.marquee.shortcut_handler("back", True))
+        profile = self.window.experiment.get(item.item_id).profile
+        np.testing.assert_allclose(profile.coords["energy"].values, np.linspace(80.0, 95.0, x.size))
+        self.assertIn("given another scale since", self.window.statusBar().currentMessage())
+
+    def test_undo_after_a_layer_was_removed_and_energies_were_typed(self) -> None:
+        # With a layer less the energies typed since were not looked at, and moved by the shift.
+        for typed_first in (False, True):
+            with self.subTest(typed_first=typed_first):
+                item_id, z = self.z_profile()
+                self.calibrate(z)
+                for typing in (typed_first, not typed_first):
+                    if typing:
+                        ends = tuple(self.energies(item_id)[[0, -1]] + 1.0)
+                        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                                patch.object(DatasetScalingDialog, "scaling", return_value=(
+                                    {"x": None, "y": None, "z": ends}, {"z": "Binding energy"}, {"z": "eV"},
+                                )):
+                            self.window.set_item_scaling(item_id)
+                    else:
+                        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+                        with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-0", True)):
+                            self.window.remove_active_images()
+                energies = self.energies(item_id).copy()
+                z.plot_widget.marquee.shortcut_handler("back", True)
+                np.testing.assert_array_equal(self.energies(item_id), energies)
+                self.assertIn("given another scale since", self.window.statusBar().currentMessage())
+
+    def test_undo_with_an_energy_that_is_no_number(self) -> None:
+        # The energies back from + 0.3217 eV differ in the last digit, past
+        # 512 eV. With one that is NaN they were taken for others.
+        energies = np.r_[np.nan, np.linspace(500.0, 520.0, 240)]
+        axis = xr.DataArray(energies, dims=("energy",), attrs={"units": "eV", "long_name": "Binding energy"})
+        wave = xr.DataArray(au4f()[1], dims=("energy",), coords={"energy": axis}, name="Fe")
+        item = self.window.experiment.add_profile(wave, name="Fe", kind="Igor wave")
+        self.window.display_experiment_item(item.item_id)
+        self.window.saved_profile_windows[item.item_id].process_actions["peak_fit"].trigger()
+        fit = self.window.peak_fit_windows[-1]
+        self.window.apply_calibration(fit, calibration(0.3217, "dataset"))
+        for step, shift in ((fit.undo, 0.0), (fit.redo, 0.3217), (fit.undo, 0.0)):
+            step()
+            np.testing.assert_allclose(
+                self.window.experiment.get(item.item_id).profile.coords["energy"].values, energies + shift
+            )
+
+    def test_undo_of_the_first_of_two_calibrations_after_other_steps(self) -> None:
+        # The energies of a later calibration (of another window), turned
+        # round or with a layer less, are no others: each is taken back.
+        item_id, z = self.z_profile()
+        z.process_actions["peak_fit"].trigger()
+        fit = self.window.peak_fit_windows[-1]
+        before = self.energies(item_id).copy()
+        shift = self.calibrate(z).shift()
+        self.window.apply_calibration(fit, calibration(0.7, "dataset"))
+        np.testing.assert_allclose(self.energies(item_id), before + shift + 0.7)
+        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+        self.window.flip_active_stack()
+        flipped = self.energies(item_id).copy()
+        keys = z.plot_widget.marquee.shortcut_handler
+        self.assertTrue(keys("back", True))
+        np.testing.assert_allclose(self.energies(item_id), flipped - shift)
+        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+        with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-0", True)):
+            self.window.remove_active_images()
+        fit.undo()
+        np.testing.assert_allclose(self.energies(item_id), flipped[1:] - shift - 0.7)
 
     def test_undo_after_setscale_in_the_console(self) -> None:
         # The same through the console (it was only seen after Change

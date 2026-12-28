@@ -816,6 +816,19 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
     return arrays
 
 
+def part_with_column(record) -> str:
+    """What Load(file, part) reads the column of a spectrum's ``record`` by:
+    the end of its dataset's name, "_I0", which fits the next file of the same
+    kind too; the whole name where others end so. "" of the only column."""
+    stem, columns = Path(str(record.get("file") or "")).stem, list(record.get("columns") or ())[1:]  # (after x)
+    if len(columns) < 2 or record.get("column") not in columns:
+        return ""
+    names = _dataset_names(stem, columns)
+    name = names[columns.index(record["column"])]
+    end = name.removeprefix(stem)
+    return end if sum(one.casefold().endswith(end.casefold()) for one in names) == 1 else name
+
+
 def file_of_spectrum(attrs) -> str:
     """The file a 1D dataset was read from: a text file, or a NeXus file; ""
     of a profile measured in athina."""

@@ -147,12 +147,13 @@ class BandToolsMixin:
             settings = dialog.settings()
             QApplication.setOverrideCursor(wait_cursor())
             try:
-                result = convert(item.stack, settings)
+                try:
+                    result = convert(item.stack, settings)
+                finally:  # (also when memory runs out)
+                    QApplication.restoreOverrideCursor()
             except ValueError as exc:
-                QApplication.restoreOverrideCursor()
                 QMessageBox.warning(self, "Convert angles to k", str(exc))
                 continue  # the dialog again, as it was left
-            QApplication.restoreOverrideCursor()
             self._record_image_operation(
                 result,
                 item,

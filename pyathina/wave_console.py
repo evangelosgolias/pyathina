@@ -91,7 +91,14 @@ _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 
 MODES = ("python", "igor")
 
-A_DATASET = ""  # among the files of a wave (Wave._files)
+
+class ADataset(str):
+    """Among the files of a wave (Wave._files) a dataset, which is no file:
+    its text is empty."""
+
+    item_id = ""
+
+
 # The files of waves whose values became plain numbers in the command at work.
 _TAKEN_OUT: dict[str, None] = {}
 
@@ -626,7 +633,7 @@ class Wave(NDArrayOperatorsMixin):
         self._da = data_array
         self.name = str(name)
         self.item_id = item_id
-        # The files its values come from; A_DATASET among them stands for a
+        # The files its values come from; an ADataset among them stands for a
         # dataset, whose files its own metadata have. Also through others: of
         # (a - b) / (a + b) those of both.
         self._files: tuple[str, ...] = ()
@@ -830,7 +837,7 @@ class Wave(NDArrayOperatorsMixin):
                 if result.dtype.kind == "b":
                     # Yes and no are no quantity: (angle > 90) * image is in the image's unit.
                     wave._give_unit(None)
-                return wave._made_of(*templates)
+                return wave._made_of(template, *templates)
         return Wave(xr.DataArray(result))._made_of(*templates)
 
     def _give_unit(self, other: "Wave | None") -> None:
@@ -1422,7 +1429,7 @@ class Wave(NDArrayOperatorsMixin):
                 values = np.asarray(self._da.coords[dim].values)
                 if np.issubdtype(values.dtype, np.number):
                     units = self._da.coords[dim].attrs.get("units", "")
-                    text += f" [{values[0]:.4g}…{values[-1]:.4g}{' ' + units if units else ''}]"
+                    text += f" [{values[0]:.6g}…{values[-1]:.6g}{' ' + units if units else ''}]"
             axes.append(text)
         return f"<Wave {label} {', '.join(axes)} {self._da.dtype}>"
 
@@ -2091,7 +2098,9 @@ class WaveConsole(code.InteractiveConsole):
             data = data.copy(deep=False)
             data.attrs = deepcopy(dict(data.attrs))
         wave = Wave(data, name=item.name, item_id=item.item_id)
-        wave._files = (A_DATASET,)
+        read = ADataset()
+        read.item_id = item.item_id
+        wave._files = (read,)
         self._cache[item.item_id] = wave
         if item.item_id not in self._accessed:
             self._accessed.append(item.item_id)
@@ -2176,6 +2185,11 @@ class WaveConsole(code.InteractiveConsole):
         own = [file for file in value._files if file] if isinstance(value, Wave) else []
         if own:
             parameters["files"] = own
+        # Of several: the one whose axes and metadata it has, the flat field's
+        # in flat = Load(...) - dark.
+        if isinstance(value, Wave) and value._files and len(own) + len(self._sources()) > 1:
+            first = value._files[0]
+            parameters["goes_on_from"] = {"file": first} if first else {"item_id": first.item_id}
         # Of a wave: the files of which plain numbers were taken in this
         # command, which may be in it (a - Load(dark).mean()).
         others = _TAKEN_OUT if isinstance(value, Wave) else self.files_read

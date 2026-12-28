@@ -19,7 +19,7 @@ from pyathina.operands import history_in
 from pyathina.preferences import Preferences
 from pyathina.spectrum_sets import in_name_order
 from pyathina.stitch_images_window import OtherSet, Request, Source, Start, StitchImagesWindow
-from pyathina.stitching import FACTOR, LINEAR, MEASURED, OFFSET, NotStitched, map_of, record_of
+from pyathina.stitching import FACTOR, LINEAR, MEASURED, OFFSET, NotStitched, energies_note, map_of, record_of
 from pyathina.window_placement import place_beside
 
 TITLE = "Stitch Images"
@@ -137,7 +137,7 @@ class StitchImagesMixin:
     # -------------------------------------------------------------------- saving
     def _save_maps(self, requests: list[Request]) -> str:
         """The maps as datasets in the current folder; what became of them."""
-        made = []
+        made, apart = [], ""
         for request in requests:
             ids = list(dict.fromkeys(source.item_id for source in request.sources))
             items = [self._overlay_item(item_id) for item_id in ids]
@@ -166,9 +166,10 @@ class StitchImagesMixin:
             }]
             result.data_array.attrs = attrs
             made.append((result, f"{items[0].name}_map"))
+            apart = apart or (energies_note(stacks, names) if layers is None else "")
         saved = [self._save_derived_image(result, name=name, kind="stitched") for result, name in made]
         self._mark_experiment_dirty(OPERATION)
-        said = f"Saved {' and '.join(item.name for item in saved)}."
+        said = f"Saved {' and '.join(item.name for item in saved)}.{apart}"
         self.statusBar().showMessage(said)
         return said
 

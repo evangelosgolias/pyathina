@@ -139,7 +139,8 @@ def swapped_since(layers, chunks, stack: ImageStack) -> bool:
 
 def chunk_taken_out(saved, stack: ImageStack, number: int) -> bool:
     """Of 4D data with one chunk left, which are 3D now and have no t axis
-    any more: whether the chunk that was ``number`` is one of those removed."""
+    any more: whether the chunk that was ``number`` is one of those removed.
+    (It can have been a layer when it was removed: Swap z and t.)"""
     try:
         then = axis_values(saved["axis"])
     except (KeyError, TypeError, ValueError):
@@ -147,6 +148,11 @@ def chunk_taken_out(saved, stack: ImageStack, number: int) -> bool:
     if not 0 <= number < then.size:
         return False
     slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
+    left = [step["value_left"] for step in _chunk_steps(stack) if "value_left" in step]
+    if left and abs(float(left[-1]) - then[number]) > slack:
+        return True
+    # (Two chunks can have the same value, and athina 1.81.0 or earlier did
+    # not keep that of the one left.)
     for step in reversed(_chunk_steps(stack)):
         if step.get("operation") == "swap_z_and_t":
             break  # those removed before were what the layers are now

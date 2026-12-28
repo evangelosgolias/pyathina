@@ -29,7 +29,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -43,7 +42,7 @@ from pyathina.plain_text import plain_label
 from pyathina.quantify import parse_line
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
-from pyathina.ui_features import wrap_without_widening
+from pyathina.ui_features import ExactDoubleSpinBox, wrap_without_widening
 from pyathina.qt_signals import signals_blocked
 
 APPLY_TO = (
@@ -123,8 +122,8 @@ class CalibrateDialog(QDialog):
         self._fermi_source = fermi
         self._fermi: ec.FermiEdge | None = None
         self._fermi_error = ""
-        # The energy the dialog put in the box, unrounded, until it is
-        # edited: the box shows 0.01 eV, so a fitted 1402.12346 started at a
+        # The energy the dialog put in the box, unrounded, until something is
+        # typed there: the box shows 0.01 eV, so a fitted 1402.12346 started at a
         # shift of −0.003 eV, with Shift enabled.
         self._set_reference: float | None = None
         self._has_dataset = dataset_name is not None
@@ -158,9 +157,8 @@ class CalibrateDialog(QDialog):
         self.cmb_reference = QComboBox()
         for label, _energy, _kind in self._references:
             self.cmb_reference.addItem(label)
-        self.spin_reference = QDoubleSpinBox()
+        self.spin_reference = ExactDoubleSpinBox(2)
         self.spin_reference.setRange(-1000.0, 100_000.0)
-        self.spin_reference.setDecimals(2)
         self.spin_reference.setSingleStep(0.01)
         self.spin_reference.setKeyboardTracking(False)
         reference = QWidget()
@@ -251,6 +249,9 @@ class CalibrateDialog(QDialog):
 
         self.cmb_reference.currentIndexChanged.connect(self._reference_changed)
         self.spin_reference.valueChanged.connect(self._reference_typed)
+        # Also the very number shown (16.56 of 16.5649): the box's own value
+        # does not change with it.
+        self.spin_reference.lineEdit().textEdited.connect(self._reference_typed)
         self.cmb_line.currentIndexChanged.connect(self._line_changed)
         self.apply_group.buttonToggled.connect(self._apply_changed)
         self.chk_keep.toggled.connect(self._keep_toggled)
@@ -348,7 +349,7 @@ class CalibrateDialog(QDialog):
 
     def _put_reference(self, energy: float) -> None:
         with signals_blocked(self.spin_reference):
-            self.spin_reference.setValue(energy)
+            self.spin_reference.set_rounded(energy, 2)
         self._set_reference = float(energy)
 
     def _reference_typed(self) -> None:

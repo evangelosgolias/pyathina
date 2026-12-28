@@ -21,7 +21,9 @@ Quick: XMC(L)D
    **w2**.
 3. The result ``xmcd`` (``xmcd3d`` for stacks) appears in the current folder.
    Stacks are combined layer by layer; of two energy scans in opposite
-   directions, w2 is turned round, so that each layer is one energy.
+   directions, w2 is turned round, so that each layer is one energy. The
+   status bar says so when the energies of the two differ by more than half a
+   step, or when their pixels have other sizes.
 
 A **two-layer stack** works too: bring its window to the front and press
 **X** — layer 0 is w1, layer 1 is w2, the result is ``<name>_xmcd``.

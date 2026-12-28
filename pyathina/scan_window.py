@@ -89,7 +89,7 @@ from PyQt6.QtWidgets import (
 from pyathina import cloud_files, file_formats
 from pyathina.experiment import format_size
 from pyathina.file_checks import is_foreign, without_quotes
-from pyathina.formatting import composed
+from pyathina.formatting import compact_number, composed
 from pyathina.io import _h5_import_profile_data_path, choose_h5_dataset, load_stack_auto, with_files_read_along
 from pyathina.qt_signals import signals_blocked
 from pyathina.scan_patterns import MAXPEEM, Rules
@@ -444,7 +444,8 @@ def header_text(attrs: dict, layer: int = 0) -> str:
         if value is None or value == "":
             continue
         units = {"um": "µm"}.get(str(units), str(units))
-        number = f"{value:.4g}" if isinstance(value, (int, float)) else str(value)
+        # Seven digits: all that the numbers in the image's file have.
+        number = compact_number(value, 7) if isinstance(value, (int, float)) else str(value)
         said.append(f"{before}{number} {units}".strip())
     return ", ".join(said)
 

@@ -2688,6 +2688,74 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertIn("source [bin]  (as source_bin)", self.run_lines("ls"))
         self.assertEqual(self.printed("Print source_bin[0][0][0], 'source [bin]'[0][0][0]"), ["1  1"])
 
+    def test_an_operation_that_refuses_a_wave_changes_none(self) -> None:
+        """Sort had sorted the key and the waves before the short one; the
+        command typed again left the others beside a sorted key."""
+        self.run_lines(
+            "Make/O energy={705,701,703}, signal={350,10,30}, reference={5,1,3}, short={1,2}, order={2,1,0}",
+            "Make/O/N=(3,4) image2=p+q*q; w=z*p; Make/O/C/N=3 pairs=cmplx(p,1)",
+        )
+        names = ("energy", "signal", "reference", "short", "image2", "w")
+        before = {name: self.wave(name).copy() for name in names}
+        for line in (
+            "Sort energy, energy, signal, short, reference", "IndexSort order, signal, short",
+            "Unwrap 360, signal, image2", "Unwrap 360, signal, pairs", "Reverse/DIM=1 image2, signal",
+            "Reverse signal, reference/D=:nofolder:x", "Differentiate/DIM=1 image2, signal",
+            "Integrate signal, image2/X=short", "Smooth/DIM=2 1, w, image2",
+            "Reverse/P signal/D=turned, short/D=:nofolder:x", "SetScale/P z, 5, 2, w, signal",
+        ):
+            with self.subTest(line):
+                steps = self.console.steps_made
+                self.assertIn("error", self.run_lines(line))
+                self.assertEqual(self.console.steps_made, steps)  # nothing for Undo
+                for name in names:
+                    np.testing.assert_array_equal(self.wave(name), before[name], name)
+                np.testing.assert_array_equal(self.item("w").stack.z_coords, [700.0, 701.0])
+        self.assertEqual(self.run_lines("Sort energy, energy, signal, reference"), "")
+        for name, right in (("energy", [701, 703, 705]), ("signal", [10, 30, 350]), ("reference", [1, 3, 5])):
+            np.testing.assert_array_equal(self.wave(name), right)
+
+    def test_a_backup_among_the_waves_is_refused_before_any_changes(self) -> None:
+        self.run_lines("Make/O key={3,1,2}, signal={3,1,2}, kept={3,1,2}")
+        self.item("kept").kind = "backup"
+        for line in ("Sort key, signal, kept", "Reverse signal, key/D=kept", "Smooth 1, kept", "Reverse signal/D=new, key/D=kept"):
+            with self.subTest(line):
+                steps = self.console.steps_made
+                self.assertIn("is a backup", self.run_lines(line))
+                self.assertEqual(self.console.steps_made, steps)
+                self.assertNotIn("new", [item.name for item in self.experiment.items()])
+                for name in ("signal", "kept"):
+                    np.testing.assert_array_equal(self.wave(name), [3, 1, 2])
+
+    def test_no_memory_for_a_later_wave_changes_none(self) -> None:
+        from pyathina import igor_operations
+
+        self.run_lines("Make/O/N=9 one=p, two=p*p")
+        real, calls = igor_operations._binomial, []
+
+        def second(*args):
+            calls.append(1)
+            if len(calls) == 2:
+                raise MemoryError("Unable to allocate 1 GiB")
+            return real(*args)
+
+        with mock.patch.object(igor_operations, "_binomial", second):
+            self.assertIn("Unable to allocate", self.run_lines("Smooth 2, one, two"))
+        np.testing.assert_array_equal(self.wave("one"), np.arange(9.0))
+        self.assertEqual(self.run_lines("Smooth 2, one, two"), "")
+        np.testing.assert_allclose(self.wave("two")[2:7], np.arange(2.0, 7.0) ** 2 + 1)
+
+    def test_several_waves_each_with_its_destination(self) -> None:
+        """The comma after /D=dest was taken with the flag: only the last
+        wave could have one. A later wave may be made from an earlier result."""
+        self.run_lines("Make/O/D/N=9 curve=p^2, slope=77, bend=77", "Differentiate curve/D=slope, slope/D=bend")
+        np.testing.assert_allclose(self.wave("slope")[1:8], 2.0 * np.arange(1, 8))
+        np.testing.assert_allclose(self.wave("bend")[2:7], 2.0)
+
+    def test_the_running_median_of_an_empty_wave_is_empty(self) -> None:
+        self.assertEqual(self.run_lines("Make/O/N=0 none; Smooth/M=0 3, none"), "")
+        self.assertEqual(self.wave("none").size, 0)
+
     def test_python_mode_is_plain_python_and_variables_survive_switching(self) -> None:
         self.console.set_mode("python")
         self.run_lines("y = 5", "text = 'x'", "power = 2 ^ 3")
@@ -2743,6 +2811,14 @@ class DriftAfterMoreLayersTests(unittest.TestCase):
                 self.assertEqual((len(saved["shifts_yx"]), marked), (4 if name == "w" else 6, False))
         # One image of them is an image of its own.
         self.assertEqual(after("w = Drift(w)", "Redimension/N=(-1,-1,1) w"), (None, False))
+
+
+class WaveTextTests(unittest.TestCase):
+    def test_the_ends_of_an_axis_are_those_it_has(self) -> None:
+        energy = np.linspace(706.95, 719.95, 131)  # was 707…720 eV
+        data = xr.DataArray(np.zeros(131), dims=("energy",), coords={"energy": energy})
+        data.coords["energy"].attrs["units"] = "eV"
+        self.assertIn("[706.95…719.95 eV]", repr(Wave(data)))
 
 
 if __name__ == "__main__":

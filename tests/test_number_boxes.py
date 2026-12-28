@@ -18,8 +18,8 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QLocale, QPoint, QPointF, Qt, QTimer
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtCore import QEvent, QLocale, QPoint, QPointF, Qt, QTimer
+from PyQt6.QtGui import QKeyEvent, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -145,6 +145,36 @@ class BoxTests(_Case):
                     box.interpretText()
                     self.assertEqual(box.value(), value)
 
+    def test_the_minus_that_athina_writes(self) -> None:
+        # −0.32, as in Calibrate and beside an axis: typed it was 0.32 in a
+        # plain box, and the others took it neither typed nor pasted.
+        exact = ExactDoubleSpinBox(3)
+        self.window.layout().addWidget(exact)
+        exact.show()
+        for box in (self.plain, self.compact, exact):
+            for text, value in (("\u22120.32", -0.32), ("\u22120,32", -0.32), ("\u22122e2", -200.0), ("-0.32", -0.32)):
+                with self.subTest(box=type(box).__name__, text=text):
+                    box.setValue(7)
+                    self.type_into(box, "")
+                    for sign in text:  # keyClicks() knows no such sign
+                        key = QKeyEvent(QEvent.Type.KeyPress, 0, Qt.KeyboardModifier.NoModifier, sign)
+                        QApplication.sendEvent(box, key)
+                    number_boxes.take_typed()
+                    self.assertEqual(box.value(), value)
+                    box.setValue(7)
+                    box.selectAll()
+                    box.lineEdit().insert(text)  # as Paste does
+                    number_boxes.take_typed()
+                    self.assertEqual(box.value(), value)
+            for text in ("\u22121,234.5", "\u22121.234,5"):  # only pasted: a typed comma is the point
+                with self.subTest(box=type(box).__name__, text=text):
+                    box.setRange(-2000, 2000)
+                    box.setValue(7)
+                    box.selectAll()
+                    box.lineEdit().insert(text)
+                    number_boxes.take_typed()
+                    self.assertEqual(box.value(), -1234.5)
+
     def test_spaces_between_the_thousands(self) -> None:
         # Only the 12 of 12 000 was taken.
         threshold = ExactDoubleSpinBox(6)
@@ -165,7 +195,10 @@ class BoxTests(_Case):
         cases = [(self.plain, "1.25e2", 125.0), (self.plain, "2,5E-1", 0.25), (self.plain, "2e-5", 2e-5)]
         cases += [(self.compact, "1.25e2", 125.0), (self.whole, "35", 35)]
         cases += [(box, text, None) for box in (self.plain, self.compact) for text in ("2e9", "2e")]
-        cases += [(self.whole, text, None) for text in ("3,5", "3.5", "2e1", "2e-5", "1,234")]
+        cases += [(self.whole, text, None) for text in ("3,5", "3.5", ".5", ",5", "2e1", "2e-5", "1,234")]
+        # The minus was left out of a box from 0 on, and the 5 taken.
+        cases += [(box, text, None) for box in (self.plain, self.compact, self.whole) for text in ("-5", "-12")]
+        cases += [(box, text, None) for box in (self.plain, self.compact) for text in ("-0.5", "-3,75")]
         for tracking in (False, True):
             for box, text, value in cases:
                 with self.subTest(box=type(box).__name__, text=text, tracking=tracking):
@@ -179,6 +212,22 @@ class BoxTests(_Case):
                     self.assertEqual((box.value(), len(pressed)), (7, 0) if value is None else (value, 1))
                     QTest.mouseClick(self.button, LEFT)
                     self.assertEqual((box.value(), pressed[-1]), (7 if value is None else value, True))
+
+    def test_a_minus_typed_over_the_number_and_its_unit(self) -> None:
+        # Three clicks mark the unit, too: at -0 Qt wrote it again, 0.000 eV,
+        # and the box went on with 0.
+        for box, text in ((self.plain, "-0.32"), (self.plain, "-5"), (self.whole, ".5"), (self.whole, "-0.5")):
+            with self.subTest(box=type(box).__name__, text=text):
+                box.setRange(0, 1000)
+                box.setSuffix(" eV")
+                box.setKeyboardTracking(True)
+                box.setValue(7)
+                box.setFocus()
+                box.lineEdit().selectAll()
+                QTest.keyClicks(box, text)
+                self.assertEqual(box.text(), f"{text} eV")
+                self.assertFalse(number_boxes.take_typed())
+                self.assertEqual(box.value(), 7)
 
     def test_return_and_leaving_refuse_too(self) -> None:
         returned = []

@@ -35,6 +35,7 @@ from pyathina.image_operations import (
     EmptyLayers,
     LeftOut,
     append_operation_name,
+    by_number_note,
     layer_images,
 )
 from pyathina.models import ImageStack
@@ -184,6 +185,7 @@ class XMCDMixin:
         )
         self.statusBar().showMessage(
             f"Calculated XMCD as {saved.name}{left_out.dark_note(percent)}{beyond_one_note(result)}."
+            f"{by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name))}"
         )
 
     def _calculate_active_two_layer_xmcd(self) -> bool:
@@ -384,6 +386,9 @@ class XMCDMixin:
         window.show()
         window.raise_()
         window.activateWindow()
+        apart = by_number_note(angle_item.stack, radius_item.stack, (angle_item.name, radius_item.name))
+        if apart:
+            self.statusBar().showMessage(apart.strip())
 
     def _remove_domain_polar_window(self, window) -> None:
         if window in self.domain_polar_windows:
@@ -715,6 +720,9 @@ class XMCDMixin:
         window.raise_()
         window.activateWindow()
         self._set_active_window(item_id)
+        apart = by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name))
+        if apart:
+            self.statusBar().showMessage(apart.strip())
 
     def calculate_selected_image_expression(self) -> None:
         selected = [
@@ -793,6 +801,7 @@ class XMCDMixin:
         )
         self.statusBar().showMessage(
             f"Calculated expression as {saved.name}."
+            f"{by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name))}"
         )
 
     def open_interactive_image_calculation(self) -> None:
@@ -865,6 +874,9 @@ class XMCDMixin:
         window.raise_()
         window.activateWindow()
         self._set_active_window(item_id)
+        apart = by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name))
+        if apart:
+            self.statusBar().showMessage(apart.strip())
 
     def _on_interactive_xmcd_recalculated(
         self,

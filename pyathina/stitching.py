@@ -36,6 +36,7 @@ from pyathina.models import ImageStack, even_grid
 from pyathina.overlay import Layer, layer_of
 from pyathina.processing import apply_shift
 from pyathina.shift_measurement import dark_surroundings, in_pixels
+from pyathina.stxm import layers_apart
 
 Place = tuple[float, float]
 Progress = Callable[[int, int], None]
@@ -1133,6 +1134,14 @@ def layers_side_by_side(stacks: Sequence[ImageStack], first: int = 0) -> list[li
     it."""
     count = min(stack.n_images for stack in stacks)
     return np.transpose([stack.layers_along(stacks[first])[:count] for stack in stacks]).tolist()
+
+
+def energies_note(stacks: Sequence[ImageStack], names: Sequence[str]) -> str:
+    """A sentence for the status line where every layer was stitched and the
+    pieces are not at the same energies."""
+    apart = (layers_apart(stacks[0], stack, (names[0], name)) for stack, name in zip(stacks[1:], names[1:]))
+    told = next(filter(None, apart), "")
+    return f" Note: {told}." if told else ""
 
 
 def map_of(

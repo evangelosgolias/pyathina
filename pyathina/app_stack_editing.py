@@ -23,6 +23,7 @@ from pyathina.image_operations import (
     layer_orders,
     layers_known,
     loses_z_values,
+    only_numbered_note,
     parse_layer_selection,
     parse_remove_selection,
     remove_stack_layers,
@@ -49,7 +50,7 @@ class StackEditingMixin:
         self._refresh_browser(select_id=stacked.item_id)
         self.statusBar().showMessage(
             f"Created {stacked.name} with "
-            f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}."
+            f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}{self._no_z_note(item_ids)}."
             f"{self._complex_note(item_ids)}"
         )
 
@@ -69,7 +70,7 @@ class StackEditingMixin:
         self.display_experiment_item(stacked.item_id)
         self.statusBar().showMessage(
             f"Created transient {stacked.name} with "
-            f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}."
+            f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}{self._no_z_note(item_ids)}."
             f"{self._complex_note(item_ids)}"
         )
 
@@ -79,6 +80,10 @@ class StackEditingMixin:
         items = [self.experiment.get(str(item_id)) for item_id in item_ids]
         why = shared_value_attrs([item.stack for item in items if item is not None])[1]
         return f", without a unit: {why}" if why else ""
+
+    def _no_z_note(self, item_ids: list[str]) -> str:
+        items = [self.experiment.get(str(item_id)) for item_id in item_ids]
+        return only_numbered_note([item.stack for item in items if item is not None])
 
     def _complex_note(self, item_ids: list[str]) -> str:
         """That the stack made of these datasets is complex, though some are real."""

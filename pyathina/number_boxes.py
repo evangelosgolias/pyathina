@@ -11,10 +11,11 @@ take what is typed:
   comma of the thousands made 3,67 into 367, and on a Swedish or German
   computer the point made 3.67 into 367.
 * An exponent can be typed: a plain box refused the "e", and 2e-5 became 25.
-* 3.5 (or 3,5) in a whole-number box, and 2e12 where 1000 is the limit, are
-  refused as a whole, not key by key (35, 20): the number from before comes
-  back. The button pressed with it, Return or a step (the arrows, the wheel)
-  then does nothing: it must be pressed again, with the number the box shows.
+* 3.5 (or 3,5, or .5) in a whole-number box, -5 in a box from 0 on, and 2e12
+  where 1000 is the limit, are refused as a whole, not key by key (35, 5, 20):
+  the number from before comes back. The button pressed with it, Return or a
+  step (the arrows, the wheel) then does nothing: it must be pressed again,
+  with the number the box shows.
 * A box, field or cell being typed in is not filled again when the data
   change behind it (:func:`being_typed`, :func:`after_typing`): the old number
   came back in the middle of the new one, 16 over 4 became 46.
@@ -200,9 +201,10 @@ class _TypedNumber(QValidator):
         return QValidator.State.Acceptable if taken else QValidator.State.Intermediate
 
     def validate(self, text: str, position: int):
-        number = plain = self._number(text)
-        if grouped := _GROUPED.fullmatch(number.strip()):
-            plain = number.replace(grouped[1] or grouped[2], "")
+        number = self._number(text)
+        plain = number.replace("\u2212", "-")  # as athina writes it
+        if grouped := _GROUPED.fullmatch(plain.strip()):
+            plain = plain.replace(grouped[1] or grouped[2], "")
         if plain.count(",") == 1 and "." not in plain:
             plain = plain.replace(",", ".")
         if plain != number:
@@ -211,10 +213,16 @@ class _TypedNumber(QValidator):
         typed = _NUMBER.fullmatch(number.strip())
         if typed and typed[2]:
             return self._exponent_state(text, number), text, position
-        result = self._own.validate(text, position)
-        if typed and "." in number and isinstance(self.parent(), QSpinBox):
-            return QValidator.State.Intermediate, text, position
-        return result
+        # What this box cannot take stays in it from its first sign on ("-",
+        # "."): with that left out, the rest was another number (5 of -5, .5).
+        box = self.parent()
+        wrong = "." in number and isinstance(box, QSpinBox) or "-" in number and box.minimum() >= 0
+        if wrong and _NUMBER.fullmatch(number.strip() + "0"):
+            # With its unit, as Qt has it. Where that was typed over (three
+            # clicks mark it, too) Qt wrote it again at -0 of -0.32: 0.00 eV.
+            position += len(box.prefix()) if not text.startswith(box.prefix()) else 0
+            return QValidator.State.Intermediate, f"{box.prefix()}{number}{box.suffix()}", position
+        return self._own.validate(text, position)
 
     def fixup(self, text: str) -> str:
         return self._own.fixup(text)

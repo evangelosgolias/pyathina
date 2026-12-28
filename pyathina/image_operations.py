@@ -27,7 +27,7 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
-from pyathina.formatting import pixels_and_share, same_unit, unit_inverted
+from pyathina.formatting import in_units, no_unit, pixels_and_share, same_unit, unit_inverted
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import (
@@ -47,6 +47,7 @@ from pyathina.models import (
     without_strays,
 )
 from pyathina.resampling import nearest_fill, resample_with_gaps
+from pyathina.stxm import layers_apart
 
 
 # The history of 4D data's chunks (pyathina.chunks).
@@ -315,6 +316,46 @@ def without_light(image: np.ndarray, percent: float, *, layer: int | None = None
         )
     with np.errstate(invalid="ignore"):
         return image < 0.01 * percent * level
+
+
+def only_numbered_note(stacks: list[ImageStack]) -> str:
+    """For the status line: that the layers of a stack made of these are only
+    numbered though some of them had z values, as their z axes are not one."""
+    for one in stacks:
+        if not no_unit(one.axis_units("z")) and any(loses_z_values(one, other) for other in stacks):
+            return f", its layers only numbered: the z axes are not all {one.axis_label('z')}"
+    return ""
+
+
+def pixels_apart(stack: ImageStack, other: ImageStack, names) -> str:
+    """Where the axes of two images of as many pixels say that these have not
+    one size, by more than a pixel over the whole image: "the pixels are of
+    0.1 µm in w1 and of 0.2 µm in w2"; "" where they agree or do not tell."""
+    for axis in ("x", "y"):
+        units = [one.axis_units(axis) for one in (stack, other)]
+        here, there = (np.asarray(one.data_array.coords[axis].values, dtype=np.float64) for one in (stack, other))
+        converted = None if any(map(no_unit, units)) else in_units(there, units[1], units[0])
+        if converted is None or not here.size == there.size > 1:
+            continue
+        size, other_size, given = (float(np.ptp(values)) / (here.size - 1) for values in (here, converted, there))
+        if abs(other_size - size) * here.size > min(size, other_size):
+            # With the digits that tell them apart: 0.1 and 0.1004 µm were "0.1 µm" twice.
+            digits = next((n for n in range(3, 9) if f"{size:.{n}g}" != f"{other_size:.{n}g}"), 9)
+            return (
+                f"the pixels are of {size:.{digits}g} {units[0]} in {names[0]} "
+                f"and of {given:.{digits}g} {units[1]} in {names[1]}"
+            )
+    return ""
+
+
+def by_number_note(stack: ImageStack, other: ImageStack, names, *, layers: bool = True) -> str:
+    """A sentence for the status line where two datasets are put together
+    pixel by pixel (and with ``layers`` layer by layer) and their axes say
+    something else. No refusal: a formula may be meant for other energies, and
+    the image of a camera's own pattern divides any other."""
+    found = [pixels_apart(stack, other, names), layers_apart(stack, other, names) if layers else ""]
+    told = "; ".join(filter(None, found))
+    return f" Note: {told}." if told else ""
 
 
 def normalize_stack_by_image(

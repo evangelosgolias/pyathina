@@ -399,6 +399,9 @@ class IgorRuntime:
         self.operations: dict[str, Callable] = igor_operations.OPERATIONS
         self._reads: dict[str, Any] = {}
         self._live: dict[str, Any] = {}
+        # What an operation on several waves stores at its end (_all_or_none):
+        # the dataset, the waves read until then, and how to store it.
+        self.held: list | None = None
         # The waves a Make has worked out and not stored yet.
         self._pending: list[ExperimentItem] = []
         self._out_of_range: list[str] = []
@@ -794,6 +797,8 @@ class IgorRuntime:
         live = self._live.get(item.item_id)
         if live is not None:
             return live
+        if self.held and any(item is of for of, _read, _store in self.held):
+            self.store_held()  # this one is made from an earlier result of the operation
         wave = self._reads.get(item.item_id)
         if wave is None:
             data = item.full_stack.data_array if item.full_stack is not None else item.profile
@@ -1952,6 +1957,27 @@ class IgorRuntime:
         return np.array(values, dtype=_list_dtype(values))
 
     # -- writing waves -----------------------------------------------------
+    def hold(self, item: ExperimentItem | None, store: Callable[[], Any]) -> None:
+        """Keep ``store`` for the end of the operation; ``item``: the dataset
+        it changes, None for a new one. One that cannot be changed is refused
+        now, before anything is stored."""
+        if item is not None:
+            self.session.check_changeable(item)
+        self.held.append((item, list(self.console._accessed), store))
+
+    def store_held(self) -> None:
+        """Store what the operation has worked out, each with the waves read
+        until then as its sources in the history."""
+        held, self.held = self.held, None
+        read = self.console._accessed
+        try:
+            for _item, sources, store in held:
+                self.console._accessed = sources
+                store()
+        finally:
+            self.console._accessed = read
+            self.held = []
+
     def write_values(self, item: ExperimentItem, values: np.ndarray) -> None:
         """New values for an existing wave (same shape: scaling kept)."""
         self.console._replace(item, values)
@@ -2523,7 +2549,9 @@ class OpCursor:
             raise IgorError(f"{self.name}: unexpected {self.tok.text!r}")
 
     # -- flags --------------------------------------------------------------
-    def flags(self) -> "Flags":
+    def flags(self, *, of_wave: bool = False) -> "Flags":
+        """The flags here. ``of_wave``: those after a wave (/X=xw /D=dest),
+        where a comma that follows is the one before the next wave."""
         flags = Flags(self)
         while self.tok.is_op("/") and self.parser.peek().kind == "name":
             self.parser.advance()
@@ -2533,7 +2561,8 @@ class OpCursor:
                 value = self._flag_value()
             flags.values[name] = value
         if flags.values:
-            self.accept(",")
+            if not of_wave:
+                self.accept(",")
             self._refuse_unknown_flags(flags)
         return flags
 

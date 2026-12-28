@@ -52,7 +52,9 @@ Sorting
    Combines compatible selected images into a stack. It keeps the unit of
    their values when all of them have the same one. Unlike ones (degrees with
    radians, the axes of an XMLD angle map with other angles) leave it without,
-   and the status bar says so.
+   and the status bar says so. Its layers keep their z values, their energies
+   say, when all the z axes have one name and one unit; otherwise they are only
+   numbered, and the status bar says that too.
 
 ``Combine into 4D…`` (right-click)
    Joins selected stacks of one size into a 4D dataset, one chunk each
@@ -631,6 +633,9 @@ Processing operations
    is paired by number, and so are a few images all taken at one energy, field
    or temperature. Of two stacks over kinetic and binding energy, which run
    against each other in one scan, none is turned round.
+   Two scans at other energies are put together by number, too, and the status
+   bar names the first layer where the energies differ by more than half a step.
+   It also says when the pixels of the two have other sizes.
    Layers that only have numbers are paired by number; use
    **Flip stack** on one of the two if they were taken the other way round.
    **XMC(L)D**, **Calculate**, **Calculate OD** and **Combine into 4D** pair

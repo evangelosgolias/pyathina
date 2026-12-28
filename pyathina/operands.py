@@ -16,13 +16,13 @@ from typing import Any
 from pyathina.analysis import history_in, source_metadata, stored_analysis_metadata
 from pyathina.console_lines import BY_COMMAND
 from pyathina.experiment import ExperimentItem
-from pyathina.text_spectra import TABLE_CALL, TEXT_SPECTRUM_KEY, file_of_spectrum
+from pyathina.io import loaded_files
+from pyathina.text_spectra import TABLE_CALL, TEXT_SPECTRUM_KEY, file_of_spectrum, part_with_column
 
 # The histories in a history hold others in turn, and a = a * b, b = b * a ...
 # doubles them each time: no more steps than this are kept with one.
 STEPS_MOST = 60
 _LOOKED_AT = 20  # records: where the same dataset's history is looked for
-_FILES = "source_files"
 _PART = "h5_dataset_path"
 
 
@@ -81,15 +81,17 @@ def whole_history(entry: Mapping, own: list) -> list[dict] | None:
 
 
 def part_of(item: ExperimentItem) -> str:
-    """The path of a dataset in its HDF5 file, or of its images in each of
-    several files; the LoadTable(...) that reads it from a table; "" of
-    others."""
+    """Which part of its file a dataset is, as Load takes it: the path in an
+    HDF5 file, or in each of several files; one of the columns of a text file.
+    The LoadTable(...) that reads it from a table; "" of others."""
     attrs = item.full_stack.data_array.attrs if item.full_stack is not None else item.profile.attrs
     if attrs.get(_PART):
         return str(attrs[_PART])
     record = attrs.get(TEXT_SPECTRUM_KEY)
     if isinstance(record, Mapping) and record.get(TABLE_CALL):
         return f"LoadTable({record[TABLE_CALL]})"
+    if isinstance(record, Mapping):
+        return part_with_column(record)
     files = attrs.get("source_metadata")
     parts = {str(one.get(_PART) or "") for one in files if isinstance(one, Mapping)} if isinstance(files, (list, tuple)) else set()
     return parts.pop() if len(parts) == 1 else ""
@@ -105,10 +107,10 @@ def operand_metadata(item: ExperimentItem, *, data_browser_path: str | None = No
             **profile_metadata(item),
         }
     attrs = item.full_stack.data_array.attrs
-    files = attrs.get(_FILES)
+    files = loaded_files(attrs)
     return {
         **source_metadata(item, data_browser_path=data_browser_path),
-        **({"files": [str(file) for file in files]} if isinstance(files, (list, tuple)) and len(files) > 1 else {}),
+        **({"files": files} if len(files) > 1 else {}),
         **({"part": part} if (part := part_of(item)) else {}),
         "shape": [int(size) for size in item.full_stack.data.shape],
         **kept_history(attrs),

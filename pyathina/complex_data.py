@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import xarray as xr
 
-from pyathina.formatting import no_unit, same_unit
+from pyathina.formatting import in_units, no_unit
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, is_uneven
 
 try:  # NumPy 1.25 and later
@@ -622,15 +622,21 @@ def _check_same_axes(first: ImageStack, second: ImageStack) -> None:
     for axis in first.axes:
         a = np.asarray(first.data_array.coords[axis].values, dtype=np.float64)
         b = np.asarray(second.data_array.coords[axis].values, dtype=np.float64)
+        units = [stack.axis_units(axis) for stack in (second, first)]
+        # (nm beside µm are converted; 0 to 5 px are not 0 to 5 µm.)
+        b = b if any(map(no_unit, units)) else in_units(b, *units)
+        if b is None:
+            raise ValueError(
+                f"The {axis} axes of {first.name} ({units[1]}) and {second.name} ({units[0]}) "
+                "have units that do not go together."
+            )
         # By the size of the axis and its step, whatever the unit: delays of
         # 0 to 50 ps in seconds are not those of 500 to 550 ps.
         scale = float(np.nanmax(np.abs(np.concatenate([a, b])))) if a.size else 0.0
         steps = np.abs(np.diff(a))
         steps = steps[np.isfinite(steps) & (steps > 0)]
         near = max(1e-9 * scale, 1e-3 * float(np.min(steps)) if steps.size else 0.0)
-        units = [stack.axis_units(axis) for stack in (first, second)]
-        other_unit = not any(map(no_unit, units)) and not same_unit(*units)  # (0 to 5 m are not 0 to 5 µm)
-        if other_unit or not np.allclose(a, b, rtol=1e-6, atol=near, equal_nan=True):
+        if not np.allclose(a, b, rtol=1e-6, atol=near, equal_nan=True):
             raise ValueError(
                 f"The {axis} axes of {first.name} and {second.name} differ: "
                 "they must hold values of the same pixels."

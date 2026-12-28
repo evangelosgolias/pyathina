@@ -75,6 +75,8 @@ uneven steps or going back and forth, as in a field loop. The result is a curve
 of its own, ``signal_vs_field``: fits, exports, saved graphs and figures take it
 as any other. It does not change when you change the two curves later: plot them
 again. Points without an x are left out, and the status bar says how many.
+The points are taken by their number: the status bar says so when the two were
+recorded over other energies, or one of them the other way.
 
 In the console's Igor mode ``Display signal vs field`` does the same, and
 ``Interpolate2`` puts a curve on other x values::

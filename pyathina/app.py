@@ -1950,20 +1950,14 @@ class MainWindow(
             )
         if item is None or window is None:
             return
-        already = self.active_window_id == item_id and self._active_stack_display_window is window
+        display = window if isinstance(window, StackDisplayWindow) else None
+        already = self.active_window_id == item_id and self._active_stack_display_window is display
         self.active_window_id = item_id
         self._last_measurement_surface = "image"
-        self._active_stack_display_window = (
-            window if isinstance(window, StackDisplayWindow) else None
-        )
+        self._active_stack_display_window = display
         self._retarget_drawing_palette()
         self._retarget_angle_histogram()
-        self.processing.set_linked_view_active(
-            self._display_key_for_window(
-                window if isinstance(window, StackDisplayWindow) else None
-            )
-            in self._linked_views
-        )
+        self.processing.set_linked_view_active(self._display_key_for_window(display) in self._linked_views)
         for _candidate_id, candidate in self._all_stack_display_entries():
             candidate.set_active_indicator(candidate is window)
         if item.kind == "backup":

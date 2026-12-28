@@ -606,6 +606,16 @@ class PyAthinaSession:
             parent_id=parent_id,
         )
 
+    @staticmethod
+    def check_changeable(item: ExperimentItem) -> None:
+        """ValueError for a backup. As the menus: it is only restored or
+        removed (after e_undo = 5, Restore gave 5)."""
+        if item.kind == "backup":
+            raise ValueError(
+                f"'{item.name}' is a backup: restore it or remove it; "
+                "it cannot be changed."
+            )
+
     def replace(
         self,
         reference: str | ExperimentItem,
@@ -624,13 +634,7 @@ class PyAthinaSession:
         """
         with self._lock:
             item = self.resolve(reference)
-            if item.kind == "backup":
-                # As the menus: a backup is only restored or removed (after
-                # e_undo = 5, Restore gave 5).
-                raise ValueError(
-                    f"'{item.name}' is a backup: restore it or remove it; "
-                    "it cannot be changed."
-                )
+            self.check_changeable(item)
             source_items = [self.resolve(source) for source in (sources or [])]
             given = _given(data)
             copied = given is not data
