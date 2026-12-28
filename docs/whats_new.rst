@@ -7,6 +7,62 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.81.2 — 28 December 2026
+-------------------------
+
+Corrections, and one change in formulas. The search tried the newest parts together with the older ones, compared every ± with
+simulated measurements and the screen with the data, and worked on very large stacks.
+
+log is base 10 in every formula
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In Image Calculation, in the Expression of a curve, in Fit XMLD Map and in ``Formula`` of the Python mode, ``log`` was the natural
+logarithm. It is the one of **base 10** now, and ``ln`` the natural one, as in Igor and in athina's Igor console. ``log10`` is no
+longer a name in formulas. Where you typed ``log`` and meant the natural logarithm, type ``ln``. NumPy's ``np.log`` stays the natural one,
+and the optical density is -ln(I/I₀) as before.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **Import Table and LoadTable** left out the lines above a comment, a text or a short line in the middle of the table, and the
+  first points of a file with a shorter header. The status bar says so now: set **Numbers from line**, or ``first=``.
+* **Thousands in text files**: where 1.250 was read as 1250 in one column and 32.668 as 32.668 in another, only the first was said.
+  Now both are.
+* **Interp2D and Interp3D** on a map of angles gave 0° between 178° and -178°. They take the short way now.
+* **RGB composite**: closed, and opened again after one of its maps had changed, it kept the old levels and thresholds, so the shares of
+  the classes were wrong.
+* **Plot Y vs X** over a wave of kinetic energies was fitted as if they were binding energies.
+* **Curves that go back and forth**, such as field loops: ``area``, ``faverage``, ``interp``, ``x2pnt`` and ``w(x)`` gave the value of one branch or of
+  neither. They refuse them now; ``area`` and ``faverage`` still take a spectrum scanned up and down.
+* **Display y vs x** in the Igor console replaced the first curve when the waves in another folder had the same names.
+
+How well a result is known
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **XMCD Sum Rules**: the ± from the noise was up to 20 % too small or too large, and is right within some 10 % now.
+* **Calibrate** says when the ± of a Fermi edge is too small, as in a spectrum from an image of the dispersive plane.
+* **Peak fitting** of a normalized XAS spectrum says that the ± of the heights leave out the error of the edge step, and how large that
+  one is.
+* The manual says what the ± of **Zero in ROI** and of the sum rules leave out.
+
+Large data
+~~~~~~~~~~
+
+* **Filter, Threshold, Edges, Second Derivative, Resampling** and **Segment Domains** of a stack show their progress and can be
+  cancelled. athina did not answer until they had ended.
+* Resampling, Binning and Second Derivative need much less memory. Flip Stack, live Z and plane profiles, Loess smoothing, and saving an
+  experiment of thousands of datasets are faster.
+
+Other corrections
+~~~~~~~~~~~~~~~~~
+
+* **Tight** on a zoomed image sets the automatic contrast from the pixels you see.
+* The spline **Baseline** works when an energy was measured twice.
+* **From History** says that a curve of Plot Y vs X was made of two datasets.
+* **Rotate Image**: the tooltip of Save Copy has the right name after a rename.
+
 1.81.1 — 28 December 2026
 -------------------------
 
