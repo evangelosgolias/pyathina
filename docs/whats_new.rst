@@ -7,6 +7,22 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.81.3 — 28 December 2026
+-------------------------
+
+Corrections only, from an independent review. These could give a wrong number without a word:
+
+* **Calculate OD** with a dataset as I₀: a stack of other energies and one row or column could be taken as an image, and an image of
+  one row as a spectrum. Both are refused now. Where an energy of I₀ or of the stack was missing, nothing was compared, and an I₀
+  recorded the other way round was not reversed: athina says now which one is missing. An I₀ exactly half an energy step off is refused, as
+  the manual says. **Normalise by line** pairs in the same way.
+* **XMCD Sum Rules and moment maps**: with the **L₃ | L₂ split** between two measured energies, p and the spin moment were slightly
+  off, most where the steps are wide and the XMCD changes much from one energy to the next. A split at a measured energy gave the right number.
+* **Apply saved**: a dataset that was corrected for drift, cropped or binned, resampled to its old size and corrected again offered
+  saved corrections that did not fit. It has none now, as after cropping alone.
+* **Curves of angles** in **Average** and in Formula: where a curve had several values at its only energy, their plain mean was taken: 0°
+  for 89° and -89°.
+
 1.81.2 — 28 December 2026
 -------------------------
 
