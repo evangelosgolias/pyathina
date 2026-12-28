@@ -168,9 +168,9 @@ def _thousands(lines: list[str], rows: list[list[str]], separator: str | None) -
     1.600,5 become 1600 and 1600,5. Whether 1.600 is 1.6 or 1600 follows from
     its column (_column_sign); where nothing tells, its sign is the decimal
     one. The answer is what is to be said of the first number that others
-    decided, or that is not as others of its table are; where all are in
-    doubt, of the first with each sign."""
-    said: dict[str, str] = {}  # by the sign in doubt
+    decided, or that is not as others of its table are, for each sign and each
+    way in which it was read."""
+    said: dict[tuple[str, str], str] = {}  # by the sign in doubt, and the decimal sign it was read with
     forms = [[number_forms(_unquoted(cell)) for cell in row] for row in rows]
     for table in _tables(lines, rows, forms):
         shown = _decimal_sign([(rows[number], forms[number]) for number in table])
@@ -200,13 +200,13 @@ def _thousands(lines: list[str], rows: list[list[str]], separator: str | None) -
                 else:
                     own = _own_sign(cell, separator, shown)
                     sign = decided or own
-                    inside = "," if "," in cell else "."
+                    way = ("," if "," in cell else ".", sign)
                     odd = shown != own if shown else unsure and not decided
-                    if inside not in said and form["."] != form[","] and (sign != own or odd):
+                    if way not in said and form["."] != form[","] and (sign != own or odd):
                         read, other = (f"{float(form[one]):.10g}" for one in (sign, "," if sign == "." else "."))
-                        said[inside] = f"{cell} was read as {read}, not {other}"
+                        said[way] = f"{cell} was read as {read}, not {other}"
                         if sign == own and shown:
-                            said[inside] += f": its column does not tell, others have a decimal {_SIGN_NAMES[shown]}"
+                            said[way] += f": its column does not tell, others have a decimal {_SIGN_NAMES[shown]}"
                 rows[number][index] = form[sign].replace(".", sign)
     return "; ".join(said.values())
 

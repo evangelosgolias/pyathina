@@ -712,11 +712,11 @@ class ImageOperationsMixin:
         try:
             result = self._per_chunk(
                 item,
-                # (In one go: Cancel is heard when it is done.)
-                lambda stack, _progress: bin_stack(
+                lambda stack, progress: bin_stack(
                     stack,
                     factors,
                     source_name=item.name,
+                    progress=progress,
                 ),
                 by_layer="Bin image",
             )
@@ -779,12 +779,14 @@ class ImageOperationsMixin:
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: resample_stack(
+                lambda stack, progress: resample_stack(
                     stack,
                     target_shape,
                     method=method,
                     source_name=item.name,
+                    progress=progress,
                 ),
+                by_layer="Resample image",
             )
         except (RuntimeError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot resample image", str(exc))
@@ -1480,7 +1482,7 @@ class ImageOperationsMixin:
 
         layer = display.current_index  # read here: the chunks may run in a worker thread
 
-        def run(stack: ImageStack) -> ImageStack:
+        def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
             return apply_image_filter(
                 stack,
                 method=method,
@@ -1489,6 +1491,7 @@ class ImageOperationsMixin:
                 sigma=sigma,
                 apply_all_layers=apply_all,
                 current_index=layer,
+                progress=progress,
             )
 
         details = {
@@ -1510,11 +1513,12 @@ class ImageOperationsMixin:
                 item, display, run, title=f"{method.capitalize()} filter",
                 suffix=method, kind="filtered", record="apply_image_filter",
                 details=details,
+                by_layer=True,
             )
             return
         try:
-            result = self._per_chunk(item, run, in_place=True)
-        except ValueError as exc:
+            result = self._per_chunk(item, run, in_place=True, by_layer="Filter image")
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(self, "Cannot filter image", str(exc))
             return
         if not self._ensure_processing_backup(item, display):
@@ -1561,7 +1565,7 @@ class ImageOperationsMixin:
         empty = EmptyLayers(item.full_stack.n_chunks if item.all_chunks else 1)
         strays: list[int] = []
 
-        def run(stack: ImageStack) -> ImageStack:
+        def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
             return empty.run(
                 threshold_image_stack,
                 stack,
@@ -1572,6 +1576,7 @@ class ImageOperationsMixin:
                 output=output,
                 apply_all_layers=apply_all,
                 current_index=layer,
+                progress=progress,
             )
 
         if self._shown_part(item, display) is not None:
@@ -1590,11 +1595,12 @@ class ImageOperationsMixin:
                     "current_layer": int(layer),
                 },
                 note=lambda: f"{empty.note()}{strays_note(sum(strays))}",
+                by_layer=True,
             )
             return
         try:
-            result = self._per_chunk(item, run, in_place=True)
-        except ValueError as exc:
+            result = self._per_chunk(item, run, in_place=True, by_layer="Threshold image")
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(self, "Cannot threshold image", str(exc))
             return
         if not self._ensure_processing_backup(item, display):
@@ -1635,7 +1641,7 @@ class ImageOperationsMixin:
 
         layer = display.current_index  # read here: the chunks may run in a worker thread
 
-        def run(stack: ImageStack) -> ImageStack:
+        def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
             return detect_image_edges(
                 stack,
                 method=method,
@@ -1645,6 +1651,7 @@ class ImageOperationsMixin:
                 threshold_high=high,
                 apply_all_layers=apply_all,
                 current_index=layer,
+                progress=progress,
             )
 
         if self._shown_part(item, display) is not None:
@@ -1661,11 +1668,12 @@ class ImageOperationsMixin:
                     "apply_to": "all_layers" if apply_all else "current_layer",
                     "current_layer": int(layer),
                 },
+                by_layer=True,
             )
             return
         try:
-            result = self._per_chunk(item, run, in_place=True)
-        except ValueError as exc:
+            result = self._per_chunk(item, run, in_place=True, by_layer="Detect edges")
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(self, "Cannot detect edges", str(exc))
             return
         if not self._ensure_processing_backup(item, display):

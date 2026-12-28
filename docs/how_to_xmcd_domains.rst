@@ -24,7 +24,10 @@ Core controls:
    makes up for a different photon flux, which is the same all over the image; light that
    is uneven across one of the images needs **Flatten Background** or a flat field.
    Make the rectangle large, 40 × 40 pixels or more: the tooltip of the factor and
-   ``Stats`` give the errors that the noise leaves, of the factor and of the zero.
+   ``Stats`` give the errors that the noise leaves, of the factor and of the zero. They
+   are right for images as measured. For smoothed ones they are too small (up to twice
+   after a Gaussian filter of 3 pixels), and so they are, by a third, in a rectangle of
+   only 10 × 10 pixels.
 
 ``Drift px``
    Set the keyboard drift step size in pixels.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
@@ -370,11 +370,38 @@ def area_statistic(values, statistic: str = "mean", *, period: float | None = No
     return np.where(count > 0, total, np.nan)
 
 
+def pixels_of_layers(data, mask) -> Iterator[np.ndarray]:
+    """The pixels ``mask`` of the layers of ``data``, a row for each layer;
+    of some layers at a time: those of a large area on all layers, copied at
+    once, took 2 s at each step of a region that is dragged."""
+    data, mask = np.asarray(data), np.asarray(mask, dtype=bool)
+    # The rows and columns the area reaches over, in place of the whole image.
+    around = tuple(
+        slice(hit[0], hit[-1] + 1) if hit.size else slice(0)
+        for hit in (np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0)))
+    )
+    mask = mask[around]
+    step = max(1, 2**20 // max(1, int(np.count_nonzero(mask))))
+    for start in range(0, len(data), step):
+        # (One by one: six times faster than data[:, mask].)
+        yield np.stack([layer[around][mask] for layer in data[start : start + step]])
+
+
+def area_profile(data, mask, statistic: str = "mean", *, period: float | None = None) -> np.ndarray:
+    """:func:`area_statistic` of the pixels ``mask`` on each layer of ``data``."""
+    parts = pixels_of_layers(data, mask)
+    if period is not None:
+        # At which end of the period a mean angle lies goes by the angles of all layers.
+        parts = [np.concatenate(list(parts))]
+    return np.concatenate([area_statistic(part, statistic, period=period) for part in parts])
+
+
 def uneven_sum_note(values) -> str:
     """A word where a sum over the last axis (an area's pixels) leaves out
     pixels without a value, more on some layers than on others: it then
-    changes with their number too. Layers without any value are gaps."""
-    missing = np.isnan(np.asarray(values)).mean(axis=-1)
+    changes with their number too. Layers without any value are gaps.
+    (``values`` may come in parts, as from :func:`pixels_of_layers`.)"""
+    missing = np.hstack([np.isnan(part).mean(axis=-1) for part in values])
     missing = missing[missing < 1.0]
     if missing.size == 0 or missing.max() - missing.min() < 1e-3:  # a pixel or two of many
         return ""

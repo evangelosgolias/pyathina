@@ -2841,7 +2841,7 @@ def line_profile_from_image(
     the nearest pixel's angle, as resampling it does, and the width their
     circular mean, since 179° and -179° are 2° apart.
     """
-    arr = np.asarray(image, dtype=np.float64)
+    arr = np.asarray(image)
     if arr.ndim != 2:
         raise ValueError("image must be 2D")
 
@@ -2890,12 +2890,10 @@ def line_profile_from_image(
     offsets = np.linspace(-(width_px - 1) / 2.0, (width_px - 1) / 2.0, width_px, dtype=np.float64)
     order = int(interpolation_order) if period is None else 0
 
-    # Pixels without a value (NaN), replaced to interpolate: NaN at weight 0
-    # is NaN, so one made the samples on the pixels beside it empty too.
-    empty = ~np.isfinite(arr)
-    gaps = empty.astype(np.float64) if empty.any() else None
-    if gaps is not None:
-        arr = np.where(empty, 0.0, arr) if order <= 1 else nearest_fill(arr, empty)
+    def around(places: np.ndarray, size: int) -> slice:
+        """The rows or columns that samples at ``places`` read."""
+        low = int(min(max(places.min(), 0), size - 1))
+        return slice(low, int(min(max(places.max() + 2, low + 1), size)))
 
     # A sample on the image takes the value the image shows there (its edge
     # pixels reach to its border); one beyond the image, or one that takes in
@@ -2904,23 +2902,41 @@ def line_profile_from_image(
     # edge and the ends of a line drawn to it.
     total = np.zeros(n_samples, dtype=np.float64)
     count = np.zeros(n_samples, dtype=np.float64)
-    lines = []
-    for off in offsets:
-        x_coords = xs + perp_x * off
-        y_coords = ys + perp_y * off
-        values = map_coordinates(arr, [y_coords, x_coords], order=order, mode="nearest")
+    lines = np.full((width_px, n_samples), np.nan) if period is not None and width_px > 1 else None
+    # A piece of the line at a time, from the part of the image around it: to
+    # take each whole layer as float64 was nearly all the time of a plane
+    # profile. (A spline goes by all pixels.)
+    piece = 256 if order <= 1 else n_samples
+    for start in range(0, n_samples, piece):
+        here = slice(start, start + piece)
+        x_coords = xs[here] + perp_x * offsets[:, None]
+        y_coords = ys[here] + perp_y * offsets[:, None]
         inside = on_image(x_coords, y_coords)
-        if gaps is not None:
-            inside &= map_coordinates(gaps, [y_coords, x_coords], order=min(order, 1), mode="nearest") <= _GAP_WEIGHT
-        total += np.where(inside, values, 0.0)
-        count += inside
-        if period is not None:
-            lines.append(np.where(inside, values, np.nan))
+        if not inside.any():
+            continue
+        if order <= 1:
+            across, up = around(x_coords, cols), around(y_coords, rows)
+        else:
+            across, up = slice(0, cols), slice(0, rows)
+        part = np.asarray(arr[up, across], dtype=np.float64)
+        places = [y_coords - up.start, x_coords - across.start]
+        # Pixels without a value (NaN), replaced to interpolate: NaN at weight
+        # 0 is NaN, so one made the samples on the pixels beside it empty too.
+        empty = ~np.isfinite(part)
+        if empty.any():
+            part = np.where(empty, 0.0, part) if order <= 1 else nearest_fill(part, empty)
+            weight = map_coordinates(empty.astype(np.float64), places, order=min(order, 1), mode="nearest")
+            inside &= weight <= _GAP_WEIGHT
+        values = map_coordinates(part, places, order=order, mode="nearest")
+        total[here] = np.where(inside, values, 0.0).sum(axis=0)
+        count[here] = inside.sum(axis=0)
+        if lines is not None:
+            lines[:, here] = np.where(inside, values, np.nan)
 
     with np.errstate(invalid="ignore", divide="ignore"):
         profile = np.where(count > 0, total / np.maximum(count, 1.0), np.nan)
-    if len(lines) > 1:
-        profile = _mean_angle(np.array(lines), period)
+    if lines is not None:
+        profile = _mean_angle(lines, period)
     distances = np.linspace(0.0, length, n_samples, dtype=np.float64)
     if samples is not None:
         distances[1:] = np.cumsum(np.hypot(np.diff(xs), np.diff(ys)))

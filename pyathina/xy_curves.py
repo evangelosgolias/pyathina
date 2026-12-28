@@ -10,6 +10,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY
+from pyathina.energy_calibration import energy_axis_kind
 from pyathina.stxm import energies_apart
 
 Y_VS_X = "y_vs_x"  # the operation in the record of such a curve
@@ -19,9 +20,22 @@ def curve_name(y_name: str, x_name: str) -> str:
     return f"{y_name}_vs_{x_name}"
 
 
-def is_y_vs_x(attrs) -> bool:
+def was_made_of(attrs, y, x) -> bool:
+    """Whether the curve with these ``attrs`` is one of the datasets ``y`` and
+    ``x``. (Others can have the same names in another folder.)"""
     record = attrs.get(PROFILE_OPERATION_METADATA_KEY)
-    return isinstance(record, dict) and record.get("operation") == Y_VS_X
+    if not isinstance(record, dict) or record.get("operation") != Y_VS_X:
+        return False
+    return [one.get("item_id") for one in record.get("input_profiles") or ()] == [y.item_id, x.item_id]
+
+
+def x_axis_name(name: str, values: xr.DataArray) -> str:
+    """What the axis made of a dataset is called: as the dataset, or as its
+    values where only that says which energies they are (the column "KE" of a
+    table is the dataset scan_KE). The name must have it: scan_BE, computed
+    from scan_KE, still has the label "KE"."""
+    own = str(values.attrs.get("long_name") or "")
+    return own if own in name and energy_axis_kind(own) and not energy_axis_kind(name) else name
 
 
 def curve_over(y, x) -> tuple[xr.DataArray, str]:
@@ -47,7 +61,7 @@ def curve_over(y, x) -> tuple[xr.DataArray, str]:
             {"variable": variable, "item_id": item.item_id, "name": item.name} for variable, item in (("y", y), ("x", x))
         ],
     }
-    axis = {"long_name": x.name, "units": str(x.profile.attrs.get("units", "") or "")}
+    axis = {"long_name": x_axis_name(x.name, x.profile), "units": str(x.profile.attrs.get("units", "") or "")}
     curve = xr.DataArray(
         np.array(y.profile.values)[there], dims=("x",), coords={"x": ("x", places[there], axis)}, attrs=attrs
     )

@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 )
 from scipy.ndimage import gaussian_filter1d
 from scipy.special import wofz
-from pyathina.energy_calibration import ev_per_unit
+from pyathina.energy_calibration import each_energy_once, ev_per_unit
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.graph_axis import look_axes
 from pyathina.graph_look import GraphLook
@@ -502,9 +502,14 @@ def _fit_model_baseline(
         polynomial = _polynomial(t_fit, y_fit, fit_degree)
         return polynomial(t_all), {"coefficients": _coefficients(polynomial).tolist()}
     if kind == "spline":
-        if y_fit.size < 4:
+        t_once, y_once = each_energy_once(t_fit, y_fit)
+        if t_once.size < 4:
             return _fit_model_baseline(x, y, kind="line", mask=mask)
         smooth = max(0.0, float(smoothing)) * y_fit.size
+        if smooth <= np.sum((y_fit - y_once[np.searchsorted(t_once, t_fit)]) ** 2):
+            # Closer than the values at one x are to each other no curve comes:
+            # it goes through their means. (SciPy gave no numbers.)
+            t_fit, y_fit, smooth = t_once, y_once, 0.0
         spline = UnivariateSpline(t_fit, y_fit, s=smooth)
         return np.asarray(spline(t_all), dtype=np.float64), {
             "smoothing": float(smoothing)

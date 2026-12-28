@@ -264,11 +264,13 @@ class XMCDMixin:
         min_size = dialog.minimum_size()
         fill_holes = dialog.fill_holes()
         apply_all = dialog.apply_all_layers()
+        layer = display.current_index  # read here: it runs in a worker thread
         empty = EmptyLayers()
-        try:
-            result = empty.run(
+
+        def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
+            return empty.run(
                 segment_domains,
-                source,
+                stack,
                 method=method,
                 mode=mode,
                 manual_threshold=threshold,
@@ -276,10 +278,14 @@ class XMCDMixin:
                 min_size=min_size,
                 fill_holes=fill_holes,
                 apply_all_layers=apply_all,
-                current_index=display.current_index,
+                current_index=layer,
                 name=f"{source_name}_domains",
+                progress=progress,
             )
-        except ValueError as exc:
+
+        try:
+            result = self._layers_with_progress(source, run, "Segment domains", "No dataset was made.")
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(self, "Cannot segment domains", str(exc))
             return
         self._record_image_operation(
@@ -296,7 +302,7 @@ class XMCDMixin:
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),
-            current_layer=int(display.current_index),
+            current_layer=int(layer),
             **segmentation_found(result),
             **self._part_details(item, display),
         )

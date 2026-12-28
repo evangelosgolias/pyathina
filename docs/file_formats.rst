@@ -381,8 +381,14 @@ says how many, and in which lines. Empty lines, lines that start with ``#``, ``%
 or ``//``, and text below the last number are skipped. Dates and times are not read as
 numbers.
 
+**Numbers from line** decides where the table begins. athina looks for the longest run of
+lines that belong together, so a comment or a word in the middle of a table can make it begin
+below that. When whole lines of numbers stand above the first line, the status bar says how
+many: set **Numbers from line**, or ``first`` in the console, to have them too.
+
 **Several files** are all read with the same settings, lines and columns. One that does not
-fit is named in the status bar, and the others load.
+fit is named in the status bar, and the others load. So is one whose header is shorter, with
+the numbers that then stand above the first line.
 
 **JSON.** Three shapes are read, also deeper inside objects:
 

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import h5py
 import numpy as np
 import tifffile
+import xarray as xr
 from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from pyathina import app_image_operations, app_macros
@@ -26,6 +27,7 @@ from pyathina.io import load_stack_auto, load_stacks_from_files
 from pyathina.macros import MacroFile, names_for, run
 from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
+from pyathina.xy_curves import curve_over
 from tests import nexus_files
 from tests.main_window_case import MainWindowTestCase
 from tests.test_console_steps import SHIFTS, frames
@@ -111,6 +113,17 @@ class ConsoleTests(_Written, unittest.TestCase):
         made = self.console.session.apply("bin", "a", x=2, name="b")
         with self.assertRaisesRegex(NothingToWrite, r"Bin \(made by a script"):
             written(self.experiment, made, self.words())
+
+    def test_a_curve_made_of_two_is_not_as_loaded(self) -> None:
+        for name in ("signal", "field"):
+            self.line(f"{name} = np.arange(5.0)")
+        y, x = self.item("signal"), self.item("field")
+        made = self.experiment.add_profile(curve_over(y, x)[0], name="signal_vs_field", kind="Y vs X")
+        with self.assertRaisesRegex(NothingToWrite, "signal_vs_field was made of signal, field: that step cannot"):
+            written(self.experiment, made, self.words())
+        alone = self.experiment.add_profile(xr.DataArray(np.arange(5.0), dims=("x",)), name="alone", kind="Text spectrum")
+        with self.assertRaisesRegex(NothingToWrite, "alone: it is as it was loaded"):
+            written(self.experiment, alone, self.words())
 
     def test_lines_one_after_the_other(self) -> None:
         for line in (f"a = Load({self.file('plus')})", "b = Drift(a)", "avg = Average(b)", "x = (avg - 3) / 2"):

@@ -202,6 +202,17 @@ class TextSpectraTests(unittest.TestCase):
                 self.assertEqual(spectrum.values[0], value)
                 self.assertEqual(import_remarks([spectrum]), said)
 
+    def test_one_sign_read_in_two_ways_is_said_of_both(self) -> None:
+        # Only 1.250 was named: all points seemed to be thousands.
+        for first, second in ((0, 1), (1, 0)):
+            rows = [("1.250", "32.668")[::1 - 2 * first], ("889", "36.427")[::1 - 2 * first]]
+            spectra = load_text_spectra(self.file("s.txt", "".join(f"{708 + n},0;{';'.join(row)}\n" for n, row in enumerate(rows))))
+            self.assertEqual(spectra[first].values.tolist(), [1250.0, 889.0])
+            self.assertEqual(spectra[second].values.tolist(), [32.668, 36.427])
+            said = import_remarks(spectra)
+            self.assertIn("1.250 was read as 1250, not 1.25", said)
+            self.assertIn("32.668 was read as 32.668, not 32668", said)
+
     def test_numbers_in_quotes(self) -> None:
         # Excel's CSV: cut inside its quotes, TEY became two spectra, 1 and 200.
         path = self.file("e.csv", 'Energy (eV),"TEY, normalised"\n700.0,"1,200.5"\n700.5,980.0\n701.0,"1,600.0"\n')

@@ -74,7 +74,8 @@ def keep_scale_change(before: ImageStack, after: ImageStack) -> None:
         then, now = (axis_values(one["axis"]) for one in (old, new))
         slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
         if old["unit"] != new["unit"] or not np.all(np.abs(np.sort(now) - np.sort(then)) <= slack) or (
-            np.array_equal(before.data, after.data, equal_nan=True)
+            # (Up to the first layer that differs: a flipped stack was compared whole, for 3 s.)
+            all(np.array_equal(one, other, equal_nan=True) for one, other in zip(before.data, after.data))
         ):
             changed[str(axis)] = [old, new]
     if changed:

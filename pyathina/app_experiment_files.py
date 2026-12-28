@@ -930,8 +930,9 @@ class ExperimentFilesMixin:
         self.processing.set_active_target(None, None)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
         composite = self.rgb_composite_window
-        if composite is not None and composite.isVisible():
-            # Revert gives the same ids and names other values: draw again.
+        if composite is not None:
+            # Revert gives the same ids and names other values: draw again
+            # (a closed one keeps its maps until it is opened again).
             composite.data_changed(composite.channel_ids())
         if not reverted:
             self._reopen_data_browser()  # its image windows come in front

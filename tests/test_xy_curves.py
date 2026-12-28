@@ -109,6 +109,66 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.curve("signal_vs_field")[1], [7, 7])
         self.assertEqual(self.curve("signal_vs_field_1")[1], [1, 3, 6, 2])
 
+    def test_waves_of_the_same_names_in_other_folders(self) -> None:
+        # The second Display put its values into the curve of the first.
+        for scan, values in (("up", "{1,2,3}"), ("down", "{-1,-2,-3}")):
+            self.run_lines(
+                f"NewDataFolder root:{scan}", f"Make/N=3 root:{scan}:field = {{0,10,20}}", f"Make/N=3 root:{scan}:signal = {values}"
+            )
+        both = "Display root:up:signal, root:down:signal vs root:up:field"
+        for lines in (["Display root:up:signal vs root:up:field", "Display root:down:signal vs root:up:field"], [both], [both]):
+            self.shown.clear()
+            self.run_lines(*lines)
+            self.assertEqual(self.shown, ["signal_vs_field", "signal_vs_field_1"])
+            self.assertEqual(self.curve("signal_vs_field")[1], [1, 2, 3])
+            self.assertEqual(self.curve("signal_vs_field_1")[1], [-1, -2, -3])
+        # As the current folder's own waves, too.
+        self.run_lines("SetDataFolder root:down", "Display signal vs field", "SetDataFolder root:")
+        self.run_lines("Display signal vs field")
+        self.assertEqual(self.curve("signal_vs_field")[1], [1, 2, 3])
+
+    def test_the_axis_keeps_which_energies_they_are(self) -> None:
+        # The column KE of scan.csv is the dataset scan_KE: the fit took it for binding energies.
+        for wave, own, called in (
+            ("scan_KE", "KE", "KE"), ("BE", "KE", "BE"), ("field", "B", "field"),
+            # Computed from KE, a dataset still has its label: it was fitted over kinetic energies.
+            ("scan_BE", "KE", "scan_BE"), ("energies", "KE", "energies"),
+        ):
+            with self.subTest(wave):
+                self.run_lines(f"Make/O/N=5 {wave} = p")
+                next(item for item in self.experiment.items() if item.name == wave).profile.attrs["long_name"] = own
+                self.run_lines(f"Display signal vs {wave}", f"Interpolate2/T=1/N=5/Y=even {wave}, signal")
+                for made in (f"signal_vs_{wave}", "even"):
+                    self.assertEqual(self.curve(made)[2]["long_name"], called)
+
+    def test_a_loop_has_no_value_at_one_x(self) -> None:
+        # They were those of one branch, or between the two.
+        field = np.r_[np.linspace(-50, 50, 21), np.linspace(45, -50, 20)]
+        signal = np.where(np.arange(41) < 21, np.tanh((field - 10) / 5), np.tanh((field + 10) / 5))
+        noise = np.random.default_rng(3).normal(0, 0.1, 41)
+        whole = {"x": ("x", field + noise)}
+        self.experiment.add_profile(xr.DataArray(signal, dims=("x",), coords=whole), name="loop", kind="Text spectrum")
+        self.experiment.add_profile(xr.DataArray(field + noise, dims=("x",)), name="fields", kind="Text spectrum")
+        for line in (
+            "Print area(loop, 0, 50)", "Print area(loop)", "Print faverage(loop)", "Print loop(7.5)", "Print x2pnt(loop, 7.5)",
+            "Make/O/N=3 at = loop(p)", "Print interp(7.5, fields, loop)", "Duplicate/O/R=(0,20) loop, part",
+        ):
+            with self.subTest(line):
+                self.assertIn("x goes up and down again", self.run_lines(line))
+        self.assertAlmostEqual(float(self.run_lines("Print loop[3]").split()[-1]), signal[3], places=5)
+        # A spectrum scanned up and down is one curve, measured twice.
+        energies = xr.DataArray(np.r_[700.0:711.0, 709.0:699.0:-1], dims=("x",), attrs={"units": "eV", "long_name": "Energy"})
+        twice = xr.DataArray(np.abs(energies.values - 705.0), dims=("x",), coords={"x": energies})
+        self.experiment.add_profile(twice, name="twice", kind="Text spectrum")
+        self.assertEqual(self.run_lines("Print area(twice), faverage(twice, 700, 705)").split(), ["25", "2.5"])
+        # One branch has them, also with some noise in its fields.
+        self.run_lines("Duplicate/O/R=[0,20] loop, up", "Make/O/D/N=2 got = {area(up,0,50), up(10)}")
+        x = field[:21] + noise[:21]
+        inside = np.r_[0, x[(x > 0) & (x < 50)], min(50, x[-1])]
+        curve = np.interp(inside, x, signal[:21])
+        wanted = [np.sum(np.diff(inside) * (curve[1:] + curve[:-1]) / 2), np.interp(10, x, signal[:21])]
+        np.testing.assert_allclose(self.curve("got")[1], wanted, rtol=1e-9)
+
     def test_what_makes_no_curve(self) -> None:
         self.run_lines("Make/O/N=4 short", "Make/O/N=(5,5) image", "Make/O/C/N=5 cw")
         names = [item.name for item in self.experiment.items()]
@@ -191,6 +251,38 @@ class BetweenPixelsTests(unittest.TestCase):
         np.testing.assert_allclose(console.locals["_a"], [2, 3, np.nan, 4.5, 2.5, np.nan, np.nan])
         console.push("_b = Interp2D(row, [0, 1.5, 2], 0)")
         np.testing.assert_allclose(console.locals["_b"], [1, 3, 4])
+
+    def test_angles_the_short_way(self) -> None:
+        # Halfway from 178° to -178° there was 0°, the opposite direction.
+        rng = np.random.default_rng(8)
+        x, y = rng.uniform(0, 7, 60), rng.uniform(0, 5, 60)
+        rows, columns = np.mgrid[0:6, 0:8]
+        ramp = lambda x, y: 100.0 + 31.0 * x - 17.0 * y  # noqa: E731
+        for start in (-180.0, 0.0, 30.0):
+            for unit, turn in (("deg", 360.0), ("rad", 2 * np.pi)):
+                with self.subTest(start=start, unit=unit):
+                    folded = lambda angles: (start + np.mod(angles - start, 360.0)) * turn / 360.0  # noqa: E731
+                    experiment = Experiment()
+                    data = xr.DataArray(folded(ramp(columns, rows))[None], dims=("z", "y", "x"), attrs={"units": unit})
+                    experiment.add_stack(ImageStack.from_xarray(data, name="angles"))
+                    console = WaveConsole(PyAthinaSession(experiment))
+                    console.locals.update(_x=x, _y=y)
+                    console.push("_a, _b = Interp2D(angles, _x, _y), Interp2D(angles, 3, 2)")
+                    np.testing.assert_allclose(console.locals["_a"], folded(ramp(x, y)), atol=1e-6)
+                    self.assertAlmostEqual(console.locals["_b"], data.values[0, 2, 3])
+
+    def test_a_layer_and_a_mask(self) -> None:
+        # Angles were looked for in a stack made of the wave: these two make none.
+        experiment = Experiment()
+        values = np.arange(60.0).reshape(3, 4, 5)
+        experiment.add_stack(ImageStack(values, name="stack"))
+        angles = xr.DataArray(np.where(values % 2, 178.0, -178.0), dims=("z", "y", "x"), attrs={"units": "deg"})
+        experiment.add_stack(ImageStack.from_xarray(angles, name="angles"))
+        console = WaveConsole(PyAthinaSession(experiment))
+        console.push("_a, _b = Interp2D(stack[1], 1.5, 2.5), Interp2D(stack[1] > 33, 1.5, 2)")
+        self.assertEqual([console.locals["_a"], console.locals["_b"]], [34.0, 0.0])
+        console.push("_a, _b = Interp2D(angles[1], 1.25, 2), Interp3D(angles > 0, 1.5, 2, 1)")
+        self.assertEqual([console.locals["_a"], console.locals["_b"]], [179.0, 0.5])
 
     def test_what_has_no_place_between(self) -> None:
         experiment = Experiment()

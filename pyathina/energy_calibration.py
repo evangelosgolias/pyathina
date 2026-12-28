@@ -203,6 +203,7 @@ class FermiEdge:
     position_error: float | None
     fwhm: float  # of the Gaussian that broadens the step
     curve: np.ndarray  # the fit at the data's energies
+    doubt: str = ""  # why the error is too small, as the residuals tell
 
     def shift(self) -> float:
         """The shift that puts the edge at 0 eV binding energy."""
@@ -288,7 +289,14 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
     full = base + (height + tilt * (x - position)) * _step(
         x, position, sigma, binding_energy=binding_energy
     )
-    return FermiEdge(position, error, sigma * _FWHM_PER_SIGMA, full)
+    doubt = ""
+    if error is not None and math.sqrt(variance) * unit > 1e-4 * float(np.ptp(ys)):  # (else no noise to speak of)
+        step_height = np.abs(model(result.x * units) - base)
+        # ("Above the edge" would be the dark side on a kinetic energy axis.)
+        doubt = pf.doubt_of_errors(
+            xs, result.fun, step_height, larger="on the occupied side of the edge than in the dark beyond it"
+        )
+    return FermiEdge(position, error, sigma * _FWHM_PER_SIGMA, full, doubt)
 
 
 @dataclass

@@ -142,6 +142,10 @@ class OperationsUITests(MainWindowTestCase):
 
         window.slider.setValue(900)
         self.assertEqual(window.angle(), 90.0)
+        for name in ("incline", "tilt"):  # the button says what it will save
+            self.window.rename_experiment_item(item_id, name)
+            self.assertIn(name, window.windowTitle())
+            self.assertIn(f"{name}_rot", window.btn_save_copy.toolTip())
         window.update_preview()
         self.assertEqual(window.image_item.image.shape, (10, 8))
         window.spin_angle.setValue(30.0)

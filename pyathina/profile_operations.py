@@ -521,6 +521,15 @@ def there_and_back(x) -> bool:
     )
 
 
+def over_energies(label: str) -> bool:
+    """Whether an axis called ``label`` has energies, by their unit or their
+    name (a start voltage is in V): scanned up and down they have no branches."""
+    return (
+        ev_in(axis_unit(label)) is not None or energy_axis_kind(label) is not None
+        or re.search("energ|ενεργ", without_accents(label)) is not None  # imported without its unit
+    )
+
+
 def branch_of(x, index: int) -> np.ndarray | None:
     """The points of a loop (:func:`there_and_back`) on the branch of the point
     ``index``: where it turns back, the branch that begins there. None when
@@ -682,18 +691,17 @@ def _loess_smooth(
     rounding = 1e-12 * float(np.max(np.abs(ys)))
     for iteration in range(robust_count + 1):
         for index in range(finite_count):
-            distances = np.abs(xs - xs[index])
-            if neighbour_count >= finite_count:
-                bandwidth = float(np.max(distances))
-            else:
-                bandwidth = float(
-                    np.partition(distances, neighbour_count - 1)[
-                        neighbour_count - 1
-                    ]
-                )
+            # The nearest of the sorted points, and so all that have a weight,
+            # are among as many before and after it. (All points were gone
+            # through for each: half a minute for 10 000.)
+            near = slice(max(0, index - neighbour_count + 1), index + neighbour_count)
+            distances = np.abs(xs[near] - xs[index])
+            bandwidth = float(np.partition(distances, neighbour_count - 1)[neighbour_count - 1])
             if bandwidth <= 0.0 or not np.isfinite(bandwidth):
                 # Repeated energies only within reach: the next one out, so
                 # they get their mean (the whole range fitted everything).
+                near = slice(None)
+                distances = np.abs(xs - xs[index])
                 positive = distances[distances > 0.0]
                 bandwidth = float(np.min(positive)) if positive.size else 1.0
             scaled = distances / bandwidth
@@ -703,7 +711,7 @@ def _loess_smooth(
                 0.0,
             )
             base_usable = weights > 0.0
-            weights *= robust_weights
+            weights *= robust_weights[near]
             usable = weights > 0.0
             if iteration > 0 and np.any(base_usable):
                 weight_sum = float(np.sum(weights))
@@ -712,18 +720,18 @@ def _loess_smooth(
                     and float(np.max(weights)) / weight_sum > 0.85
                 )
                 if np.count_nonzero(usable) < 2 or center_dominated:
-                    fitted[index] = float(np.median(ys[base_usable]))
+                    fitted[index] = float(np.median(ys[near][base_usable]))
                     continue
             if np.count_nonzero(usable) < 2:
                 fitted[index] = ys[index]
                 continue
-            centered_x = xs[usable] - xs[index]
+            centered_x = xs[near][usable] - xs[index]
             if np.ptp(centered_x) == 0.0:
                 # All neighbours with weight at one energy (a repeated one;
                 # a robust pass left the point itself out): no line through
                 # them, their weighted mean, as lowess does (lstsq's
                 # minimum-norm line gave mean / (1 + distance²)).
-                fitted[index] = float(np.average(ys[usable], weights=weights[usable]))
+                fitted[index] = float(np.average(ys[near][usable], weights=weights[usable]))
                 continue
             design = np.column_stack(
                 (np.ones(np.count_nonzero(usable)), centered_x)
@@ -732,11 +740,11 @@ def _loess_smooth(
             try:
                 coeffs = np.linalg.lstsq(
                     design * sqrt_weights[:, None],
-                    ys[usable] * sqrt_weights,
+                    ys[near][usable] * sqrt_weights,
                     rcond=None,
                 )[0]
             except np.linalg.LinAlgError:
-                fitted[index] = float(np.average(ys[usable], weights=weights[usable]))
+                fitted[index] = float(np.average(ys[near][usable], weights=weights[usable]))
             else:
                 fitted[index] = float(coeffs[0])
         if iteration >= robust_count:
@@ -1540,14 +1548,9 @@ class ProfileOperationsBar(QWidget):
         return shown
 
     def _over_energies(self) -> bool:
-        """Whether the graph is over energies, by their unit or their name (a
-        start voltage is in V): scanned up and down they have no branches."""
-        if self.plot_widget is None:
-            return False
-        label = self.plot_widget.getPlotItem().getAxis("bottom").labelText
-        return (
-            ev_in(axis_unit(label)) is not None or energy_axis_kind(label) is not None
-            or re.search("energ|ενεργ", without_accents(label)) is not None  # imported without its unit
+        """Whether the graph is over energies."""
+        return self.plot_widget is not None and over_energies(
+            self.plot_widget.getPlotItem().getAxis("bottom").labelText
         )
 
     def _show_formula_dialog(

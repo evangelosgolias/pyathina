@@ -89,6 +89,8 @@ class Table:
     lines: list[int]
     no_number: np.ndarray
     said: str = ""  # of a number like 1.600: how it was read
+    first: int = 1  # the first line of the numbers, and which cells of the lines above it hold one
+    above: dict[int, list[bool]] = field(default_factory=dict)
 
     @property
     def width(self) -> int:
@@ -162,7 +164,11 @@ def read_text_table(lines: Sequence[str], how: Reading) -> Table:
     table = np.asarray(values, dtype=np.float64)
     given = np.asarray([[bool(_unquoted(cell)) and _unquoted(cell).casefold() != "nan" for cell in row] for row in rows])
     labels = names_in(lines[how.names - 1], how.separator, width) if 0 < how.names <= len(lines) else [""] * width
-    return Table(labels, table, numbers, np.isnan(table) & given, said)
+    above = {
+        number: [bool(cell) for cell in numbers_alone(_split(line, how.separator))]
+        for number, line in enumerate(lines[: how.first - 1], 1) if _is_row(line)
+    }
+    return Table(labels, table, numbers, np.isnan(table) & given, said, how.first, above)
 
 
 def names_in(line: str, separator: str, width: int) -> list[str]:
@@ -384,6 +390,12 @@ def _where(numbers: Sequence[int], word: str) -> str:
 def _notes(table: Table, wanted: Wanted, used: list[int], word: str, open_end: bool) -> list[str]:
     """What is to be said of a table: what in it was no number, or left out."""
     notes = [table.said] if table.said else []
+    above = [
+        number for number, holds in table.above.items()
+        if all(index < len(holds) and holds[index] for index in used)
+    ]
+    if above:
+        notes.append(f"{len(above)} line(s) with numbers above line {table.first} are not among the values ({_where(above, 'line')})")
     texts = table.no_number[:, used]
     if count := int(texts.sum()):
         rows = [table.lines[row] for row in np.flatnonzero(texts.any(axis=1))]
@@ -551,6 +563,8 @@ def load_table(
     if given and how.names >= how.first:  # found among the numbers, as the user says: a row
         how = replace(how, names=0)
     whole = read_table(file, how, str(table or ""))
+    if first is not None:  # the user knows what stands above it
+        whole.table.above.clear()
     read = whole.table
     if len(given) > read.width:
         raise ValueError(f"{len(given)} names for {read.width} columns")
@@ -562,7 +576,13 @@ def load_table(
         ys = holding if y is None else [_column(one, read, called) for one in listed]
         wanted = Wanted(tuple(ys), None, IMAGE, typed)
     else:
-        over = None if x is None or (y is None and x == 0 and holding == [0]) else _column(x, read, called)
+        alone = y is None and x == 0 and holding == [0]
+        titles = [name if read.labels[index] or given else f"column {index + 1}" for index, (name, _units) in enumerate(called)]
+        without = [titles[index] for index in range(1, read.width) if read.labels[index] or read.no_number[:, index].any()]
+        if alone and without:
+            left_out = f"no numbers in {', '.join(without[:3])}{', …' if len(without) > 3 else ''}: the values are those of {titles[0]}"
+            whole = whole._replace(table=replace(read, said="; ".join(filter(None, (read.said or said, left_out)))))
+        over = None if x is None or alone else _column(x, read, called)
         if over is not None and over not in holding:
             raise ValueError(
                 f"the column {over} {called[over][0]} holds no numbers: say which one is x, or x=None for the point numbers"

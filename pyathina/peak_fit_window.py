@@ -91,6 +91,7 @@ from pyathina.ui_features import (
     CompactDoubleSpinBox,
     ElidedLabel,
     FlowLayout,
+    defer_call,
     for_text_size,
     menu_text,
     wrap_without_widening,
@@ -1029,6 +1030,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         splitter.addWidget(self.residual_plot)
         splitter.addWidget(table_box)
         splitter.setSizes([430, 140, 170])
+        self._plots = splitter
         self.plot.scene().sigMouseMoved.connect(self._mouse_moved)
         return splitter
 
@@ -2723,8 +2725,11 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             )
             if not result.success:
                 text += f" Not converged: {result.message}"
-            text = " ".join(filter(None, [text, result.errors_text(), *result.remarks()]))
-            self.lbl_stats.setText(text + self._axis_doubt())
+            said = [result.errors_text(), self._error_of_normalizing(), *result.remarks()]
+            text = " ".join(filter(None, [text, *said])) + self._axis_doubt()
+            if text != self.lbl_stats.text():
+                self.lbl_stats.setText(text)
+                self._make_room_for_stats()
         elif self.model.components:
             uid, placed, note = self._placed_note
             line = self.model.find(uid)
@@ -2735,6 +2740,38 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             )
         else:
             self.lbl_stats.setText("")
+
+    def _make_room_for_stats(self) -> None:
+        """The part below the graph gets the height that its text lacks, from
+        the graph (a splitter does not ask a text how many lines it has): with
+        large letters the end of what is said of the ± was cut off."""
+        sizes = self._plots.sizes()
+        if not self.isVisible() or not sizes[2]:  # (0: the user has closed that part)
+            return
+        layout = self._plots.widget(2).layout()
+        needs = self.lbl_stats.heightForWidth(self.lbl_stats.width())
+        lacks = needs + layout.spacing() + self.table.minimumSizeHint().height() - sizes[2]
+        if lacks > 0:
+            self._plots.setSizes([sizes[0] - lacks, sizes[1], sizes[2] + lacks])
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().showEvent(event)
+        defer_call(self, self._make_room_for_stats)  # a saved fit; when the parts have their sizes
+
+    def _error_of_normalizing(self) -> str:
+        """What the ± of a fit to normalized data leave out, in words. (It is
+        not added to them: it changes all heights of a spectrum alike, and
+        so nothing about one line against another.)"""
+        if self._normalization is None or not self.result.free_parameters:
+            return ""
+        step, error = self._normalization["edge_step"], self._normalization.get("edge_step_error", 0.0)
+        percent = 100.0 * error / abs(step)
+        if not percent >= 0.05:
+            return ""
+        return (
+            "The ± of the heights leave out the error of the normalization: the edge step is known "
+            f"to ± {percent:.1f} %, and all heights change with it."
+        )
 
     def _axis_doubt(self) -> str:
         """Said after a fit whose background grows toward high binding energy

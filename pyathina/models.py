@@ -627,8 +627,22 @@ class ImageStack:
 
     def copy(self, deep: bool = True) -> "ImageStack":
         """Return a shallow or deep copy of the stack and its metadata."""
-        da = self.data_array.copy(deep=deep)
-        return ImageStack.from_xarray(da, name=self.name, source_path=self.source_path)
+        return self._copy_with(self.data_array.copy(deep=deep), deep)
+
+    def _copy_with(self, data_array: xr.DataArray, deep: bool = True) -> "ImageStack":
+        """A copy whose data array is ``data_array``, a copy of this one's: its
+        axes and metadata were checked and completed when this stack was made.
+        (To build them again took ten times as long as to copy them: the
+        window stood for 5 s at each autosave of 2000 datasets.)"""
+        if deep:
+            # xarray copies the attributes of an axis one level deep only: a
+            # list in them was one with the source's.
+            for axis in data_array.dims:
+                data_array.coords[axis].attrs = deepcopy(dict(self.data_array.coords[axis].attrs))
+        result = object.__new__(ImageStack)
+        result.name, result.source_path, result.chunk_info = self.name, self.source_path, None
+        result.data_array, result.data = data_array, np.asarray(data_array.data)
+        return result
 
     def owned_copy(self, *, values: np.ndarray | None = None) -> "ImageStack":
         """A copy for a new owner (a dataset, backup or saved snapshot).
@@ -642,17 +656,7 @@ class ImageStack:
             values = np.asarray(self.data)
             if values.flags.writeable:
                 return self.copy(deep=True)
-        da = self.data_array
-        data_array = xr.DataArray(
-            values,
-            dims=da.dims,
-            coords={axis: da.coords[axis].copy(deep=True) for axis in da.dims},
-            attrs=deepcopy(dict(da.attrs)),
-            name=da.name,
-        )
-        return ImageStack.from_xarray(
-            data_array, name=self.name, source_path=self.source_path
-        )
+        return self._copy_with(self.data_array.copy(deep=True, data=values))
 
     def remove_frame(self, index: int) -> "ImageStack | None":
         """Return a copy without one z layer, or ``None`` for one image."""

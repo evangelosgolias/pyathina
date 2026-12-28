@@ -25,7 +25,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina import complex_data
-from pyathina.analysis import ANALYSIS_METADATA_KEY, area_mask, area_statistic
+from pyathina.analysis import ANALYSIS_METADATA_KEY, area_mask, area_profile
 from pyathina.formatting import same_unit
 from pyathina.image_operations import angle_period, circular_block_mean, mean_direction
 from pyathina.models import ImageStack
@@ -298,10 +298,7 @@ def area_curve(stack: ImageStack, axis: str, across: str, up: str, bounds: tuple
         getattr(stack, f"{across}_coords"),
         getattr(stack, f"{up}_coords"),
     )
-    values = cut_layers(stack, axis)[:, mask]
-    if not mask.any():
-        return np.full(values.shape[0], np.nan)
-    return area_statistic(values, "mean", period=angle_period(stack))
+    return area_profile(cut_layers(stack, axis), mask, "mean", period=angle_period(stack))
 
 
 def _axis_attrs(stack: ImageStack, axis: str) -> dict:

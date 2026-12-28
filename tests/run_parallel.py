@@ -10,9 +10,9 @@ autosave folder, in the state athina's windows put a process in (see
 :func:`run_module`). The run passes when every module does; the failing
 modules' whole output is printed.
 
-``python -m unittest discover -s tests``, which GitHub Actions runs on
-Linux, stays the reference: there all modules share one process, whose state
-the modules before change for the ones after. On Windows it runs this.
+``python -m unittest discover -s tests`` finds what this cannot: there all
+modules share one process, whose state the modules before change for the
+ones after. GitHub Actions runs this, on Linux and on Windows.
 """
 
 from __future__ import annotations

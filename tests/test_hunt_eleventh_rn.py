@@ -9,6 +9,8 @@ import warnings
 
 import numpy as np
 from PyQt6.QtCore import QItemSelectionModel
+from scipy.interpolate import UnivariateSpline
+from scipy.ndimage import gaussian_filter1d
 
 from pyathina import baseline
 from pyathina.image_operations import bin_stack
@@ -127,6 +129,30 @@ class PolynomialThroughRepeatedXTests(unittest.TestCase):
             mask=np.arange(everywhere.size) < 5,
         )
         np.testing.assert_allclose(curve[5:], parabola[1:-1], rtol=1e-9)
+
+    def test_a_spline_through_the_mean_at_each_x(self) -> None:
+        # Without smoothing SciPy refused it: "x must be strictly increasing if s = 0".
+        x = np.linspace(700.0, 720.0, 21)
+        y = 100.0 + np.cos(x)
+        once, _details = baseline._fit_model_baseline(x, y, kind="spline")
+        twice = np.r_[x, 705.0, 715.0]
+        values = np.r_[y, y[5] + 2.0, y[15] - 4.0]
+        values[[5, 15]] -= 2.0, -4.0
+        curve, _details = baseline._fit_model_baseline(twice, values, kind="spline")
+        np.testing.assert_allclose(curve[:21], once, atol=1e-9)
+        # With smoothing, counts came back as NaN: they differ by more than it allows.
+        counts = 1e4 * values
+        curve, _details = baseline._fit_model_baseline(twice, counts, kind="spline", smoothing=1.0)
+        self.assertLess(np.abs(curve - counts).max(), 5e4)
+        # As before where it allows more: all points count, each once.
+        order = np.argsort(twice, kind="stable")
+        smooth = gaussian_filter1d(values[order], 2.5, mode="nearest")
+        wanted = UnivariateSpline((twice[order] - 700.0) / 20.0, smooth, s=5.0 * 23)((twice - 700.0) / 20.0)
+        curve, _details = baseline._fit_model_baseline(twice, values, kind="spline", smoothing=5.0)
+        np.testing.assert_allclose(curve, wanted, rtol=1e-9)
+        # Three energies hold no cubic: a line, as with three points.
+        curve, _details = baseline._fit_model_baseline(np.repeat([1.0, 2.0, 3.0], 2), np.repeat([2.0, 4.0, 6.0], 2), kind="spline")
+        np.testing.assert_allclose(curve, np.repeat([2.0, 4.0, 6.0], 2), atol=1e-9)
 
 
 if __name__ == "__main__":

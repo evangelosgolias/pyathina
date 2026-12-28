@@ -259,6 +259,25 @@ class CompositeWindowTests(MainWindowTestCase):
             lambda: np.array_equal(composite.composite_rgb(), at_save), timeout=1.0
         ))
 
+    def test_revert_with_the_composite_closed(self) -> None:
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.refresh()
+        levels, threshold, codes = composite.levels(0), composite.threshold(0), composite._codes.copy()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "revert.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            item = self.window.experiment.get(self.ids[0])
+            item.stack.data[...] *= 1000  # in place, as the console does
+            self.window._on_script_dataset_changed(item)
+            self.assertGreater(composite.threshold(0), 1000.0)
+            composite.close()
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False, remember=False))
+        self.window.show_rgb_composite([])
+        self.assertTrue(self._wait_until(lambda: not composite._timer.isActive()))
+        self.assertEqual((composite.levels(0), composite.threshold(0)), (levels, threshold))
+        np.testing.assert_array_equal(composite._codes, codes)
+
     def test_composite_of_three_maps(self) -> None:
         composite = self.open()
         self.assertEqual(composite.channel_names(), ["Fe", "Co", "Ni"])
@@ -327,6 +346,46 @@ class CompositeWindowTests(MainWindowTestCase):
         self.assertTrue(0.01 < composite.threshold(0) < 0.1)  # between its two values
         self.assertEqual(composite.threshold(1), 20.0)
         np.testing.assert_array_equal(composite.class_codes(), codes)
+
+    def test_a_closed_composite_follows_its_maps(self) -> None:
+        # Opened again with no map selected, it had the levels and Otsu's
+        # threshold of the values before: a class was lost (2026-12-28).
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.set_levels(1, 0.0, 60.0)  # typed: stays
+        codes = composite.class_codes()
+        low, high = composite.levels(0)
+        composite.close()
+        item = self.window.experiment.get(self.ids[0])
+        self.window.display_experiment_item(self.ids[0])
+        self.window._replace_active_processed_stack(
+            item, self.window.stack_display_windows[self.ids[0]],
+            ImageStack(item.stack.data * 1000.0, name="Fe"),
+        )
+        self.window.show_rgb_composite([])
+        self.assertTrue(composite.isVisible())
+        composite.refresh()
+        np.testing.assert_allclose(composite.levels(0), (1000.0 * low, 1000.0 * high), rtol=1e-4)
+        self.assertTrue(1e4 < composite.threshold(0) < 1e5)  # between its two values
+        self.assertEqual(composite.levels(1), (0.0, 60.0))
+        np.testing.assert_array_equal(composite.class_codes(), codes)
+
+    def test_a_map_that_was_emptied_is_no_map(self) -> None:
+        # Emptied in the console while the window was closed: the next change
+        # of another map ended in an error (2026-12-28).
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.close()
+        for item_id, stack in (
+            (self.ids[0], ImageStack(np.zeros((0, 20, 30)), name="Fe")),
+            (self.ids[1], ImageStack(self.maps["Co"][None] * 10.0, name="Co")),
+        ):
+            self.window.experiment.update_stack(item_id, stack, update_name=False)
+            self.window._refresh_views_of_item(self.window.experiment.get(item_id))
+            composite.refresh()  # as the timer would
+        self.window.show_rgb_composite([])
+        self.assertEqual(composite.channel_names(), ["", "Co", "Ni"])
+        self.assertTrue(50.0 < composite.threshold(1) < 500.0)
 
     def test_overlap_classes_table_and_area(self) -> None:
         composite = self.open()

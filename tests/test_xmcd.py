@@ -959,13 +959,16 @@ class XMCDTests(unittest.TestCase):
             self.app.processEvents()
             original_width = window.width()
             window.chk_tight_display.click()
-            QTest.qWait(240)
 
-            plot_rect = window.viewer.plot.vb.sceneBoundingRect()
-            self.assertLess(
-                abs(plot_rect.width() / plot_rect.height() - 1.0),
-                0.08,
-            )
+            def beside_square() -> float:
+                plot_rect = window.viewer.plot.vb.sceneBoundingRect()
+                return abs(plot_rect.width() / plot_rect.height() - 1.0)
+
+            # (A fixed time was too short on a busy computer.)
+            end = time.monotonic() + 5.0
+            while beside_square() >= 0.08 and time.monotonic() < end:
+                QTest.qWait(20)
+            self.assertLess(beside_square(), 0.08)
             self.assertLess(window.width(), original_width)
             self.assertTrue(window.chk_aspect_1_to_1.isChecked())
         finally:

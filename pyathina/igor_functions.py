@@ -19,6 +19,7 @@ import time as _time
 from datetime import datetime
 
 import numpy as np
+import xarray as xr
 from scipy import special
 
 from pyathina.igor_runtime import (
@@ -30,6 +31,7 @@ from pyathina.igor_runtime import (
     dims_of,
     format_number,
     igor_regex,
+    refuse_loop,
     round_away,
 )
 from pyathina.igor_syntax import Dollar, Group, Ref
@@ -543,6 +545,11 @@ def _area(wave, x1, x2):
     xs = _x_values(wave)
     if xs.size == 1:
         return 0.0
+    from pyathina.profile_operations import over_energies
+
+    # (A spectrum scanned up and down has one curve, measured twice.)
+    if not over_energies(dims_of(wave).label(0)):
+        dims_of(wave).one_way(0)
     order = np.argsort(xs, kind="stable")
     xs, values = xs[order], values[order]
     low_x, high_x = float(xs[0]), float(xs[-1])
@@ -665,6 +672,7 @@ def _interp(call, x, xwave, ywave):
     ys = _flat(ywave).astype(np.float64)
     count = min(xs.size, ys.size)
     xs, ys = xs[:count], ys[:count]
+    refuse_loop(xs)
     if count >= 2 and xs[0] > xs[-1]:
         xs, ys = xs[::-1], ys[::-1]
     return np.interp(np.asarray(x, dtype=np.float64), xs, ys)
@@ -672,7 +680,11 @@ def _interp(call, x, xwave, ywave):
 
 def interp_nd(wave, positions, ndims: int):
     """Between the points of a wave of ``ndims`` dimensions, each with its share;
-    NaN outside, and where one without a value has a share."""
+    NaN outside, and where one without a value has a share. Angles the short
+    way: 180° between 178° and -178°, not 0°."""
+    from pyathina.models import AXES_3D, ImageStack
+    from pyathina.profile_sampling import sampled_angle_period
+
     dims = dims_of(wave)
     if dims.ndims != ndims:
         raise IgorError(f"Interp{ndims}D needs a {ndims}D wave ('{wave.name}' has {dims.ndims} dimensions)")
@@ -694,11 +706,25 @@ def interp_nd(wave, positions, ndims: int):
         before = np.minimum(np.floor(part).astype(np.intp), max(last - 1, 0))
         share = part - before
         sides[axes_order[dim]] = ((before, 1.0 - share), (np.minimum(before + 1, last), share))
-    result = np.zeros(shape)
-    for corner in itertools.product(*sides):
-        weight = np.prod([share for _index, share in corner], axis=0)
-        # (On a pixel its neighbours have none: one of them without a value does not count.)
-        result += np.where(weight > 0, weight * values[tuple(index for index, _share in corner)], 0.0)
+    corners = [
+        (np.prod([share for _index, share in corner], axis=0), values[tuple(index for index, _share in corner)])
+        for corner in itertools.product(*sides)
+    ]
+    # (A layer or a mask of a wave is no stack by itself.)
+    layers = xr.DataArray(np.reshape(values, (-1, *values.shape[-2:])), dims=AXES_3D, attrs=wave._own().attrs)
+    period = sampled_angle_period(ImageStack.from_xarray(layers), values)
+    if period is not None:
+        # Each within half a turn of the nearest one.
+        nearest = np.argmax([weight for weight, _value in corners], axis=0)
+        middle = np.choose(nearest, [value for _weight, value in corners])
+        corners = [(weight, value - period * np.round((value - middle) / period)) for weight, value in corners]
+    # (On a pixel its neighbours have no share: one of them without a value does not count.)
+    result = sum(np.where(weight > 0, weight * value, 0.0) for weight, value in corners)
+    if period is not None:  # back into the turn of the map
+        low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
+        turns = ((-0.5 * period, 0.5 * period), (0.0, period))
+        start = next((first for first, last in turns if first <= low and high <= last), low)
+        result = np.where((result < start) | (result > start + period), start + np.mod(result - start, period), result)
     return np.where(inside, result, np.nan)
 
 

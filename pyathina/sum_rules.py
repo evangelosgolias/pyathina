@@ -86,8 +86,10 @@ IONS = {
 # Holes of the metals from band-structure calculations, as used by Chen et
 # al., Phys. Rev. Lett. 75, 152 (1995).
 METAL_HOLES = {"Fe": 3.39, "Co": 2.49}
-# Copies of the spectra with noise added, for the uncertainty of the results.
-NOISE_RUNS = 40
+# Copies of the spectra with noise added, for the uncertainty of the results:
+# their spread is known to 1/√(2 · runs) of itself, 5 % (40 copies: 11 %, and
+# with the same draws each time always off to the same side).
+NOISE_RUNS = 200
 # The pre-edge a line needs before the first edge (eV), and how far before it
 # its region ends: nearer, the tail of the white line tilts the line (tried on
 # 2500 made-up Mn and Fe spectra: with less than 12 eV it did more harm than good).

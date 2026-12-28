@@ -127,6 +127,18 @@ SEQUENTIAL_LIMIT = 200_000
 # ---------------------------------------------------------- Igor dimensions
 
 
+def refuse_loop(positions: np.ndarray, axis: str = "x") -> None:
+    """An IgorError where positions go up and down again, as a field loop does:
+    each branch has its own value at one of them."""
+    from pyathina.profile_operations import there_and_back
+
+    if there_and_back(positions):
+        raise IgorError(
+            f"{axis} goes up and down again (a loop), so there are several values at one {axis}: "
+            "use one branch only (Duplicate/R=[first,last] in the Igor console)"
+        )
+
+
 class Dims:
     """Igor's view of a dataset: dimension 0 (rows) is the last numpy axis.
 
@@ -153,6 +165,7 @@ class Dims:
         self.shape = shape
         self._coords: dict[int, np.ndarray] = {}
         self._uniform: dict[int, bool] = {}
+        self._one_way: set[int] = set()
 
     def dim_of_axis(self, axis: int) -> int | None:
         return self.axes.index(axis) if axis in self.axes else None
@@ -190,6 +203,12 @@ class Dims:
             return str(self.da.coords[name].attrs.get("units", ""))
         return ""
 
+    def label(self, dim: int) -> str:
+        """What the axis of a dimension is called, with its unit."""
+        name = self.name(dim)
+        own = self.da.coords[name].attrs.get("long_name") if name in self.da.coords else None
+        return f"{own or name} ({self.units(dim)})"
+
     def uniform(self, dim: int) -> bool:
         cached = self._uniform.get(dim)
         if cached is not None:
@@ -203,12 +222,19 @@ class Dims:
         self._uniform[dim] = result
         return result
 
+    def one_way(self, dim: int) -> None:
+        """An IgorError where a dimension goes up and down again (looked up once)."""
+        if dim not in self._one_way and not self.uniform(dim):
+            refuse_loop(self.coords(dim), "xyzt"[dim])
+        self._one_way.add(dim)
+
     def to_index(self, dim: int, value):
         """Fractional point index of a scaled value (not clipped)."""
         offset, delta = self.scaling(dim)
         value = np.asarray(value, dtype=np.float64)
         if self.uniform(dim) or self.sizes[dim] < 2:
             return (value - offset) / (delta or 1.0)
+        self.one_way(dim)
         values = self.coords(dim)
         index = np.arange(values.size, dtype=np.float64)
         if values[0] > values[-1]:

@@ -1525,11 +1525,8 @@ class MainWindow(
         self._magnetization_sources_changed(changed)
         self._replot_live_profiles(changed)
         window = self.rgb_composite_window
-        if (
-            window is not None
-            and window.isVisible()
-            and changed.intersection(window.channel_ids())
-        ):
+        # Also while it is closed: it keeps its maps until it is opened again.
+        if window is not None and changed.intersection(window.channel_ids()):
             window.data_changed(changed)
 
     def display_experiment_item(

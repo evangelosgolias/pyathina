@@ -342,6 +342,51 @@ class ErrorTests(unittest.TestCase):
         self.assertEqual(result.errors_text(), "")
         self.assertNotIn("errors", pf.fit_record(result, source="Au")["statistics"])
 
+    def test_the_window_says_that_the_edge_step_is_not_in_the_errors(self) -> None:
+        # The heights of normalized spectra scatter with the edge step, about
+        # four times the ± of a white line four steps high: it is said.
+        x = np.arange(690.0, 760.0, 0.25)
+        line = pf.Component(
+            name="white line", shape="gaussian", position=pf.Parameter(709.0), height=pf.Parameter(4.0),
+            fwhm_g=pf.Parameter(1.6),
+        )
+        step = pf.Component(
+            name="step", shape="step_arctan", position=pf.Parameter(710.0), height=pf.Parameter(1.0),
+            fwhm_l=pf.Parameter(0.5),
+        )
+        truth = pf.FitModel(background="none", components=[line, step])
+        rise = pf.evaluate(truth, x).total
+        y = 100.0 * (1.0 + rise + np.random.default_rng(5).normal(0.0, 0.03, x.size))
+        window = PeakFitWindow(x, y, source_name="Fe", x_label="Photon energy (eV)")
+        self.addCleanup(dispose, window)
+        window.set_axis_mode("xas")
+        window.set_background("constant")
+        window._norm_regions = {"pre": (690.0, 700.0), "post": (740.0, 759.8)}
+        for normalized in (False, True):
+            window.set_normalized(normalized)
+            window.model.components = list(truth.copy().components)
+            window._rebuild_cards()
+            window.run_fit()
+            with self.subTest(normalized=normalized):
+                said = "leave out the error of the normalization" in window.lbl_stats.text()
+                self.assertEqual(said, normalized, window.lbl_stats.text())
+        share = 100.0 * window._normalization["edge_step_error"] / window._normalization["edge_step"]
+        self.assertIn(f"known to ± {share:.1f} %", window.lbl_stats.text())
+
+        # Whole, with large letters too: the graph gives it the height.
+        window.resize(1240, 780)
+        window.show()
+        said = window.lbl_stats
+        for points in (13, 16, 20):
+            font = said.font()
+            font.setPointSize(points)
+            said.setFont(font)
+            said.setText("")
+            window.refresh()
+            QApplication.processEvents()
+            with self.subTest(points=points):
+                self.assertGreaterEqual(said.height(), said.heightForWidth(said.width()))
+
     def test_the_window_says_which_errors(self) -> None:
         model, x = gold(150)
         y = np.random.default_rng(4).poisson(pf.evaluate(model, x).total).astype(float)

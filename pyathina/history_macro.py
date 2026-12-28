@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pyathina.analysis import stored_analysis_metadata
+from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, stored_analysis_metadata
 from pyathina.console_lines import command_of, points_stay, told_by_its_command
 from pyathina.console_steps import BY_COMMAND
 from pyathina.drift import METHODS, MOVEMENTS, REGION_COUNT, UPSAMPLE_FACTOR, implausible_shifts
@@ -1733,6 +1733,10 @@ def written(
     the raw files, as far as they are known, else raw datasets. ``order``: the
     interpolation that Drift takes by itself (Preferences)."""
     if not has_steps(item):
+        made = (item.profile.attrs if item.profile is not None else {}).get(PROFILE_OPERATION_METADATA_KEY)
+        if isinstance(made, Mapping):  # by a window that writes no steps: Plot Y vs X, Stitch
+            of = ", ".join(str(one.get("name", "")) for one in made.get("input_profiles") or () if one.get("name"))
+            raise NothingToWrite(f"{item.name} was made of {of or 'other datasets'}: that step cannot be written as a macro.")
         raise NothingToWrite(f"No steps are recorded for {item.name}: it is as it was loaded.")
     writer = _Writer(experiment, words, from_files=from_files, order=int(order))
     source = operand_metadata(item, data_browser_path=experiment.item_path(item.item_id))

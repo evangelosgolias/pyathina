@@ -220,6 +220,7 @@ class CalibrateDialog(QDialog):
 
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
+        grid.setRowStretch(1, 1)  # height to spare goes to the hint, which may need it
         grid.addWidget(QLabel("Reference"), 0, 0)
         grid.addWidget(reference, 0, 1)
         grid.addWidget(self.lbl_reference_hint, 1, 1)
@@ -326,12 +327,28 @@ class CalibrateDialog(QDialog):
             hint = "Type the kinetic energy of the Fermi level (hν − work function)."
         else:
             hint = "Type the energy this line should have."
+        if kind == "fermi" and self._fermi is not None and self._fermi.doubt:
+            hint = f"{hint} {self._fermi.doubt}"
         self.lbl_reference_hint.setText(hint)
+        self._make_room()
         if energy is None:
             fitted = self.fitted_energy()
             energy = fitted if fitted is not None else 0.0
         self._put_reference(energy)
         self._show_shift()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().showEvent(event)
+        self._make_room()
+
+    def _make_room(self) -> None:
+        """The height its hint needs. A dialog on the screen does not grow by
+        itself when the hint wraps into more lines, and Qt opens one that is
+        wider than two thirds of the screen narrower, but not higher: the end
+        of the remark on the ± of a Fermi edge was cut off."""
+        if self.isVisible():
+            self.layout().activate()
+            self.resize(self.width(), max(self.height(), self.heightForWidth(self.width())))
 
     def _matching_line(self, reference: str) -> int | None:
         for index, (name, _position) in enumerate(self._lines):

@@ -4,6 +4,7 @@ Image > Filters > Second Derivative… and Data > Convert Angles to k…."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -51,11 +52,12 @@ class BandToolsMixin:
         title = METHODS[method][0]
         remarks: list[str] = []
 
-        def run(stack: ImageStack) -> ImageStack:
+        def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
             result = sharpen_stack(
                 stack, method, axes,
                 width=settings["width"], times=settings["times"],
                 factor=settings["factor"], negate=settings["negate"], remarks=remarks,
+                progress=progress,
             )
             if remarks:
                 details["remark"] = remarks[0]  # in the history too
@@ -76,13 +78,14 @@ class BandToolsMixin:
                 item, display, run, title=title, suffix=SUFFIX[method],
                 kind="derivative", record="second_derivative", details=details,
                 note=lambda: f" ({remarks[0].rstrip('.')})" if remarks else "",
+                by_layer=True,
             )
             return
         replaces = dialog.replaces()
         QApplication.setOverrideCursor(wait_cursor())
         try:
-            result = self._per_chunk(item, run, in_place=replaces)
-        except ValueError as exc:  # also a cancelled All chunks run
+            result = self._per_chunk(item, run, in_place=replaces, by_layer=title)
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(self, title, str(exc))
             return
         finally:

@@ -132,14 +132,17 @@ Error bars and checks
    One standard deviation from the noise of the spectra: the noise of w1
    and w2 is estimated from what a smoothing leaves in the half where the
    spectrum changes least, and the analysis is
-   repeated on 40 copies of the spectra with as much noise again added
+   repeated on 200 copies of the spectra with as much noise again added
    (the points kept). A w2 at energies of its own is put on those of w1; its
    noise is taken and added at its own energies. It does not hold the systematic errors: the points,
    n\ :sub:`h`, P\ :sub:`c` and θ. It is the point-to-point noise only: slow
    changes of the light (ring current, beam position) are not in it and can
    be 10 times larger, so divide both spectra by I₀ first. Take the spectra
    as measured: smoothing or interpolating them beforehand makes the ± too
-   small.
+   small. The noise is taken as equal at all energies, as measured beside the
+   lines. Counts scatter more on the white lines: with little background under
+   them the true errors are up to about 1.4 times the ±, with a background
+   higher than the lines they agree.
 ``Post-edge point ± 2 eV``
    The summary line under the moments says how much they change when the
    post-edge point moves by 2 eV either way: a large change means the

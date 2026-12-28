@@ -49,7 +49,7 @@ from pyathina.igor_runtime import (
 )
 from pyathina.igor_syntax import STAR, Dollar, Str, parse_statement
 from pyathina.models import is_uneven
-from pyathina.xy_curves import curve_name, curve_over, interpolated, is_y_vs_x
+from pyathina.xy_curves import curve_name, curve_over, interpolated, was_made_of, x_axis_name
 
 OPERATIONS: dict = {}
 SUMMARIES: dict[str, str] = {}
@@ -2955,7 +2955,7 @@ def _display(runtime, cursor, name) -> None:
 def _y_vs_x(runtime, y, x, name: str):
     """The curve of ``y`` over the values of ``x``, a wave of its own (a graph
     of athina shows waves over their own axis): ``y_vs_x``, made again when it
-    is there."""
+    is there and of the same two waves."""
     if runtime.session.display_requested is None:
         raise IgorError(f"{name}: Display needs the athina window.")
     try:
@@ -2964,7 +2964,7 @@ def _y_vs_x(runtime, y, x, name: str):
         raise IgorError(f"{name}: {error}") from error
     folder, wanted, number = runtime.current_folder(), curve_name(y.name, x.name), 0
     called = wanted
-    while (there := runtime.find_wave(called, folder, alias=False)) is not None and not is_y_vs_x(there.metadata):
+    while (there := runtime.find_wave(called, folder, alias=False)) is not None and not was_made_of(there.metadata, y, x):
         number += 1
         called = f"{wanted}_{number}"
     made = runtime.create_wave(folder, called, curve)
@@ -2999,7 +2999,7 @@ def op_interpolate2(runtime, cursor, name) -> None:
         given = pair[first.name]
         if given.size != data.size:
             raise IgorError(f"{name}: '{first.name}' has {given.size} points and '{source.name}' {data.size}")
-        xs, x_attrs = given.values, {"long_name": first.name, "units": str(given.attrs.get("units", "") or "")}
+        xs, x_attrs = given.values, {"long_name": x_axis_name(first.name, given), "units": str(given.attrs.get("units", "") or "")}
     y_node, x_node = flags.name_node("Y"), flags.name_node("X")
     folder, y_name = cursor.target(y_node) if y_node is not None else (
         runtime.current_folder(), f"{source.name}_{'CS' if spline else 'L'}"

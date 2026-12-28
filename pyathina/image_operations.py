@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -1054,14 +1055,17 @@ def nearest_pixels_note(stack: ImageStack) -> str:
     return "a map of numbers: nearest pixels" if is_numbered_map(stack) else ""
 
 
-def circular_block_mean(values: np.ndarray, factors: tuple[int, ...], period: float) -> np.ndarray:
+def circular_block_mean(
+    values: np.ndarray, factors: tuple[int, ...], period: float, *, positive: bool | None = None
+) -> np.ndarray:
     """The circular mean of the angles of each block of ``values``
     (``factors`` along each axis; the array is a whole number of blocks).
     A block's angles become unit vectors at 360°·θ/period, are added, and
     its mean is the sum's direction scaled back: 179° and -179° average to
     180°. A block with a value that is not finite is NaN, as an ordinary
     mean; so is one whose angles cancel exactly (no mean angle). Results
-    fall in (-period/2, period/2], or in [0, period) when every value is."""
+    fall in (-period/2, period/2], or in [0, period) when every value is
+    (``positive``: whether all are of which ``values`` are a part)."""
     values = np.asarray(values, dtype=np.float64)
     shape = []
     for size, factor in zip(values.shape, factors):
@@ -1070,7 +1074,9 @@ def circular_block_mean(values: np.ndarray, factors: tuple[int, ...], period: fl
     k = 2.0 * np.pi / float(period)
     c = np.cos(k * values).reshape(shape).mean(axis=axes)
     s = np.sin(k * values).reshape(shape).mean(axis=axes)
-    return mean_direction(c, s, period, positive=not np.any(values[np.isfinite(values)] < 0.0))
+    if positive is None:
+        positive = not np.any(values[np.isfinite(values)] < 0.0)
+    return mean_direction(c, s, period, positive=positive)
 
 
 def mean_direction(c: np.ndarray, s: np.ndarray, period: float, *, positive: bool) -> np.ndarray:
@@ -1726,6 +1732,7 @@ def bin_stack(
     factors: tuple[int, int, int],
     *,
     source_name: str,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
     """Bin a stack by integer ``(z, y, x)`` factors: the mean of each bin;
     for a map of angles the circular mean (see angle_period). What is left
@@ -1733,7 +1740,8 @@ def bin_stack(
     stored from high to low: the same places of two datasets that are paired
     by their axes (ImageStack.along); of layers that are paired by number
     (models.paired_by_values) from the stored end. Of binding energies the
-    lowest goes, which is the highest kinetic one."""
+    lowest goes, which is the highest kinetic one. ``progress(done, total)``
+    is told before each binned layer and may raise to cancel."""
     from pyathina.energy_calibration import energy_axis_kind
 
     z_factor, y_factor, x_factor = _validated_axis_values(
@@ -1741,8 +1749,7 @@ def bin_stack(
         stack.data.shape,
         label="Binning factor",
     )
-    # float64, or complex128 for complex values (both parts averaged).
-    data = np.asarray(stack.data, dtype=complex_data.working_dtype(stack.data.dtype))
+    data = np.asarray(stack.data)
     nz, ny, nx = data.shape
     trimmed = (
         nz - nz % z_factor,
@@ -1765,18 +1772,21 @@ def bin_stack(
     }
     trimmed_data = data[tuple(slice(first[axis], first[axis] + kept) for axis, kept in zip("zyx", trimmed))]
     period = angle_period(stack)
-    if period is not None:
-        # Angles: the circular mean of each bin, not the mean of the numbers.
-        binned = circular_block_mean(trimmed_data, (z_factor, y_factor, x_factor), period)
-    else:
-        binned = trimmed_data.reshape(
-            trimmed[0] // z_factor,
-            z_factor,
-            trimmed[1] // y_factor,
-            y_factor,
-            trimmed[2] // x_factor,
-            x_factor,
-        ).mean(axis=(1, 3, 5))
+    positive = period is not None and not np.any((trimmed_data < 0.0) & np.isfinite(trimmed_data))
+    # float64, or complex128 for complex values (both parts averaged).
+    dtype = complex_data.working_dtype(data.dtype)
+    binned = np.empty((trimmed[0] // z_factor, trimmed[1] // y_factor, trimmed[2] // x_factor), dtype=dtype)
+    for index in range(len(binned)):
+        if progress is not None:
+            progress(index, len(binned))
+        layers = np.asarray(trimmed_data[index * z_factor : (index + 1) * z_factor], dtype=dtype)
+        if period is not None:
+            # Angles: the circular mean of each bin, not the mean of the numbers.
+            binned[index] = circular_block_mean(layers, (z_factor, y_factor, x_factor), period, positive=positive)[0]
+        else:
+            binned[index] = layers.reshape(
+                z_factor, binned.shape[1], y_factor, binned.shape[2], x_factor
+            ).mean(axis=(0, 2, 4))
 
     coords = {}
     for axis, factor, size in zip(
@@ -1907,7 +1917,7 @@ def remove_background(
             "A drawn line is required for this background method."
         )
 
-    data = np.asarray(stack.data, dtype=np.float64).copy()
+    data = np.array(stack.data, dtype=np.float64)
     places = _pixel_places_for_fit(stack.y_coords), _pixel_places_for_fit(stack.x_coords)
     indices = _operation_layer_indices(
         stack,
@@ -2110,7 +2120,7 @@ def remove_background_by_flattening(
             "Flattening method must be gaussian, average, or median."
         )
 
-    data = np.asarray(stack.data, dtype=np.float64).copy()
+    data = np.array(stack.data, dtype=np.float64)
     indices = _operation_layer_indices(
         stack,
         apply_all_layers=apply_all_layers,
@@ -2241,6 +2251,8 @@ def apply_image_filter(
                 f"The {method_key} filter works on real values: use the "
                 "magnitude, phase, real or imaginary part."
             )
+        layers = stack.n_images if apply_all_layers else 1
+        layer_parts = itertools.count(1)  # each layer has a real and an imaginary one
         return complex_data.by_parts(
             lambda part: apply_image_filter(
                 part,
@@ -2251,6 +2263,7 @@ def apply_image_filter(
                 apply_all_layers=apply_all_layers,
                 current_index=current_index,
                 gaussian_by_sigma=gaussian_by_sigma,
+                progress=progress and (lambda *_layers: progress(next(layer_parts) // 2, layers)),
             ),
             stack,
         )
@@ -2262,7 +2275,7 @@ def apply_image_filter(
             f"A bilateral filter over {kernel_size} x {kernel_size} pixels is larger than "
             f"the image ({columns} x {rows})."
         )
-    data = np.asarray(stack.data, dtype=np.float64).copy()
+    data = np.array(stack.data, dtype=np.float64)
     indices = _operation_layer_indices(
         stack,
         apply_all_layers=apply_all_layers,
@@ -2326,8 +2339,10 @@ def detect_image_edges(
     threshold_high: float = 150.0,
     apply_all_layers: bool = True,
     current_index: int = 0,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
-    """Apply an edge detector to one or all stack layers."""
+    """Apply an edge detector to one or all stack layers. ``progress(done,
+    total)`` is told before each layer and may raise to cancel."""
     method_key = str(method).strip().casefold()
     kernel_size = _validated_odd_size(size, "Edge matrix size")
     pass_count = _validated_passes(passes)
@@ -2351,13 +2366,15 @@ def detect_image_edges(
             "Canny thresholds must be finite with 0 <= low <= high."
         )
 
-    data = np.asarray(stack.data, dtype=np.float64).copy()
+    data = np.array(stack.data, dtype=np.float64)
     indices = _operation_layer_indices(
         stack,
         apply_all_layers=apply_all_layers,
         current_index=current_index,
     )
-    for index in indices:
+    for done, index in enumerate(indices):
+        if progress is not None:
+            progress(done, len(indices))
         original = data[index]
         finite = np.isfinite(original)
         edges = _fill_nonfinite(original)
@@ -2454,8 +2471,10 @@ def threshold_image_stack(
     apply_all_layers: bool = True,
     current_index: int = 0,
     strays: list[int] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
     """Apply manual or automatic thresholding to one or all stack layers.
+    ``progress(done, total)`` is told before each and may raise to cancel.
     ``strays`` takes the number of stray pixels Otsu left out of its scale
     (:func:`~pyathina.models.without_strays`), of each layer that had any."""
     method_key = str(method).strip().casefold()
@@ -2473,13 +2492,15 @@ def threshold_image_stack(
     if method_key == "manual" and not np.isfinite(manual_threshold):
         raise ValueError("Manual threshold must be finite.")
 
-    data = np.asarray(stack.data, dtype=np.float64).copy()
+    data = np.array(stack.data, dtype=np.float64)
     indices = _operation_layer_indices(
         stack,
         apply_all_layers=apply_all_layers,
         current_index=current_index,
     )
-    for index in layers_with_values(data, indices):
+    for done, index in enumerate(layers_with_values(data, indices)):
+        if progress is not None:
+            progress(done, len(indices))
         image = data[index]
         finite = np.isfinite(image)
         values = image[finite]
@@ -3041,15 +3062,21 @@ def _stack_with_replaced_data(
 SLAB_BYTES = 64 * 2**20
 
 
-def _in_slabs(run, array: np.ndarray, axis: int, size: int) -> np.ndarray:
+def in_slabs(
+    run, array: np.ndarray, axis: int, size: int, progress: Callable[[int, int], None] | None = None
+) -> np.ndarray:
     """``run(array)``, which changes the length of ``axis`` to ``size`` and
-    works on each line along it by itself, done in slabs of some 64 MB."""
+    works on each line along it by itself, done in slabs of some 64 MB.
+    ``progress(0, 0)`` before each: it may raise to cancel, and is not told
+    how far the work is, of which this is a part."""
     shape = list(array.shape)
     shape[axis] = size
     across = max((k for k in range(array.ndim) if k != axis), key=lambda k: shape[k])
     result = np.empty(shape, dtype=np.float64)
     step = max(1, SLAB_BYTES * shape[across] // max(1, result.nbytes))
     for start in range(0, shape[across], step):
+        if progress is not None:
+            progress(0, 0)
         slab = (slice(None),) * across + (slice(start, start + step),)
         result[slab] = run(array[slab])
     return result
@@ -3061,15 +3088,17 @@ def resample_stack(
     *,
     method: str = "linear",
     source_name: str,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
     """Resample to a target ``(z, y, x)`` shape and preserve axis endpoints.
-    A map of angles takes the nearest pixel whatever ``method`` says."""
+    A map of angles takes the nearest pixel whatever ``method`` says.
+    ``progress(0, 0)`` is told between two steps and may raise to cancel."""
     if complex_data.is_complex(stack):
         # Interpolation is linear in the values: the real and imaginary
         # parts are resampled (never the magnitude and phase).
         return complex_data.by_parts(
             lambda part: resample_stack(
-                part, target_shape, method=method, source_name=source_name
+                part, target_shape, method=method, source_name=source_name, progress=progress
             ),
             stack,
         )
@@ -3135,13 +3164,17 @@ def resample_stack(
             dims=(axis,),
             attrs=dict(coord.attrs),
         )
+    # The axes that get shorter first, so that what lies between stays small.
+    changes.sort(key=lambda change: change[2].size / change[1].size)
 
-    resampled = np.asarray(stack.data, dtype=np.float64).copy()
+    resampled = np.array(stack.data, dtype=np.float64)
     invalid = ~np.isfinite(resampled)
     with_value = ~invalid.all(axis=(1, 2))  # which layers
 
     def interpolated(array: np.ndarray, kind: str) -> np.ndarray:
         for index, values, new_values in changes:
+            if progress is not None:
+                progress(0, 0)
             falls = values[0] > values[-1]
             if kind == "nearest":
                 # Halfway between two pixels: always the first of them (it was
@@ -3171,7 +3204,7 @@ def resample_stack(
                         ordered, part, kind=kind, axis=index, assume_sorted=True
                     )(new_values)
 
-                array = _in_slabs(run, array, index, new_values.size)
+                array = in_slabs(run, array, index, new_values.size, progress)
         return array
 
     if method_key != "nearest" and invalid.any():

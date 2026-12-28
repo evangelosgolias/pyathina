@@ -194,6 +194,63 @@ class DialogTests(unittest.TestCase):
                 self.assertTrue(dialog.btn_shift.isEnabled())
                 self.assertEqual(dialog.calibration().reference_energy, tried)
 
+    def test_a_fermi_edge_whose_error_is_too_small_says_so(self) -> None:
+        # Neighbours that share their noise (a spectrum from an image of the
+        # dispersive plane), or few points of a counted edge.
+        told = {"counted": 0, "spread": 0, "few": 0, "no noise": 0}
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            for name, points in (("counted", 101), ("spread", 101), ("few", 25), ("no noise", 101)):
+                x = np.linspace(-1.5, 1.0, points)
+                y = 50.0 + 500.0 * erfc((0.1 - x) / (np.sqrt(2.0) * 0.12))
+                if name != "no noise":
+                    y = rng.poisson(y).astype(float)
+                if name == "spread":
+                    y = np.convolve(np.pad(y, 2, mode="edge"), [0.06, 0.24, 0.4, 0.24, 0.06], mode="valid")
+                edge = ec.fermi_edge(x, y)
+                told[name] += bool(edge.doubt)
+                if name == "few" and edge.doubt:  # (said so that it also holds on a kinetic energy axis)
+                    self.assertIn("larger on the occupied side of the edge than in the dark", edge.doubt)
+                if name == "spread" and seed == 0:
+                    dialog = self.dialog([], fermi=lambda edge=edge: edge)
+                    dialog.cmb_reference.setCurrentText(FERMI)
+                    self.assertIn("the ± are too small", dialog.lbl_reference_hint.text())
+                    self.assertIn("0 eV binding energy", dialog.lbl_reference_hint.text())
+        self.assertGreaterEqual(told["spread"], 19)
+        self.assertGreater(told["few"], 8)
+        self.assertLessEqual(told["counted"], 1)
+        self.assertEqual(told["no noise"], 0)
+
+    def test_the_remark_on_a_fermi_edge_is_shown_whole(self) -> None:
+        # The dialog, on the screen with a line as its reference, did not
+        # grow for the longer hint of the Fermi edge: its end was cut off.
+        doubt = "Neighbouring residuals are alike (smoothed data, or something missing in the model): the ± are too small."
+        edge = ec.FermiEdge(0.12, 0.004, 0.19, np.zeros(3), doubt)
+        dialog = self.dialog([("Au 4f7/2", AU + 0.32, 0.003)], fermi=lambda: edge)
+        dialog.show()
+        QApplication.processEvents()
+        width = dialog.width()
+        hint = dialog.lbl_reference_hint
+        for reference in (FERMI, "Au 4f7/2", FERMI):
+            dialog.cmb_reference.setCurrentText(reference)
+            QApplication.processEvents()
+            with self.subTest(reference=reference):
+                self.assertEqual(doubt in hint.text(), reference == FERMI)
+                self.assertGreaterEqual(hint.height(), hint.heightForWidth(hint.width()))
+                self.assertEqual(dialog.width(), width)
+        # Opened on the edge itself, with letters so large that Qt makes the
+        # dialog narrower than it asks to be on a small screen.
+        font = QApplication.font()
+        self.addCleanup(QApplication.setFont, QApplication.font())
+        font.setPointSize(20)
+        QApplication.setFont(font)
+        dialog = self.dialog([], fermi=lambda: edge)
+        dialog.show()
+        QApplication.processEvents()
+        hint = dialog.lbl_reference_hint
+        self.assertIn(doubt, hint.text())
+        self.assertGreaterEqual(hint.height(), hint.heightForWidth(hint.width()))
+
     def test_lines_found_in_a_curve(self) -> None:
         app_settings().setValue("calibrate/apply_to", "open_fits")
         x, y = au4f()

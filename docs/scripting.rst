@@ -372,7 +372,10 @@ values.
   the left side of an assignment it is an error.
 * 1D waves interpolate linearly between points (``w[1.75]``, ``w(x)``); waves
   with more dimensions return the nearest element. ``Interp2D`` and
-  ``Interp3D`` interpolate in images and stacks.
+  ``Interp3D`` interpolate in images and stacks, angles the short way.
+* Where x goes up and down again, as in a field loop, there are several values
+  at one x: ``w(x)``, ``x2pnt``, ``area``, ``faverage`` and ``interp`` say so
+  and give none. Take one branch first: ``Duplicate/R=[0,20] loop, up``.
 * ``w = {1,2,3}`` sets the values and size from a list (``{{…},{…}}`` gives
   columns); ``w[5] = {5,6,7}`` and ``w[][1] = {…}`` add rows or columns when
   needed. ``dest[indexWave] = expr`` and ``dest[indexWave] = {valueWave}``

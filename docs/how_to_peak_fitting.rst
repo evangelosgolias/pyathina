@@ -167,8 +167,11 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
    by the edge step at E0 (the steepest rise), from a line through the
    post-edge region (green); drag the regions. The pre-edge region starts as
    the first 15 % of the range, but ends at least 1.5 eV before the steepest
-   rise. The edge step is shown with its error. A line in the warning colour
-   says when the step is hardly more than that, when the spectrum comes out
+   rise. The edge step is shown with its error. The ± of the fitted heights
+   do not hold that error, and the text under the graph says how large it is:
+   it changes all heights of a spectrum alike, so it counts when you compare
+   the heights of two spectra, not those of two lines of one. A line in the
+   warning colour says when the step is hardly more than that, when the spectrum comes out
    upside down (the level after the edge is below the one before it, on a
    background that falls), or when it ends below 0. In that case the pre-edge
    line is too steep: a region of 2 or 3 eV cannot carry a line over a whole
@@ -230,7 +233,9 @@ energy:
    value your lab uses over it. **Fermi edge** fits the edge in the data of
    the fit range (a step broadened by a Gaussian on a sloping density of
    states) and puts it at 0 eV; its ± is found as those of a fit (step 5
-   above). Where the name of the axis does not say which
+   above), and the line below says when it is too small. That is so for a
+   spectrum taken through an image of the dispersive plane, where an electron
+   lights several energies. Where the name of the axis does not say which
    energies it has (``Energy (eV)``, ``E − E_F (eV)``), the end of that range
    with clearly more intensity is the occupied side; where the two ends are
    alike, the low end for ``E − E_F`` and the high one else. On a

@@ -985,13 +985,13 @@ class RGBCompositeWindow(QMainWindow):
         """(item, layer, image) of a channel, or None."""
         item_id = self.channel_ids()[index]
         item = self._item_for(item_id) if item_id else None
-        if item is None or item.stack is None:
+        if item is None or item.stack is None or item.stack.is_empty:
             return None
         # In the rows and columns of the first map, whose axes the image has.
         first = next(
             other.stack
             for other in (self._item_for(key) for key in self.channel_ids() if key)
-            if other is not None and other.stack is not None
+            if other is not None and other.stack is not None and not other.stack.is_empty
         )
         stack = item.stack.along(first)
         layer = 0

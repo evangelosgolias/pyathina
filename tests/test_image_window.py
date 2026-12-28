@@ -41,6 +41,7 @@ from pyathina.workspace import RegionStatisticsDialog
 from pyathina.xmcd import InteractiveXMCDWindow
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
+from tests.settled import settle
 
 
 def _pixel_aspect(display) -> float:
@@ -1254,14 +1255,79 @@ class ImageWindowTests(MainWindowTestCase):
         before = display.size()
         display._apply_tight_area_resize()
         self.assertNotEqual(display.size(), before)
-        self.assertTrue(display._tight_contrast_timer.isActive())
         display.edit_hist_low.setText("0.2")
         display.edit_hist_high.setText("0.7")
         display._apply_histogram_level_fields()
         display.chk_lock_levels.setChecked(True)
-        self.assertTrue(self._wait_until(lambda: not display._tight_contrast_timer.isActive()))
-        self.app.processEvents()
+        display._update_contrast_after_view_change()
         np.testing.assert_allclose(display.viewer.hist.getLevels(), (0.2, 0.7))
+        # Without Lock too, while the same pixels are in view.
+        display.chk_lock_levels.setChecked(False)
+        display._update_contrast_after_view_change()
+        self.assertTrue(self._wait_until(lambda: not display._contrast_update_timer.isActive()))
+        np.testing.assert_allclose(display.viewer.hist.getLevels(), (0.2, 0.7))
+
+    def test_tight_on_a_zoomed_image_leaves_the_contrast_of_the_pixels_in_view(self) -> None:
+        # 1:1 showed the bright particle beside the area for a moment: its
+        # contrast stayed, and the area was one gray (2026-12-28).
+        data = np.random.default_rng(0).normal(100.0, 2.0, (2, 100, 100))
+        data[:, 64:68, 45:55] = 1000.0
+        data[1] *= 3.0
+        stack = ImageStack(data, name="particle").with_linear_axis_ranges(x_range=(0.0, 9.9), y_range=(0.0, 9.9))
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        viewer = display.viewer
+        display.resize(560, 700)
+        self.app.processEvents()
+        viewer.plot.vb.setRange(xRange=(2.0, 8.0), yRange=(3.0, 6.0), padding=0.0)
+
+        def rest() -> None:
+            settle()
+            self.assertTrue(
+                self._wait_until(
+                    lambda: not display._tight_resize_timer.isActive()
+                    and not display._contrast_update_timer.isActive()
+                    and not display._suspend_contrast_updates
+                )
+            )
+
+        rest()
+        display.chk_tight_area.setChecked(True)
+        self.assertGreater(viewer.visible_image_data().max(), 900.0)  # for the moment
+        rest()
+        self.assertLess(viewer.visible_image_data().max(), 200.0)
+        seen = np.asarray(viewer.visible_image_data(), dtype=np.float64)
+        np.testing.assert_allclose(viewer.hist.getLevels(), display._contrast_levels(seen))
+        self.assertLess(viewer.hist.getLevels()[1], 200.0)
+
+        # Settings given to the zoomed window hold, also without Lock.
+        settings = display.grab_display_settings()
+        settings.update(levels=[90.0, 120.0], tight=True, aspect_1_to_1=True, lock_levels=False)
+        display.chk_lock_aspect.setChecked(False)  # and Tight
+        display.resize(560, 700)
+        viewer.plot.vb.setRange(xRange=(2.0, 8.0), yRange=(3.0, 6.0), padding=0.0)
+        rest()
+        display.apply_grabbed_display_settings(settings)
+        rest()
+        self.assertLess(viewer.visible_image_data().max(), 200.0)
+        np.testing.assert_allclose(viewer.hist.getLevels(), (90.0, 120.0))
+
+        # Another layer shown before Tight has fitted the window has its own.
+        display.chk_lock_aspect.setChecked(False)
+        display.resize(560, 700)
+        viewer.plot.vb.setRange(xRange=(2.0, 8.0), yRange=(3.0, 6.0), padding=0.0)
+        rest()
+        interval = display._tight_resize_timer.interval()
+        display._tight_resize_timer.setInterval(60_000)  # not before the layer, on a slow computer too
+        display.apply_grabbed_display_settings(settings)
+        settle()
+        display.set_frame(1)
+        display._tight_resize_timer.setInterval(interval)
+        rest()
+        seen = np.asarray(viewer.visible_image_data(), dtype=np.float64)
+        self.assertGreater(seen.min(), 200.0)
+        np.testing.assert_allclose(viewer.hist.getLevels(), display._contrast_levels(seen))
 
     def test_new_image_windows_open_square_and_tight_but_unticked(self) -> None:
         self.window.show()

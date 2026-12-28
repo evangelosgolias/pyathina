@@ -579,13 +579,6 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self._tight_resize_timer.timeout.connect(
             self._apply_tight_area_resize
         )
-        # While it runs, the view changes of a Tight resize set no new contrast.
-        self._tight_contrast_timer = QTimer(self)
-        self._tight_contrast_timer.setSingleShot(True)
-        self._tight_contrast_timer.setInterval(80)
-        self._tight_contrast_timer.timeout.connect(
-            self._contrast_update_timer.stop
-        )
         self._tight_ready_timer = QTimer(self)
         self._tight_ready_timer.setSingleShot(True)
         self._tight_ready_timer.setInterval(0)
@@ -806,7 +799,6 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         # view change.
         self._suspend_contrast_updates = True
         self._contrast_update_timer.stop()
-        self._tight_contrast_timer.stop()
         try:
             gradient = settings.get("gradient")
             if isinstance(gradient, dict):
@@ -996,7 +988,6 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             return
         self._suspend_contrast_updates = True
         self._contrast_update_timer.stop()
-        self._tight_contrast_timer.stop()
         try:
             self._restore_complex_state(state.get("complex"))
             self._contrast_mode = state.get("contrast_mode", self._contrast_mode)
@@ -1021,16 +1012,31 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             defer_call(self, self._finish_display_restore, 0)
 
     def _finish_display_restore(self) -> None:
-        self._contrast_update_timer.stop()
-        self._tight_contrast_timer.stop()
         levels = getattr(self, "_pending_restored_levels", None)
         if levels is not None:
             self.viewer.hist.setLevels(*levels)
-            # The levels of the pixels in view: a view change that shows
-            # the same pixels keeps them, as levels typed in the window.
             self._contrast_region = self.viewer.contrast_region_key()
         self._pending_restored_levels = None
+        self._follow_view_after_restore(self._contrast_region if levels is not None else None)
+
+    def _follow_view_after_restore(self, restored: tuple | None) -> None:
+        """Contrast follows the view again; ``restored``: the pixels the
+        levels were restored for (None: there were none to restore)."""
+        if self._tight_resize_timer.isActive():
+            # Tight is about to fit the window: the restored levels are those
+            # of the pixels in view after that.
+            defer_call(self, lambda: self._follow_view_after_restore(restored), 30)
+            return
+        self._contrast_update_timer.stop()
         self._suspend_contrast_updates = False
+        if restored is None:
+            return
+        if self._contrast_region == restored:
+            # A view change that shows the same pixels keeps the levels, as
+            # those typed in the window.
+            self._contrast_region = self.viewer.contrast_region_key()
+        else:  # another layer was shown meanwhile, with a contrast of its own
+            self._contrast_update_timer.start()
 
     def apply_display_defaults(self, defaults: dict) -> None:
         """Apply validated user-level display preferences to this window."""
@@ -1142,7 +1148,6 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             self._schedule_tight_area_resize()
         else:
             self._tight_resize_timer.stop()
-            self._tight_contrast_timer.stop()
 
     def _tight_display_became_ready(self) -> None:
         """Run the initial tight pass after the shown layout has settled."""
@@ -1342,15 +1347,10 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if abs(target_width - width) < 2 and abs(target_height - height) < 2:
             return
         self._tight_resize_running = True
-        previous_suspend = self._suspend_contrast_updates
-        self._suspend_contrast_updates = True
         try:
             self.resize(target_width, target_height)
         finally:
-            self._suspend_contrast_updates = previous_suspend
-            self._contrast_update_timer.stop()
             self._tight_resize_running = False
-        self._tight_contrast_timer.start()
 
     @staticmethod
     def _without_profile_marks(records) -> list[dict]:
@@ -2451,13 +2451,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self._update_histogram_level_fields()
 
     def _schedule_visible_contrast_update(self, *_args) -> None:
-        if (
-            self._suspend_contrast_updates
-            or self._tight_resize_running
-            or self._tight_contrast_timer.isActive()
-        ):
-            return
-        self._contrast_update_timer.start()
+        if not self._suspend_contrast_updates:
+            self._contrast_update_timer.start()
 
     def auto_contrast_in_rect(self, rect) -> None:
         """Set contrast from the pixels inside a rectangle and hold it
@@ -2483,6 +2478,10 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         """After a zoom, pan or 1:1: new contrast only when other pixels
         are in view, so levels the user typed survive a view change that
         shows the same image region."""
+        if self._tight_resize_timer.isActive():
+            # Tight is about to fit the window: the pixels in view after that.
+            self._contrast_update_timer.start()
+            return
         if (
             self._has_contrast_levels
             and self.viewer.contrast_region_key() == self._contrast_region

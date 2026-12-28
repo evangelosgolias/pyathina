@@ -653,35 +653,46 @@ class FitResult:
             )
         if self.rse <= 1e-4 * float(np.ptp(self.y)):
             return said  # no noise to speak of (a calculated spectrum)
-        if self._residuals_alike():
-            said.append(
-                "Neighbouring residuals are alike (smoothed data, or something missing in the "
-                "model): the ± are too small."
-            )
-        elif self.free_parameters and self.points < UNEVEN_FROM and self._scatter_on_lines():
-            said.append(
-                "The scatter is larger on the lines than beside them: some ± are too small. "
-                f"(From {UNEVEN_FROM} points on they take it into account.)"
-            )
+        if self.free_parameters or residuals_alike(self.x, self.residuals):
+            height = np.abs(self.evaluation.total - self.evaluation.background)
+            said += filter(None, [doubt_of_errors(self.x, self.residuals, height)])
         return said
 
-    def _scatter_on_lines(self) -> bool:
-        """Whether the residuals are clearly larger on the lines than beside
-        them (four times the variance: more than chance gives)."""
-        height = np.abs(self.evaluation.total - self.evaluation.background)
-        on = height > 0.3 * np.max(height)
-        beside = height < 0.05 * np.max(height)
-        if np.count_nonzero(on) < 5 or np.count_nonzero(beside) < 5:
-            return False
-        squares = np.asarray(self.residuals, dtype=np.float64) ** 2
-        return float(np.mean(squares[on])) > 4.0 * float(np.mean(squares[beside]))
 
-    def _residuals_alike(self) -> bool:
-        """Whether one residual tells the next (their correlation is beyond
-        what noise gives)."""
-        left = np.asarray(self.residuals, dtype=np.float64)[np.argsort(self.x, kind="stable")]
-        total = float(np.sum(left**2))
-        return self.points >= 10 and float(np.sum(left[1:] * left[:-1])) / total > 3.0 / math.sqrt(self.points)
+def doubt_of_errors(x, residuals, height, *, larger: str = "on the lines than beside them") -> str:
+    """Why the errors of a fit are too small, as its residuals tell, in words;
+    "" when nothing says so. ``height``: how high the lines (the step of a
+    Fermi edge) stand at each point; ``larger``: where the scatter would be."""
+    if residuals_alike(x, residuals):
+        return (
+            "Neighbouring residuals are alike (smoothed data, or something missing in the "
+            "model): the ± are too small."
+        )
+    if len(residuals) < UNEVEN_FROM and _scatter_on_lines(height, residuals):
+        return (
+            f"The scatter is larger {larger}: some ± are too small. "
+            f"(From {UNEVEN_FROM} points on they take it into account.)"
+        )
+    return ""
+
+
+def _scatter_on_lines(height, residuals) -> bool:
+    """Whether the residuals are clearly larger on the lines than beside
+    them (four times the variance: more than chance gives)."""
+    on = height > 0.3 * np.max(height)
+    beside = height < 0.05 * np.max(height)
+    if np.count_nonzero(on) < 5 or np.count_nonzero(beside) < 5:
+        return False
+    squares = np.asarray(residuals, dtype=np.float64) ** 2
+    return float(np.mean(squares[on])) > 4.0 * float(np.mean(squares[beside]))
+
+
+def residuals_alike(x, residuals) -> bool:
+    """Whether one residual tells the next (their correlation is beyond
+    what noise gives)."""
+    left = np.asarray(residuals, dtype=np.float64)[np.argsort(x, kind="stable")]
+    total = float(np.sum(left**2))
+    return left.size >= 10 and float(np.sum(left[1:] * left[:-1])) / total > 3.0 / math.sqrt(left.size)
 
 
 def in_range(model: FitModel, x, y) -> tuple[np.ndarray, np.ndarray]:

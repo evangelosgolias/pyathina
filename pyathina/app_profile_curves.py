@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.analysis import (
     area_mask,
-    area_statistic,
+    area_profile,
     geometry_in_units,
     missing_place_unit,
     points_in_units,
@@ -477,13 +477,12 @@ class ProfileCurvesMixin:
                 window.clear_comparison_profile()
                 self._compare_says(window, NO_VALUES.format(comparison.name))
                 return
-            selected = np.asarray(stack.data)[:, mask]
             period = angle_period(stack) if mode == "mean" else None
             if mode == "mean":
-                profile = area_statistic(selected, "mean", period=period)
+                profile = area_profile(stack.data, mask, "mean", period=period)
                 label = "Comparison mean"
             else:
-                profile = area_statistic(selected, "sum")
+                profile = area_profile(stack.data, mask, "sum")
                 label = "Comparison sum"
         except (IndexError, KeyError, TypeError, ValueError):
             window.clear_comparison_profile()

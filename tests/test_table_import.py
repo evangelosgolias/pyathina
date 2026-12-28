@@ -164,6 +164,41 @@ class ReadingTests(_Files):
             "t.csv: 2 cell(s) hold no number and are empty now (line 3, 4); 1 line(s) without an x left out (line 3)",
         )
 
+    def test_numbers_above_the_first_line_are_said(self) -> None:
+        rows = [f"{700 + index},{index}.5" for index in range(12)]
+        for between, count in (("# a pause", 4), ("a pause", 4), ("706", 4), ("706,1,2", 5)):
+            with self.subTest(between):
+                text = "\n".join(["energy,signal", *rows[:4], between, *rows[4:]]) + "\n"
+                (wave,) = load_table(self.file("t.csv", text))
+                same(wave.x.values, range(704, 712))
+                said = f"t.csv: {count} line(s) with numbers above line 7 are not among the values (line 2, 3, 4…)"
+                self.assertEqual(wave.attrs["import_note"], said)
+        # A header with a number is none of them.
+        (wave,) = load_table(self.file("t.csv", "\n".join(["Fe,300", "dwell,2", "energy,100", *rows]) + "\n"))
+        self.assertNotIn("import_note", wave.attrs)
+        # Nor where the user says which line is the first.
+        (wave,) = load_table(self.file("t.csv", "\n".join(["energy,signal", *rows]) + "\n"), first=4)
+        same(wave.x.values, range(702, 712))
+        self.assertNotIn("import_note", wave.attrs)
+
+    def test_a_signal_without_a_number_is_said(self) -> None:
+        # The energies came back as the curve.
+        for name, text in (
+            ("t.csv", "energy (eV),polarization\n700,12.5%\n701,13.1%\n"),
+            ("t.csv", "energy (eV),polarization\n700,\n701,\n"),
+            ("t.json", '{"energy": [700, 701], "polarization": ["1.5", "1.7"]}'),
+        ):
+            with self.subTest(text):
+                (wave,) = load_table(self.file(name, text))
+                same(wave.values, [700, 701])
+                self.assertIn("no numbers in polarization: the values are those of energy", wave.attrs["import_note"])
+        (wave,) = load_table(self.file("t.csv", "1.5;good\n1.7;bad\n"))
+        same(wave.values, [1.5, 1.7])
+        self.assertIn("no numbers in column 2: the values are those of column 1", wave.attrs["import_note"])
+        (wave,) = load_table(self.file("t.csv", "I0\n1.5\n1.7\n"))
+        same(wave.values, [1.5, 1.7])
+        self.assertNotIn("import_note", wave.attrs)
+
     def test_the_lines_that_are_found(self) -> None:
         for text, wanted in (
             (LOOP, Reading(";", "", 3, 4)),
@@ -553,6 +588,16 @@ class WindowTests(_Files, MainWindowTestCase):
         self.assertEqual([item.profile.values[0] for item in self.items()[::3]], [0.5, 1.5, 2.5])
         said = self.window.statusBar().currentMessage()
         self.assertTrue(said.startswith("Added 9 dataset(s) from 3 files; not imported: other.csv: "), said)
+
+    def test_a_file_with_a_shorter_header_is_named(self) -> None:
+        rows = "".join(f"{700 + index},{index + 1}\n" for index in range(12))
+        first = self.file("a.csv", f"made up\nsample Fe\n\nenergy,signal\n{rows}")
+        self.run_import([first, self.file("b.csv", f"made up\nenergy,signal\n{rows}")])
+        self.assertEqual([item.profile.size for item in self.items()], [12, 10])
+        self.assertEqual(
+            self.window.statusBar().currentMessage(),
+            "Added 2 dataset(s) from 2 files; b.csv: 2 line(s) with numbers above line 5 are not among the values (line 3, 4)",
+        )
 
     def test_waves_and_an_image(self) -> None:
         path = self.file("loop.csv", LOOP)

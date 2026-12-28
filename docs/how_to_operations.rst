@@ -717,7 +717,9 @@ Processing operations
    surround of a round field of view leaves a bright rim inside the field; set it to
    NaN first, as for **Background**.
 
-   A stack shows a progress window; **Cancel** leaves the stack as it was.
+   A stack that takes long shows a progress window, here and in **Filter**, **Threshold**,
+   **Edges**, **Second Derivative**, **Binning** and **Resampling**; **Cancel** leaves
+   the stack as it was.
 
 ``Filter``
    Applies spatial filters such as smoothing or denoising, with an n×n

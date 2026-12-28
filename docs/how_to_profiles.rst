@@ -78,8 +78,10 @@ again. Points without an x are left out, and the status bar says how many.
 The points are taken by their number: the status bar says so when the two were
 recorded over other energies, or one of them the other way.
 
-In the console's Igor mode ``Display signal vs field`` does the same, and
-``Interpolate2`` puts a curve on other x values::
+In the console's Igor mode ``Display signal vs field`` does the same. Typed
+again for the same two waves it gives ``signal_vs_field`` the values of now;
+waves of the same names in another folder get a curve of their own,
+``signal_vs_field_1``. ``Interpolate2`` puts a curve on other x values::
 
    Display signal vs field
    Interpolate2/T=1/N=500 field, signal             // straight lines: signal_L

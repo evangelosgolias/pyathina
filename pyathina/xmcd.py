@@ -717,8 +717,10 @@ def segment_domains(
     apply_all_layers: bool = False,
     current_index: int = 0,
     name: str = "domains",
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
-    """Segment magnetic/FE domains in one image or every stack layer."""
+    """Segment magnetic/FE domains in one image or every stack layer.
+    ``progress(done, total)`` is told before each and may raise to cancel."""
     fill_holes = bool(fill_holes) and str(mode).casefold() != "two_domains"  # nothing is a hole there
     data = np.asarray(source.data, dtype=np.float64)
     if data.ndim != 3:
@@ -733,7 +735,9 @@ def segment_domains(
     segmented = []
     layer_details = []
     with_values = layers_with_values(data, indices)
-    for index in indices:
+    for done, index in enumerate(indices):
+        if progress is not None:
+            progress(done, len(indices))
         if index not in with_values:  # empty: no domains there
             segmented.append(np.zeros(data[index].shape, dtype=np.uint32))
             layer_details.append({"source_layer": int(index), "pixel_counts": {0: int(data[index].size)}})

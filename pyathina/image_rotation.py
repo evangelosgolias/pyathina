@@ -88,7 +88,6 @@ class ImageRotationWindow(QMainWindow):
         self._preview_timer.setInterval(PREVIEW_DELAY_MS)
         self._preview_timer.timeout.connect(self.update_preview)
 
-        self.setWindowTitle(f"Rotate image - {self.name}")
         self.resize(560, 600)
 
         self.slider = QSlider(Qt.Orientation.Horizontal)
@@ -125,10 +124,8 @@ class ImageRotationWindow(QMainWindow):
         self.btn_reset = ToolButton(
             "Reset", "undo", tooltip="Angle 0°, no flip"
         )
-        self.btn_save_copy = ToolButton(
-            "Save copy", "save", primary=True,
-            tooltip=f"Save the rotated data as a new dataset {self.name}_rot",
-        )
+        self.btn_save_copy = ToolButton("Save copy", "save", primary=True)
+        self.set_dataset_name(self.name)
         self.btn_overwrite = ToolButton(
             "Overwrite", "check",
             tooltip="Replace the dataset with the rotated data; Restore "
@@ -214,16 +211,17 @@ class ImageRotationWindow(QMainWindow):
         self.plot.autoRange()
 
     def set_dataset_name(self, name: str) -> None:
-        """The dataset was renamed (the window rotates it by its id)."""
+        """The dataset's name, also after a rename (the window rotates it by
+        its id)."""
         self.name = str(name)
         self.setWindowTitle(f"Rotate image - {self.name}")
+        self.btn_save_copy.setToolTip(f"Save the rotated data as a new dataset {self.name}_rot")
 
     def set_stack(self, stack: ImageStack, name: str | None = None) -> None:
         """Show new source data (after Overwrite) at angle 0."""
         self.stack = stack
         if name:
-            self.name = str(name)
-            self.setWindowTitle(f"Rotate image - {self.name}")
+            self.set_dataset_name(name)
         self.spin_layer.setRange(0, max(0, stack.n_images - 1))
         self.current_layer = min(self.current_layer, stack.n_images - 1)
         # The data may have gained or lost layers (Remove images, a restore).

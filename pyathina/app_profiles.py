@@ -29,7 +29,8 @@ from pyathina.analysis import (
     analysis_metadata,
     ANALYSIS_METADATA_KEY,
     area_mask,
-    area_statistic,
+    area_profile,
+    pixels_of_layers,
     uneven_sum_note,
     geometry_in_units,
     line_profile_data_array,
@@ -1189,23 +1190,22 @@ class LiveProfilesMixin:
             if not np.any(mask):
                 self._say_area_off_image(self.z_profile_window, "z-profile")
             shown = self._values_stack(item, display)
-            selected = np.asarray(shown.data)[:, mask]
             mode = str(
                 self.processing.cmb_zprofile_stat.currentData() or "mean"
             )
             period = angle_period(shown) if mode == "mean" else None
             if mode == "mean":
-                profile = area_statistic(selected, "mean", period=period)
+                profile = area_profile(shown.data, mask, "mean", period=period)
                 y_label = "Mean value"
                 title = "Mean value vs z"
                 statistic = "mean value"
                 export_name = "mean_value"
             else:
-                profile = area_statistic(selected, "sum")
+                profile = area_profile(shown.data, mask, "sum")
                 y_label = "Summed ROI intensity"
                 title = "Summed ROI intensity vs z"
                 statistic = "summed intensity"
-                note = uneven_sum_note(selected)
+                note = uneven_sum_note(pixels_of_layers(shown.data, mask))
                 if note:
                     statistic += f" ({note})"
                 export_name = "summed_roi_intensity"

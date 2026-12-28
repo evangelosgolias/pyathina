@@ -426,6 +426,18 @@ class SumRuleTests(unittest.TestCase):
         self.assertAlmostEqual(errors[0.01]["spin"], float(np.std(spins, ddof=1)), delta=0.35 * float(np.std(spins, ddof=1)))
         self.assertIsNone(sr.noise_uncertainty(x[:5], w1[:5], w2[:5], settings))
 
+    def test_the_error_bars_do_not_hang_on_the_draws(self) -> None:
+        # From 40 copies, the same each time, they were up to 20 % too small.
+        for match in (True, False):
+            x, w1, w2 = fe_spectra(noise=0.01, seed=3)
+            settings = fe_settings()
+            settings.match = match
+            shown = sr.noise_uncertainty(x, w1, w2, settings)
+            many = sr.noise_uncertainty(x, w1, w2, settings, runs=1500, seed=1)
+            for name in ("orbital", "spin", "ratio", "total"):
+                with self.subTest(match=match, name=name):
+                    self.assertAlmostEqual(shown[name] / many[name], 1.0, delta=0.12)
+
     def test_stability_and_records(self) -> None:
         x, w1, w2 = fe_spectra(noise=0.004, seed=1)
         settings = fe_settings()
