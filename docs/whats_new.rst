@@ -7,6 +7,51 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.80.4 — 28 December 2026
+-------------------------
+
+Corrections only, from a search in parts that earlier ones had not reached.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **TIFF files with three or four images saved by a Python script** (tifffile, scikit-image): they were added up to one gray
+  image, as if they were red, green and blue. They load as layers now: load such files again.
+* **Peak fitting in spectra of thousands of counts**: a line could be missed, with a far too small area, that was found when
+  the same spectrum was divided by a large number. With **Log Y** the handles of the lines stood at a wrong height, and a
+  dragged line got it.
+* **Quantify** counted lines outside the fit range, and the fits of XAS spectra.
+* **Particle analysis** with the threshold **Triangle** found nothing, or pieces of noise, in 8-bit pictures and images of few
+  counts.
+* **Maps of domains, particles or clusters**: after a stack of them, or the map of clusters of Spectral PCA, was turned, moved
+  or resampled, numbers of other domains could appear at the borders. Binning such a map says what its means are.
+* **4D data**: the arrow map and the Domain Polar Plot could take the angles or weights of another chunk than the one shown.
+* **Angle histogram, One rose per selected dataset** took the first layer of each dataset, not the one its window shows.
+* **Saved graphs and figure panels whose window is closed** could show another layer, or the drawing beside its place, after the
+  dataset got a new scale and lost layers, rows or columns.
+* **Cursor A** read the signal itself when the graph shows its derivative, its Fourier transform or the signal without its mean.
+* **Igor console**: Integrate and Differentiate of images of whole numbers stopped at 65535, and falling slopes became 0.
+  ``Duplicate/R=[][1]`` and ``WaveStats/RMD=[][][2]`` took all from that column or layer to the last. Of several
+  pasted lines, those after the first comment were not run.
+
+Fixed
+~~~~~
+
+* **Mouse on images**: a click on the numbers of an axis or on the histogram of a zoomed image no longer moves the layer with
+  **Click + advance**, and the contrast can be set while an ROI or line tool waits (a polygon got a false corner).
+* After **Plot XPS Profile**, dragging Low KE or High KE moves it; it drew a line.
+* **Restore from Backup** after a new scale puts the area, the line and the open profiles back on their pixels, and keeps what
+  was drawn since the backup.
+* **Autoscale** of a Z profile shows the whole curve also as a Fourier transform.
+* The sparse fraction of **Robust PCA** does not depend on the size of the image. In noisy images it is larger than before.
+* Set Dataset Scaling of 4D data with a polygon and its t profile open no longer ends in an error.
+* A notebook that begins with a line such as ``#5 sample`` is exported with its title.
+* The Python console adds up large counts rightly on Windows with NumPy 1, too, and ``area`` works there.
+* The manual is right about gray pictures from Export > Image/stack, the Offset of an arrow map with clockwise angles, linked
+  layers in **Linked View**, the tabs of Preferences, and ``Load`` of a folder.
+
 1.80.3 — 28 December 2026
 -------------------------
 
