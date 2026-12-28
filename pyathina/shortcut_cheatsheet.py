@@ -155,6 +155,11 @@ def native_shortcut_text(sequence: str) -> str:
     )
 
 
+def _filter_hint() -> str:
+    command = native_shortcut_text("Ctrl+A")[:-1].rstrip("+")  # ⌘ or Ctrl
+    return f"Filter: type drift or shift+d, or press a {command} shortcut"
+
+
 def general_entries() -> list[CheatsheetEntry]:
     """Keys and mouse actions that are not editable commands."""
     keys = [
@@ -315,7 +320,7 @@ class ShortcutCheatsheet(QWidget):
 
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText(
-            "Filter: type drift or shift+d, or press a ⌘ shortcut"
+            _filter_hint()
         )
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._apply_filter)
@@ -323,7 +328,7 @@ class ShortcutCheatsheet(QWidget):
         self.btn_record = QPushButton("Press keys")
         self.btn_record.setCheckable(True)
         self.btn_record.setToolTip(
-            "Click, then press a shortcut (e.g. ⇧D or ⌥N) to find it. "
+            f"Click, then press a shortcut (e.g. {native_shortcut_text('Shift+D')} or {native_shortcut_text('Alt+N')}) to find it. "
             "Esc cancels."
         )
         set_button_role(self.btn_record, "toggle", padding="3px 10px")
@@ -406,7 +411,7 @@ class ShortcutCheatsheet(QWidget):
         self.filter_edit.setPlaceholderText(
             "Press a shortcut… (Esc cancels)"
             if recording
-            else "Filter: type drift or shift+d, or press a ⌘ shortcut"
+            else _filter_hint()
         )
         if recording:
             self.filter_edit.clear()

@@ -32,6 +32,16 @@ def app_settings() -> QSettings:
     return QSettings(ORGANIZATION, APPLICATION)
 
 
+def kept_or_usual(kept, usual):
+    """What a dialog has kept in the settings, where it is of the kind of the
+    usual value; else this one. (A damaged or hand-edited file can say
+    anything, NaN and infinity too: no number of a dialog is so large.)"""
+    if isinstance(usual, bool) or not isinstance(usual, (int, float)):
+        return kept if isinstance(kept, type(usual)) else usual
+    is_number = isinstance(kept, (int, float)) and not isinstance(kept, bool) and abs(kept) < 1e9
+    return type(usual)(kept) if is_number else usual
+
+
 def use_isolated_settings() -> str:
     """Redirect settings to a temporary INI file for this process.
 

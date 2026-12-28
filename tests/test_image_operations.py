@@ -1432,6 +1432,31 @@ class ImageOperationTests(unittest.TestCase):
                 self.assertAlmostEqual(abs(kx), 5 / 16)
                 self.assertAlmostEqual(ky / kx, along_y / (5 / 16))
 
+    def test_the_maps_of_a_composite_go_with_its_layers(self) -> None:
+        # By its record, layer 0 of any choice of them was the first map.
+        composite = ImageStack(np.arange(48.0).reshape(3, 4, 4), name="maps")
+        composite.data_array.attrs["pyathina_rgb_composite"] = {
+            "mode": "rgb", "channels": [{"name": name} for name in ("Fe", "Co", "Ni")],
+        }
+
+        def names(stack) -> list:
+            record = stack.data_array.attrs["pyathina_rgb_composite"]
+            self.assertEqual(record["mode"], "rgb")
+            return [channel.get("name") for channel in record["channels"]]
+
+        self.assertEqual(names(select_stack_layers(composite, [2, 0], source_name="maps")), ["Ni", "Fe"])
+        self.assertEqual(names(remove_stack_layers(composite, [0], source_name="maps")), ["Co", "Ni"])
+        self.assertEqual(names(bin_stack(composite, (1, 2, 2), source_name="maps")), ["Fe", "Co", "Ni"])
+        added = insert_stack_data(
+            composite, [ImageStack(np.ones((1, 4, 4)), name="Mn")], index=1,
+            stacked_images=["Fe", "Mn", "Co", "Ni"], stacked_sources=[{}] * 4,
+        )
+        self.assertEqual(names(added), ["Fe", None, "Co", "Ni"])
+        self.assertEqual(names(composite), ["Fe", "Co", "Ni"])
+        # A mean of the maps is none of them.
+        for mean in (average_stack(composite), bin_stack(composite, (3, 1, 1), source_name="maps")):
+            self.assertNotIn("pyathina_rgb_composite", mean.data_array.attrs)
+
 
 class EmptyPixelTests(unittest.TestCase):
     """Beside pixels without a value (the corners a turned image leaves

@@ -435,6 +435,27 @@ class CompositeWindowTests(MainWindowTestCase):
         self.assertIn("differ in size", composite.lbl_error.text())
         self.assertIsNone(composite.composite_rgb())
 
+    def test_the_layers_of_a_saved_composite_keep_their_names(self) -> None:
+        # Save layer of Ni was called Fe, and after Flip Stack Fe was Ni.
+        composite = self.open()
+        saved = composite.save_composite()
+        self.window.display_experiment_item(saved.item_id)
+        display = self.window.stack_display_windows[saved.item_id]
+        self.window._set_active_window(saved.item_id, display)
+        display.set_frame(2)
+        known = {item.item_id for item in self.window.experiment.items()}
+        self.window.save_active_layer()
+        layer = next(item for item in self.window.experiment.items() if item.item_id not in known)
+        np.testing.assert_array_equal(layer.stack.data[0], self.maps["Ni"])
+        self.open([layer.item_id, self.ids[0]])
+        self.assertEqual(composite.channel_names(), ["Ni", "Fe", ""])
+        self.window._set_active_window(saved.item_id, display)
+        self.window.flip_active_stack()
+        self.open([saved.item_id])
+        self.assertEqual(composite.channel_names(), ["Ni", "Co", "Fe"])
+        for channel, name in zip(composite._channels(), ("Ni", "Co", "Fe")):
+            np.testing.assert_array_equal(channel[2], self.maps[name])
+
     def test_save_composite_class_map_and_mask(self) -> None:
         composite = self.open()
         composite.set_mode("classes")

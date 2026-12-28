@@ -25,6 +25,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication, QDialog, QProgressDialog, QSizePolicy, QStatusBar
 
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.ui_features import say_in_window
 
 # The Mac's own way out of full screen: hidden before that is over, the window
@@ -94,7 +95,7 @@ class BrowserWindowMixin:
         self._select_image_in_front()
         if not self._told_how_to_reopen:  # (said to nobody with no window open: the next time)
             self._told_how_to_reopen = self._say_without_browser(
-                "athina stays open: ⌘B opens the Data Browser again, ⌘Q quits."
+                f"athina stays open: {native_shortcut_text('Ctrl+B')} opens the Data Browser again, {native_shortcut_text('Ctrl+Q')} quits."
             )
 
     def _select_image_in_front(self) -> None:

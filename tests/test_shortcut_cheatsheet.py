@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import ast
 import os
+import re
 import unittest
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -13,6 +16,7 @@ from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
+import pyathina
 from pyathina.shortcut_cheatsheet import (
     CheatsheetEntry,
     ShortcutCheatsheet,
@@ -153,6 +157,28 @@ class CheatsheetRecordTests(CheatsheetFilterTests):
             "D",
         )
         self.assertFalse(self.panel.eventFilter(self.panel.filter_edit, event))
+
+
+class KeysInTextsTests(unittest.TestCase):
+    def test_no_text_names_the_keys_of_the_mac_alone(self) -> None:
+        """"⌘Z takes it back" says nothing to a person on Windows: a text gets its
+        keys from native_shortcut_text(), which writes Ctrl+Z there."""
+        both = {  # they read such signs, or give the keys of both keyboards
+            "shortcut_cheatsheet.py", "overlay_window.py", "macro_windows.py", "example_experiment.py",
+        }
+        package = Path(pyathina.__file__).parent
+        found = []
+        for path in sorted(package.rglob("*.py")):
+            if path.name in both:
+                continue
+            tree = ast.parse(path.read_text("utf-8"))
+            comments = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+            found += [
+                f"{path.name}:{node.lineno} {node.value.strip()[:60]}" for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in comments
+                and re.search("[⌘⇧⌥⌃⌫↩↵]", node.value)
+            ]
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":

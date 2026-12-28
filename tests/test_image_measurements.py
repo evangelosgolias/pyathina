@@ -132,6 +132,45 @@ class HotPixelTests(unittest.TestCase):
                     self.assertEqual((len(clean.measurements), len(found.measurements)), (12, 12))
                     self.assertEqual(found.parameters["stray_pixels"], 1)
 
+    def test_nor_beside_particles_of_any_contrast(self) -> None:
+        # Only a dead pixel far below the whole range was lifted for the ball:
+        # with particles 40 % brighter than the ground it was not.
+        from pyathina.particle_analysis import _less_background, rolling_ball_background
+
+        axis, discs = np.arange(120.0), np.zeros((120, 120), dtype=bool)
+        yy, xx = np.mgrid[:120, :120]
+        for row, column in ((30, 30), (70, 85), (90, 25)):
+            discs |= (yy - row) ** 2 + (xx - column) ** 2 <= 25
+        for contrast in (0.4, 1.0, 5.0):
+            for scale in (1.0, 1e-4):  # counts, and a normalised image
+                with self.subTest(contrast=contrast, scale=scale):
+                    image = scale * np.random.default_rng(3).poisson(1000.0 * (1.0 + contrast * discs)).astype(float)
+                    dead = image.copy()
+                    dead[35, 100] = dead[0, 60] = 0.0
+                    clean, found = (_less_background(values, 15) for values in (image, dead))
+                    self.assertLess(np.abs(found - clean)[dead > 0].max(), 0.1 * np.ptp(clean))
+                    rows = analyze_particles(dead, x_coords=axis, y_coords=axis, background_radius=15).measurements
+                    self.assertEqual(len(rows), 3)
+                    self.assertLess(max(abs(row["area_px"] - 81) for row in rows), 12)
+                    # Without one nothing is lifted.
+                    unit = min(1.0, np.ptp(image) / 255.0)
+                    np.testing.assert_array_equal(clean, (image / unit - rolling_ball_background(image / unit, 15)) * unit)
+
+    def test_the_ball_follows_a_smoothed_image_as_it_is(self) -> None:
+        # Its small dips lie three times as deep as most, too, and are no dead pixels.
+        from scipy import ndimage as ndi
+
+        from pyathina.particle_analysis import _less_background, rolling_ball_background
+
+        yy, xx = np.mgrid[:300, :300]
+        counts = np.random.default_rng(3).poisson(1000.0 + 0.5 * xx + 400.0 * ((yy - 90) ** 2 + (xx - 60) ** 2 <= 60))
+        for sigma in (1, 2, 4):
+            with self.subTest(sigma=sigma):
+                image = ndi.gaussian_filter(counts.astype(float), sigma)
+                unit = min(1.0, np.ptp(image) / 255.0)
+                expected = (image / unit - rolling_ball_background(image / unit, 15)) * unit
+                np.testing.assert_array_equal(_less_background(image, 15), expected)
+
     def test_a_hot_pixel_leaves_the_background_of_the_others(self) -> None:
         # Under the image cut to its range the ball lay higher everywhere: the
         # darkest pixels of the noise were lifted with the stray.

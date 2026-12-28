@@ -265,14 +265,19 @@ def _less_background(image: np.ndarray, radius: int) -> np.ndarray:
     spans less than ``_BALL_LEVELS`` is stretched to them for the ball; one
     that spans more is taken as it is, as before. Nor does the ball sink into
     a dead pixel: the hole, as wide as the ball, was the only particle found.
-    Only such a stray is lifted for it, a pixel further below the range than
-    the range is wide. Under the image cut to its range the ball lay higher
-    all over, as the darkest pixels of the noise were lifted too: one hot
-    pixel anywhere changed the background everywhere."""
-    grey = without_strays(image)[0]  # one hot or dead pixel does not count
+    Only such a pixel is lifted for it, to the level that three of the 3 × 3
+    around it reach: one that lies three times as far below that as all but a
+    thousandth of the pixels do, and by more than a fiftieth of the range,
+    as the dips of a smoothed image do not. With those of the noise lifted
+    too, the ball lay higher all over. (Not by ``without_strays``: a pixel
+    that hardly widens the range is a hole for the ball all the same.)"""
+    third = ndi.rank_filter(image, 2, size=3, mode="mirror")
+    depth = third - image
+    dead = depth > max(3.0 * np.quantile(depth, 0.999, method="lower"), 0.02 * np.ptp(third))
+    ground = np.where(dead, third, image)
+    grey = without_strays(ground)[0]  # one hot pixel does not count
     low, high = float(grey.min()), float(grey.max())
     unit = 1.0 if is_flat(low, high) else min(1.0, (high - low) / _BALL_LEVELS)
-    ground = np.where(image < low - (high - low), low, image)
     return (image / unit - rolling_ball_background(ground / unit, radius)) * unit
 
 

@@ -64,6 +64,7 @@ from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack, pixel_places, runs_one_way
 from pyathina.number_boxes import being_typed
 from pyathina.settings import app_settings
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.slice_profile_panel import LINE_COLOUR, SliceProfilesPanel
 from pyathina.slice_profiles import (
     area_curve,
@@ -837,12 +838,12 @@ class SliceViewerWindow(QMainWindow):
             "Draw path", "line", checkable=True,
             tooltip="Drag in a view for a straight line, or click the points of a path\n"
             "and double-click (or press Return) at its end: the profile along it,\n"
-            "and the plane under it. Esc leaves drawing; ⌫ removes the path",
+            f"and the plane under it. Esc leaves drawing; {native_shortcut_text('Backspace')} removes the path",
         )
         self.btn_area = ToolButton(
             "Draw area", "rectangle", checkable=True,
             tooltip="Drag in a view to draw an area: its mean along the view's cut axis.\n"
-            "Esc leaves drawing; ⌫ removes the area",
+            f"Esc leaves drawing; {native_shortcut_text('Backspace')} removes the area",
         )
         self.spin_line_width = QSpinBox()
         self.spin_line_width.setRange(1, MAX_LINE_WIDTH)
@@ -853,7 +854,8 @@ class SliceViewerWindow(QMainWindow):
         )
         self.btn_copy = ToolButton(
             "Copy", "copy",
-            tooltip="Copy the three views as a picture, with the Profiles column when it shows (⌘C)",
+            tooltip="Copy the three views as a picture, with the Profiles column when it shows "
+            f"({native_shortcut_text('Ctrl+C')})",
         )
         self.btn_save = ToolButton(
             "Save", "save", primary=True,

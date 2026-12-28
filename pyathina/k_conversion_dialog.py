@@ -23,7 +23,7 @@ from pyathina.image_operations import ANGLE_UNITS
 from pyathina.k_conversion import ENERGY_KINDS, KSettings, energy_values, k_extent
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
-from pyathina.settings import app_settings
+from pyathina.settings import app_settings, kept_or_usual
 from pyathina.theme import tokens
 
 SETTINGS_KEY = "k_conversion/last"
@@ -291,8 +291,7 @@ class KConversionDialog(QDialog):
             (self.spin_photon, "photon_energy"), (self.spin_work, "work_function"), (self.spin_zero, "angle_zero"),
             (self.spin_second_zero, "second_zero"), (self.spin_inner, "inner_potential"),
         ):
-            if isinstance(last.get(key), (int, float)):
-                box.setValue(float(last[key]))
+            box.setValue(kept_or_usual(last.get(key), box.value()))
 
     def accept(self) -> None:
         settings = self.settings()

@@ -38,11 +38,11 @@ from pyathina.figure_export import (
     FigureSettings,
 )
 from pyathina.qt_signals import signals_blocked
-from pyathina.settings import app_settings
+from pyathina.settings import app_settings, kept_or_usual
 from pyathina.source_files import is_source_file
 from pyathina.theme import set_label_role
 from pyathina.tiff_export import replaced_when_whole
-from pyathina.ui_features import set_spin_box_width
+from pyathina.ui_features import for_text_size, set_spin_box_width
 
 
 DATASET_IMAGE_EXPORT_FORMATS = {
@@ -484,8 +484,8 @@ class ExportGraphicsDialog(QDialog):
             max(1.0, float(window_size_pt[1])),
         )
         self._measure = measure
-        values = dict(GRAPHICS_DEFAULTS)
-        values.update(remembered or {})
+        remembered = remembered or {}
+        values = {key: kept_or_usual(remembered.get(key), usual) for key, usual in GRAPHICS_DEFAULTS.items()}
         self._width_pt = max(1.0, float(values["width_pt"]))
         self._height_pt = max(1.0, float(values["height_pt"]))
         self._layout: FigureLayout | None = None
@@ -613,7 +613,7 @@ class ExportGraphicsDialog(QDialog):
         spin.setDecimals(2)
         spin.setRange(0.01, 100000.0)
         spin.setKeyboardTracking(False)
-        set_spin_box_width(spin, 96)
+        set_spin_box_width(spin, for_text_size(spin, 96))
         return spin
 
     # ------------------------------------------------------------ values

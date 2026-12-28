@@ -78,6 +78,7 @@ from pyathina.experiment import (
 )
 from pyathina.analysis import get_analysis_metadata
 from pyathina.formatting import composed, no_unit
+from pyathina.scan_patterns import name_order
 from pyathina.data_browser_menu import (
     show_shortcut_hint,
     DataBrowserMenuAction,
@@ -127,7 +128,6 @@ from pyathina.browser_items import (
     _item_type_icon,
     _item_type_text,
     _metadata_dict,
-    _natural_sort_key,
     _set_size_cell,
     _set_time_cells,
     _set_type_icon,
@@ -1622,8 +1622,9 @@ class WorkspaceDock(QWidget):
         rows = self.user_data_rows()
         if not rows:
             return
+        order = name_order(row.name for row in rows)
         by = {
-            "name": lambda row: _natural_sort_key(row.name), "added": lambda row: row.created, "modified": lambda row: row.modified,
+            "name": lambda row: order[row.name], "added": lambda row: row.created, "modified": lambda row: row.modified,
         }.get(self._sort_mode)
         if by is not None:
             rows = sorted(rows, key=by, reverse=self._sort_descending)
@@ -1731,9 +1732,10 @@ class WorkspaceDock(QWidget):
             if self._sort_descending:
                 ordered.reverse()
             return ordered
+        order = name_order(folder.name for folder in ordered)
         return sorted(
             ordered,
-            key=lambda folder: _natural_sort_key(folder.name),
+            key=lambda folder: order[folder.name],
             reverse=self._sort_descending,
         )
 
@@ -1747,17 +1749,18 @@ class WorkspaceDock(QWidget):
                 indexed.reverse()
             return [item for _, item in indexed]
 
+        order = name_order(item.name for item in items)
         present: list[tuple[object, tuple, int, ExperimentItem]] = []
         missing: list[tuple[int, ExperimentItem]] = []
         for index, item in indexed:
-            value = self._item_sort_value(item)
+            value = order[item.name] if self._sort_mode == "name" else self._item_sort_value(item)
             if value is None:
                 missing.append((index, item))
                 continue
             present.append(
                 (
                     value,
-                    _natural_sort_key(item.name),
+                    order[item.name],
                     index,
                     item,
                 )
@@ -1772,14 +1775,12 @@ class WorkspaceDock(QWidget):
         ]
 
     def _item_sort_value(self, item: ExperimentItem):
-        if self._sort_mode == "name":
-            return _natural_sort_key(item.name)
         if self._sort_mode == "acquisition":
             return _item_acquisition_timestamp(item)
         if self._sort_mode == "added":
             return _timestamp_sort_value(item.added_utc)
         if self._sort_mode == "type":
-            return _natural_sort_key(_item_type_text(item))
+            return _item_type_text(item).casefold()
         if self._sort_mode == "frames":
             return item.stack.n_images if item.stack is not None else None
         if self._sort_mode == "shape":

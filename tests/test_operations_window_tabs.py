@@ -276,7 +276,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         state["assignments"] = {"operation_panel:drift": "Main"}
         state["active_index"] = 1
         window._apply_workplace_space_visibility()
-        self.assertFalse(drift.isVisible())
+        self.assertTrue(drift.isVisible())  # the panels stay in every space
         # Operations window (all tabs) takes the Drift tab back meanwhile.
         window._show_processing_window()
         self.assertIsNone(drift.centralWidget())

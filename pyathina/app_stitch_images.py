@@ -17,7 +17,7 @@ from pyathina.image_operations import (
 from pyathina.layer_places import layers_record, place_now
 from pyathina.operands import history_in
 from pyathina.preferences import Preferences
-from pyathina.spectrum_sets import natural_key
+from pyathina.spectrum_sets import in_name_order
 from pyathina.stitch_images_window import OtherSet, Request, Source, Start, StitchImagesWindow
 from pyathina.stitching import FACTOR, LINEAR, MEASURED, OFFSET, NotStitched, map_of, record_of
 from pyathina.window_placement import place_beside
@@ -40,7 +40,7 @@ class StitchImagesMixin:
             items = [self._overlay_item(self.active_window_id)]
         if len(items) == 1:
             return [Source(items[0].item_id, layer) for layer in range(items[0].stack.n_images)]
-        items.sort(key=lambda item: natural_key(item.name))
+        items = in_name_order(items)
         return [Source(item.item_id, self._rgb_composite_layer(item)) for item in items]
 
     def stitch_images(self) -> None:

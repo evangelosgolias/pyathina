@@ -43,7 +43,6 @@ class ReportDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Report a Problem")
-        self.setMinimumWidth(520)
         layout = QVBoxLayout(self)
         layout.setSpacing(6)
         self.edit_did = self._field(layout, self.DID, 50)
@@ -66,6 +65,7 @@ class ReportDialog(QDialog):
         row.addWidget(self.btn_close)
         row.addWidget(self.btn_send)
         layout.addLayout(row)
+        self.setMinimumWidth(max(520, layout.minimumSize().width()))
         self.resize(560, max(430, layout.minimumHeightForWidth(560)))  # (large letters need more)
         self.btn_copy.clicked.connect(self.copy_text)
         self.btn_close.clicked.connect(self.reject)

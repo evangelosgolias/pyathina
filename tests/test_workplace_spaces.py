@@ -15,7 +15,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMessageBox
 
@@ -658,6 +658,28 @@ class WorkplaceSpacesTests(MainWindowTestCase):
         orphan.close()
         QTest.qWait(30)
         self.assertEqual(button.text(), "Orphans ✓")
+
+    def test_a_panel_on_its_own_stays_in_every_space(self) -> None:
+        main = self.window
+        state = self._two_spaces(active=0)
+        main.show_workplace_spaces()
+        self._space_image("w1")
+        panels = [main._show_individual_processing_window(name) for name in ("drift", "stxm")]
+        main._workplace_space_row_clicked(1, Qt.KeyboardModifier.NoModifier)
+        self.assertEqual([panel.isVisible() for panel in panels], [True, True])
+        self.assertFalse([key for key in state["assignments"] if "panel" in key])
+        # The panel in front is no window to move.
+        last = main._spaces_last_window
+        main.eventFilter(panels[0], QEvent(QEvent.Type.WindowActivate))
+        self.assertIs(main._spaces_last_window, last)
+
+    def test_the_windows_of_the_tools_stay_in_every_space(self) -> None:
+        main = self.window
+        self._two_spaces(active=0)
+        main.show_workplace_spaces()
+        main.show_rgb_composite([self._space_image("Fe")])
+        main._workplace_space_row_clicked(1, Qt.KeyboardModifier.NoModifier)
+        self.assertTrue(main.rgb_composite_window.isVisible())
 
 
 if __name__ == "__main__":

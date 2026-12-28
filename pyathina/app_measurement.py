@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QInputDialog, QMessageBox
 from pyathina.drawing import length_decimals
 from pyathina.info_cursor import info_cursor_for
 from pyathina.measurement_marks import NO_DISTANCE
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.stack_display import StackDisplayWindow
 
 
@@ -224,7 +225,7 @@ class MeasurementMixin:
         cursor = info_cursor_for(self._info_cursor_window())
         if cursor is None:
             self.statusBar().showMessage(
-                "Show info (⌘I) works on an image or graph window."
+                f"Show info ({native_shortcut_text('Ctrl+I')}) works on an image or graph window."
             )
             return
         cursor.toggle()

@@ -706,7 +706,7 @@ class XPSPeriodicTableWindow(QMainWindow):
             self.auger_check,
             self.cross_section_check,
         ):
-            widget.setMaximumWidth(135)
+            widget.setMaximumWidth(max(135, widget.sizeHint().width()))
 
         controls_layout.addWidget(QLabel("hv"), 0, 0)
         controls_layout.addWidget(self.photon_spin, 0, 1)
@@ -728,8 +728,9 @@ class XPSPeriodicTableWindow(QMainWindow):
             self.low_spin,
             self.high_spin,
         ):
-            spin.setMinimumWidth(82)
-            spin.setMaximumWidth(150)
+            # At least what its longest number takes (Qt's own smallest width):
+            # with less, 1253.62 eV was read as 253.62.
+            spin.setMaximumWidth(max(150, spin.minimumSizeHint().width()))
         return controls
 
     def _build_reference_panel(self) -> QWidget:

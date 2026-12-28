@@ -320,7 +320,7 @@ class HDF5ImportProfileDialog(QDialog):
             profiles = json.loads(str(raw))
         except (TypeError, ValueError):
             return []
-        return [profile for profile in profiles if isinstance(profile, dict)]
+        return [profile for profile in profiles if isinstance(profile, dict)] if isinstance(profiles, list) else []
 
     def _write_profiles(self) -> None:
         self.settings.setValue(self.SETTINGS_KEY, json.dumps(self._profiles))

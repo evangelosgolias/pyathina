@@ -45,6 +45,7 @@ from pyathina.profile_operations import (
 from pyathina.qt_signals import signals_blocked
 from pyathina.set_bar import set_action_button, SetBar
 from pyathina.settings import app_settings
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.stxm import (
     I0_SOURCE_LABELS,
     I0_SOURCES,
@@ -1062,7 +1063,7 @@ class ProcessingPanel(QWidget):
         )
         self.btn_fft = QPushButton("FFT")
         self.btn_fft.setToolTip(
-            "FFT (⇧F): the magnitude of the Fourier transform of the image, "
+            f"FFT ({native_shortcut_text('Shift+F')}): the magnitude of the Fourier transform of the image, "
             "or of every layer of a stack, as a new dataset <name>_fft; zero "
             "frequency in the centre, axes in 1/(x and y units)."
         )
@@ -1498,7 +1499,7 @@ class ProcessingPanel(QWidget):
             tooltip=(
                 "Edit markings: opens the drawing tools, where marks move, "
                 "relabel (double-click), restyle and delete like drawn "
-                "objects (⌘Z undoes)"
+                f"objects ({native_shortcut_text('Ctrl+Z')} undoes)"
             ),
             expand=True,
         )

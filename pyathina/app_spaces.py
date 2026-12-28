@@ -13,7 +13,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
 from pyathina.analysis import get_analysis_metadata
-from pyathina.panel_windows import IndividualProcessingWindow
 from pyathina.ui_features import defer_call
 from pyathina.window_placement import show_remembered
 from pyathina.spaces import SpacesPanel
@@ -93,10 +92,8 @@ class SpacesMixin:
         ]
         if self.python_console_window is not None:
             entries.append(("python_console", self.python_console_window))
-        entries.extend(
-            (f"operation_panel:{panel_id}", window)
-            for panel_id, window in self.individual_processing_windows.items()
-        )
+        # A tab of the Operations window on its own is a part of that window.
+        entries.extend(("operations", window) for window in self.individual_processing_windows.values())
         entries.extend(
             (f"image:{item_id}", window)
             for item_id, window in self.stack_display_windows.items()
@@ -654,16 +651,6 @@ class SpacesMixin:
                 visible = assignment in {active_name, PINNED_SPACE_TAG}
             try:
                 if (
-                    visible
-                    and isinstance(window, IndividualProcessingWindow)
-                    and window.centralWidget() is None
-                ):
-                    # Its tab went back to the Operations window while a
-                    # view hid it (Operations window (all tabs)): showing
-                    # it again would show an empty window.
-                    setattr(window, "_hidden_by_spaces_view", False)
-                    continue
-                if (
                     not visible
                     and window.isVisible()
                     and self._space_key_is_profile_like(key)
@@ -683,9 +670,9 @@ class SpacesMixin:
                     and not window.isVisible()
                     and not getattr(window, "_hidden_by_spaces_view", False)
                 ):
-                    # Closed by the user (the Python console, an operations
-                    # panel, a note…): a view shows again only what a view
-                    # hid, so opening Spaces does not reopen it.
+                    # Closed by the user (the Python console, a note…): a view
+                    # shows again only what a view hid, so opening Spaces does
+                    # not reopen it.
                     continue
                 # Remember what this view hides, as opposed to windows the
                 # user closed (for the Orphans count).

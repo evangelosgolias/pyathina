@@ -1171,6 +1171,9 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertLess(steps.edges[1], steps.post)
         window.find_inflection_points()
         self.assertAlmostEqual(steps.edges[0], 707.8, delta=0.3)
+        before = len(window._undo)
+        window.find_inflection_points()  # they lie there already: no empty step of Undo
+        self.assertEqual(len(window._undo), before)
         window.undo()
         window.undo()
         window.undo()

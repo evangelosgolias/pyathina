@@ -60,6 +60,7 @@ from PyQt6.QtWidgets import (
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number, same_unit
+from pyathina.image_operations import COMPOSITE_METADATA_KEY
 from pyathina.layer_places import LayersSeen
 from pyathina.models import ImageStack, even_grid, is_flat, is_uneven
 from pyathina.plain_text import plain_label
@@ -74,7 +75,6 @@ from pyathina.ui_features import (
 from pyathina.viewer import image_axis_items
 from pyathina.qt_signals import signals_blocked
 
-COMPOSITE_METADATA_KEY = "pyathina_rgb_composite"
 CLASS_METADATA_KEY = "pyathina_overlap_classes"
 CHANNELS = 3
 _SETTINGS_PREFIX = "rgb_composite"

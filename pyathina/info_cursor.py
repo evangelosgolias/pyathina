@@ -54,6 +54,7 @@ from pyathina.formatting import compact_number
 from pyathina.models import is_uneven, nearest_pixel, pixel_places
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 
 CURSOR_COLOR = "#00a651"
 _DIGITS = 7
@@ -295,7 +296,7 @@ class InfoBar(QFrame):
         )
         self.badge.setToolTip(
             "Cursor A: drag it on the graph; the arrow keys move it by a "
-            "point (⇧: ten; on an image hold ⌥). ⌘I hides it."
+            f"point ({native_shortcut_text('Shift')}: ten; on an image hold {native_shortcut_text('Alt')}). {native_shortcut_text('Ctrl+I')} hides it."
         )
         self.cmb_trace = QComboBox()
         self.cmb_trace.setToolTip("The trace cursor A sits on")
@@ -323,7 +324,7 @@ class InfoBar(QFrame):
         self.btn_close = QToolButton()
         self.btn_close.setText("×")
         self.btn_close.setAutoRaise(True)
-        self.btn_close.setToolTip("Hide cursor A (⌘I)")
+        self.btn_close.setToolTip(f"Hide cursor A ({native_shortcut_text('Ctrl+I')})")
         layout.addWidget(self.badge)
         layout.addWidget(self.cmb_trace)
         layout.addWidget(self.lbl_values, stretch=1)

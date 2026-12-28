@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.theme import display_color
-from pyathina.settings import app_settings
+from pyathina.settings import app_settings, kept_or_usual
 
 
 PROFILE_CURVE_STYLE_SETTINGS_KEY = "profiles/curve_style_default"
@@ -163,7 +163,11 @@ def stored_profile_curve_payload(*, settings: QSettings | None = None) -> dict:
         payload = json.loads(str(raw)) if raw else {}
     except (TypeError, ValueError):
         payload = {}
-    return payload if isinstance(payload, dict) else {}
+    usual = ProfileCurveStyle().to_dict()
+    return {
+        key: value for key, value in (payload if isinstance(payload, dict) else {}).items()
+        if key not in usual or kept_or_usual(value, usual[key]) == value
+    }
 
 
 def store_profile_curve_payload(

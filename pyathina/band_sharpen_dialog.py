@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 from pyathina.band_sharpen import METHODS, PAIRS, NothingToScale, largest_squared_slope, preview_plane, sharpen_array
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
-from pyathina.settings import app_settings
+from pyathina.settings import app_settings, kept_or_usual
 from pyathina.theme import apply_plot_theme, tokens
 from pyathina.viewer import VisibleHistogramImageItem, contrast_levels
 
@@ -139,7 +139,7 @@ class SharpenDialog(QDialog):
         # In the dialog now: set before, Qt made Cancel the default, and
         # Return closed the dialog with nothing done.
         self.btn_apply.setDefault(True)
-        self.setMinimumWidth(800)  # the result's name shows whole
+        self.setMinimumWidth(max(800, outer.minimumSize().width()))  # the result's name shows whole
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -300,12 +300,11 @@ class SharpenDialog(QDialog):
         index = self.cmb_method.findData(last.get("method"))
         if index >= 0:
             self.cmb_method.setCurrentIndex(index)
-        self.spin_width.setValue(int(last.get("width", 1) or 1))
-        self.spin_times.setValue(int(last.get("times", 1) or 1))
-        self.spin_factor.setValue(float(last.get("factor", 0.05) or 0.05))
-        self.chk_bright.setChecked(bool(last.get("negate", True)))
+        for box, key in ((self.spin_width, "width"), (self.spin_times, "times"), (self.spin_factor, "factor")):
+            box.setValue(kept_or_usual(last.get(key), box.value()))
+        self.chk_bright.setChecked(kept_or_usual(last.get("negate"), True))
         self._fill_axes()
-        index = self._index_of(tuple(last.get("axes") or ()))
+        index = self._index_of(tuple(kept_or_usual(last.get("axes"), [])))
         if index >= 0:
             self.cmb_along.setCurrentIndex(index)
 

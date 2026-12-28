@@ -305,7 +305,7 @@ def restore_geometry(window: QWidget, key: str) -> bool:
     raw = app_settings().value(_settings_key(key), "")
     if not isinstance(raw, str) or not raw:
         return False
-    if not window.restoreGeometry(QByteArray.fromHex(raw.encode("ascii"))):
+    if not window.restoreGeometry(QByteArray.fromHex(raw.encode("ascii", "replace"))):
         return False
     # A panel left zoomed (Window > Zoom, a double-click on its title bar)
     # comes back at its own size: restored zoomed, it covered the screen at

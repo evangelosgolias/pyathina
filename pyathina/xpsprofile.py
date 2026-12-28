@@ -22,7 +22,7 @@ from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.plot_options import shows_own_x
 from pyathina.lineprofile import LineCalibrationDialog, LineProfileWindow
-from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
+from pyathina.ui_features import CompactDoubleSpinBox, for_text_size, set_spin_box_width
 from pyathina.qt_signals import signals_blocked
 
 
@@ -366,7 +366,7 @@ class XPSProfileWindow(LineProfileWindow):
         set_spin_box_width(self.spin_layer, 90)
         for spin in (self.spin_stv, self.spin_hv, self.spin_wf):
             set_spin_box_width(spin, 115)
-        set_spin_box_width(self.spin_epp, 131)  # "0.00558659 eV/px"
+        set_spin_box_width(self.spin_epp, for_text_size(self.spin_epp, 131))  # "0.00558659 eV/px"
         self.cmb_energy_mode.setFixedWidth(72)
 
         energy_controls.addWidget(QLabel("hv"))

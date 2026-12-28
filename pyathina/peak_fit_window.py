@@ -83,6 +83,7 @@ from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.spectrum_sets import SetSpectrum, SpectrumSet
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
@@ -90,6 +91,7 @@ from pyathina.ui_features import (
     CompactDoubleSpinBox,
     ElidedLabel,
     FlowLayout,
+    for_text_size,
     menu_text,
     wrap_without_widening,
     run_dialog,
@@ -222,7 +224,7 @@ class _ParameterRow:
         self.spin.setRange(-1e15, 1e15)
         self.spin.setDecimals(9)
         self.spin.setKeyboardTracking(False)
-        self.spin.setMinimumWidth(96)
+        self.spin.setMinimumWidth(for_text_size(self.spin, 96))
         self.fix = QCheckBox()
         self.fix.setToolTip("Fix: keep this value in the fit")
         self.error = QLabel()
@@ -676,10 +678,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
     def _build_toolbar(self) -> QWidget:
         self.btn_fit = ToolButton(
             "Run fit", "run", primary=True,
-            tooltip="Fit the free parameters to the data in the fit range  (⌘↩)",
+            tooltip=f"Fit the free parameters to the data in the fit range  ({native_shortcut_text('Ctrl+Return')})",
         )
-        self.btn_undo = ToolButton("Undo", "undo", tooltip="Undo the last change  (⌘Z)")
-        self.btn_redo = ToolButton("Redo", "redo", tooltip="Redo  (⇧⌘Z)")
+        self.btn_undo = ToolButton("Undo", "undo", tooltip=f"Undo the last change  ({native_shortcut_text('Ctrl+Z')})")
+        self.btn_redo = ToolButton("Redo", "redo", tooltip=f"Redo  ({native_shortcut_text('Ctrl+Shift+Z')})")
         self.btn_components = ToolButton(
             "Components", "curves", checkable=True,
             tooltip="Show each component under the fit",
@@ -1662,6 +1664,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         except ValueError as exc:
             self.lbl_stats.setText(str(exc))
             return
+        if edges == steps.edges:
+            return  # they lie there already: nothing for Undo
         self._snapshot()
         steps.edges = edges
         self._model_edited()
@@ -2727,7 +2731,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             if line is None or line.position.value != placed:  # moved since
                 note = ""
             self.lbl_stats.setText(
-                note + "Starting values. Run fit (⌘↩) fits the free parameters."
+                f"{note}Starting values. Run fit ({native_shortcut_text('Ctrl+Return')}) fits the free parameters."
             )
         else:
             self.lbl_stats.setText("")

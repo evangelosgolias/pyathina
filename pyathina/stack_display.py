@@ -810,11 +810,15 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         try:
             gradient = settings.get("gradient")
             if isinstance(gradient, dict):
+                editor = self.viewer.hist.gradient
+                before = editor.saveState()
                 try:
-                    self.viewer.hist.gradient.restoreState(gradient)
-                except (KeyError, TypeError, ValueError, IndexError):
+                    editor.restoreState(gradient)
+                except Exception:  # (pyqtgraph raises nothing narrower, half way, with its signals blocked)
                     LOGGER.warning("Grabbed colormap not applied: %r", gradient)
-                self.viewer.hist.gradient.showTicks(False)
+                    editor.blockSignals(False)
+                    editor.restoreState(before)
+                editor.showTicks(False)
             tight = bool(settings.get("tight", False))
             # Tight keeps the pixels square, so it comes with 1:1.
             aspect = tight or bool(settings.get("aspect_1_to_1", False))

@@ -70,6 +70,8 @@ PER_LAYER_METADATA_KEYS = (
     "source_metadata",
     "XMCDCombinationPairs",  # which two images each XMC(L)D combination is of
 )
+# How a saved RGB composite was made; its "channels" say which map each layer holds.
+COMPOSITE_METADATA_KEY = "pyathina_rgb_composite"
 # The z axis that Rotate Axes had to count along x or y (rotate_axes).
 COUNTED_Z_METADATA_KEY = "z_before_rotate_axes"
 AXIS_PERMUTATIONS = (
@@ -2523,6 +2525,7 @@ def insert_stack_data(
     order = list(range(target.n_images))
     order[insertion_index:insertion_index] = range(target.n_images, expected_metadata)
     _join_recorded_values(attrs, [target, *additions], order)
+    _keep_composite_on_layers(attrs, order, target.n_images)
     if target.n_images > 1:  # (one image starts a new stack: its next correction is the first of that)
         forget_saved_drift(attrs)
     for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS, SAVED_DRIFT_METADATA_KEY):
@@ -3344,6 +3347,7 @@ def rearrange_layers(
     for key in (*PER_LAYER_METADATA_KEYS, "source_files"):
         if _one_a_layer(result.get(key), n_images):
             result.pop(key)
+    result.pop(COMPOSITE_METADATA_KEY, None)
     _forget_recorded_values(result, n_images)
     return result
 
@@ -3673,6 +3677,17 @@ def joined_recorded_values(stacks: Sequence[ImageStack]) -> dict[str, Any]:
     return attrs
 
 
+def _keep_composite_on_layers(attrs: dict, indices: list[int], n_images: int) -> None:
+    """The maps a saved RGB composite of ``n_images`` layers names go with its
+    layers, ``indices`` being the old layer of every new one; a layer added
+    since holds none of them."""
+    record = attrs.get(COMPOSITE_METADATA_KEY)
+    channels = record.get("channels") if isinstance(record, dict) else None
+    if isinstance(channels, (list, tuple)) and len(channels) <= n_images:
+        kept = [deepcopy(channels[index]) if index < len(channels) else {} for index in indices]
+        attrs[COMPOSITE_METADATA_KEY] = {**record, "channels": kept}
+
+
 def subset_layer_metadata(
     attrs: dict[str, Any],
     indices: list[int],
@@ -3708,6 +3723,8 @@ def subset_layer_metadata(
             result[key] = np.asarray(value)[indices].copy()
         elif isinstance(value, (list, tuple)) and len(value) == n_images:
             result[key] = [deepcopy(value[index]) for index in indices]
+
+    _keep_composite_on_layers(result, indices, n_images)
 
     for entry in _recorded_entries(result):
         fields = _layer_fields(entry, n_images)
@@ -3802,6 +3819,8 @@ def _aggregate_per_frame_metadata(
     original_size: int,
     groups: list[list[int]],
 ) -> None:
+    if any(len(group) > 1 for group in groups):
+        attrs.pop(COMPOSITE_METADATA_KEY, None)  # a mean of maps is none of them
     # Each entry once, as _recorded_entries has them.
     named = {id(entry): (keys[-1], entry) for keys, entry in _recorded_values(attrs).items()}
     for name, entry in named.values():

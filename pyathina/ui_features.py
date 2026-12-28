@@ -507,6 +507,13 @@ _MAC_SPIN_BOX_PARTS = 16
 _STACKED_SPIN_BOX_PARTS = 24
 
 
+def for_text_size(widget: QWidget, width: int) -> int:
+    """``width`` pixels, chosen for the usual text of 13 pixels, or as much more
+    as the text is larger: for a box with a long number, which would hide its
+    first digits."""
+    return round(width * max(1.0, widget.fontInfo().pixelSize() / 13.0))
+
+
 def set_spin_box_width(spin: QAbstractSpinBox, width: int) -> None:
     """Fix the width of a spin box: ``width`` pixels, and wider where the
     arrows lie side by side, so that its number has the room it has on the
