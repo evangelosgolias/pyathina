@@ -51,6 +51,7 @@ from pyathina.viewer import (
     style_histogram_gradient_ticks,
     style_line_roi_endpoint_handles,
     typed_levels,
+    is_on_histogram,
 )
 from pyathina.profile_measurement import (
     TwoTargetDistanceMeasurement,
@@ -414,6 +415,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
                 scene_pos = self.graphics.mapToScene(
                     event.position().toPoint()
                 )
+                if is_on_histogram(self.hist, scene_pos):
+                    return super().eventFilter(watched, event)
                 start = self._scene_pos_to_profile_point(
                     scene_pos,
                     clip=False,

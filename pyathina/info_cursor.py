@@ -5,8 +5,9 @@ Graph > Show Info.
 bar's ×) hides them. On an image the cursor is a crosshair on a pixel: the
 bar reads its column and row (p and q, from 0, as in Igor), its x and y, and
 the value there, and follows the layers as you step through them. On a graph
-the cursor sits on a point of a trace: the bar reads the point number (from
-0), x and y; when the graph has several traces, the bar picks which one.
+the cursor sits on a point of a trace as it is drawn (its slope, with dy/dx on
+in Plot Options): the bar reads the point number (from 0), x and y; when the
+graph has several traces, the bar picks which one.
 
 The bar never makes its window wider. In a window too narrow for the whole
 line it leaves out the layer, then the pixel or point number, then the
@@ -47,6 +48,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import plot_options
 from pyathina.drawing import above_drawing
 from pyathina.formatting import compact_number
 from pyathina.models import is_uneven, nearest_pixel, pixel_places
@@ -498,6 +500,8 @@ class InfoCursor(QObject):
             self._make_shortcuts(keys_widget)
         if image_source is None:  # a graph: it can have log axes
             self._log_watcher = LogModeWatcher(plot, self.schedule_refresh)
+            for box in plot_options.boxes(plot).values():
+                box.toggled.connect(self.schedule_refresh)
 
     # ------------------------------------------------------------ state
     def is_image(self) -> bool:
@@ -578,7 +582,7 @@ class InfoCursor(QObject):
         item = self._trace(traces)
         if item is None:
             return
-        xs, _ys = item.getOriginalDataset()
+        xs, _ys = plot_options.curve_drawn(item)
         position = self._point_position(item)
         log_x, _log_y = log_axes(self.plot)
         if self._placed and position is not None:
@@ -612,7 +616,7 @@ class InfoCursor(QObject):
             if lost and self._last_x is not None:
                 # Its trace went (an appended profile removed): stay at the
                 # same x on the first one, not at the same point number.
-                xs, _ys = self._trace_item.getOriginalDataset()
+                xs, _ys = plot_options.curve_drawn(self._trace_item)
                 if xs is not None and len(xs):
                     self.point = _nearest(np.asarray(xs, dtype=np.float64), self._last_x)
         return self._trace_item
@@ -623,14 +627,14 @@ class InfoCursor(QObject):
             old = self._point_position(self._trace_item) if self._trace_item else None
             self._trace_item = traces[index][1]
             if old is not None:
-                xs, _ys = self._trace_item.getOriginalDataset()
+                xs, _ys = plot_options.curve_drawn(self._trace_item)
                 self.point = _nearest(np.asarray(xs, dtype=np.float64), old[0])
             self.refresh()
 
     def _point_position(self, item) -> tuple[float, float] | None:
         if item is None:
             return None
-        xs, ys = item.getOriginalDataset()
+        xs, ys = plot_options.curve_drawn(item)
         if xs is None or ys is None or len(xs) == 0:
             return None
         index = max(0, min(self.point, len(xs) - 1))
@@ -714,13 +718,13 @@ class InfoCursor(QObject):
             (i for i, (_name, trace) in enumerate(traces) if trace is item), 0
         )
         self.bar.set_traces(names, index)
-        if item is None:
+        position = self._point_position(item)
+        if position is None:
             self.target.hide()
             self.vline.hide()
-            return ["No trace"]
-        xs, _ys = item.getOriginalDataset()
-        self.point = max(0, min(self.point, len(xs) - 1))
-        x, y = self._point_position(item)
+            return ["No trace" if item is None else "No point"]
+        x, y = position
+        self.point = min(self.point, len(plot_options.curve_drawn(item)[0]) - 1)
         if math.isfinite(x):
             self._last_x = x
         log_x, log_y = log_axes(self.plot)
@@ -731,11 +735,13 @@ class InfoCursor(QObject):
         )
         self.target.setVisible(math.isfinite(view_x) and math.isfinite(view_y))
         self.vline.setVisible(math.isfinite(view_x))
-        x = self._axis_value(x)
-        x_name, x_unit = label_parts(self.plot.getAxis("bottom").labelText)
-        y_name, y_unit = label_parts(self.plot.getAxis("left").labelText)
-        x_unit = x_unit or str(self.plot.getAxis("bottom").labelUnits or "")
-        y_unit = y_unit or str(self.plot.getAxis("left").labelUnits or "")
+        x, y = self._axis_values(x, y)
+        own = []
+        for side in ("bottom", "left"):
+            axis = self.plot.getAxis(side)
+            name, unit = label_parts(axis.labelText)
+            own.append((name, unit or str(axis.labelUnits or "")))
+        (x_name, x_unit), (y_name, y_unit) = plot_options.names_drawn(self.plot, *own)
         return info_lines(
             f"point {self.point}",
             [Quantity(x_name or "x", x, x_unit), Quantity(y_name or "y", y, y_unit)],
@@ -756,13 +762,14 @@ class InfoCursor(QObject):
         position = self._point_position(self._trace(self._current_traces()))
         if position is None:
             return {}
-        return {"point": self.point, "x": self._axis_value(position[0]), "y": position[1]}
+        x, y = self._axis_values(*position)
+        return {"point": self.point, "x": x, "y": y}
 
-    def _axis_value(self, x: float) -> float:
-        """x as the axis counts it: the curve of a scaled line profile stays
-        in its own units, only the numbers of its axis are scaled."""
-        axis = self.plot.getAxis("bottom")
-        return x * float(getattr(axis, "data_scale", axis.scale))
+    def _axis_values(self, x: float, y: float) -> tuple[float, float]:
+        """A point drawn as the axes count it: the curve of a scaled line
+        profile stays in its own units, only the numbers of its axes are
+        scaled."""
+        return tuple(value * float(self.plot.getAxis(side).scale) for value, side in ((x, "bottom"), (y, "left")))
 
     # ------------------------------------------------------------- moves
     def _dragged(self, *_args) -> None:
@@ -786,7 +793,7 @@ class InfoCursor(QObject):
         the log10 of the value): the nearest in x when x only grows or only
         falls (the cursor follows the mouse along the trace), else the
         nearest on screen."""
-        xs, ys = item.getOriginalDataset()
+        xs, ys = plot_options.curve_drawn(item)
         log_x, log_y = log_axes(self.plot)
         with np.errstate(divide="ignore", invalid="ignore"):
             xs = np.asarray(xs, dtype=np.float64)
@@ -823,7 +830,7 @@ class InfoCursor(QObject):
             if item is None:
                 return
             if y is None:
-                xs, _ys = item.getOriginalDataset()
+                xs, _ys = plot_options.curve_drawn(item)
                 self.point = _nearest(np.asarray(xs, dtype=np.float64), x)
             else:
                 log_x, log_y = log_axes(self.plot)
@@ -862,7 +869,7 @@ class InfoCursor(QObject):
             item = self._trace(self._current_traces())
             if item is None:
                 return
-            xs, _ys = item.getOriginalDataset()
+            xs, _ys = plot_options.curve_drawn(item)
             sign = self._screen_sign(np.asarray(xs, dtype=np.float64), self.point, horizontal=True)
             self.point = max(0, min(len(xs) - 1, self.point + sign * right))
         self.refresh()

@@ -270,6 +270,19 @@ class ScalingMixin:
             self._rescale_saved_geometry(item.item_id, new_axes, old_axes, units)
 
     @staticmethod
+    def _axes_back(axes, scales: list[tuple]) -> tuple[np.ndarray, np.ndarray]:
+        """The x and y values that the pixels of an image with the values
+        ``axes`` had before these ``scales``: what is placed in its windows
+        goes from the one to the other, whatever else was done in between
+        (as :meth:`_saved_geometry_back` does for its saved profiles)."""
+        for old_axes, new_axes in reversed(joined_scales(scales)):
+            axes = [
+                np.array([*map(coordinate_map(new, old), values)])
+                for new, old, values in zip(new_axes, old_axes, axes)
+            ]
+        return tuple(axes)
+
+    @staticmethod
     def _profile_axis_label(profile: xr.DataArray) -> str:
         """A profile's x label: the axis' name with its units (once)."""
         axis = profile.dims[0]

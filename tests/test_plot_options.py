@@ -28,6 +28,7 @@ from pyqtgraph.exporters import CSVExporter
 from pyathina import graph_dialogs, plot_options
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.profileviewer import SavedProfileWindow
+from pyathina.xpsprofile import XPSProfileWindow
 from pyathina.zprofile import ZProfileWindow
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
@@ -271,6 +272,69 @@ class RegionTests(GraphCase):
             maximum(QRectF(60.0, 0.0, 20.0, 20.0))
             self.assertEqual(said.call_count, 5)
         self.assertAlmostEqual(np.max(results[-1][1]), 1.0)
+
+
+class LayerAxisTests(GraphCase):
+    """Autoscale of a z profile sets x from the first to the last value."""
+
+    def test_autoscale_shows_the_curve_as_drawn(self) -> None:
+        z = np.arange(40.0)
+        y = 10.0 + np.sin(2.0 * np.pi * z * 0.2)
+        graph = self.z(z, y)
+        for box, ends in (
+            (None, (0.0, 39.0)), (options(graph).fftCheck, (0.0, 0.5)),
+            (options(graph).phasemapCheck, (9.2306, 10.7694)), (options(graph).derivativeCheck, (0.5, 38.5)),
+        ):
+            with self.subTest(ends=ends):
+                if box is not None:
+                    box.setChecked(True)
+                graph.autoscale()
+                np.testing.assert_allclose(graph.plot_widget.viewRange()[0], ends, atol=1e-3)
+                if box is not None:
+                    box.setChecked(False)
+        # A constant one without its mean is at 0.
+        graph.set_profile(np.full(40, 7.0), z, (0, 1, 0, 1), "Fe")
+        graph.autoscale()
+        np.testing.assert_allclose(graph.plot_widget.viewRange()[1], (6.5, 7.5))
+        options(graph).subtractMeanCheck.setChecked(True)
+        graph.autoscale()
+        np.testing.assert_allclose(graph.plot_widget.viewRange()[1], (-0.5, 0.5))
+
+    def test_the_marker_of_the_layer_needs_the_axis_of_the_layers(self) -> None:
+        z = np.arange(40.0)
+        graph = self.z(z, np.sin(z))
+        graph.set_current_frame(12)
+        self.assertTrue(graph.current_index_line.isVisible())
+        options(graph).fftCheck.setChecked(True)
+        self.assertFalse(graph.current_index_line.isVisible())
+        graph.set_current_frame(13)
+        self.assertFalse(graph.current_index_line.isVisible())
+        options(graph).fftCheck.setChecked(False)
+        self.assertTrue(graph.current_index_line.isVisible())
+        self.assertEqual(graph.current_index_line.value(), 13.0)
+
+    def test_layers_below_zero_have_no_marker_on_a_log_axis(self) -> None:
+        # An error each time: pyqtgraph has "no bounds" as a pair.
+        graph = self.z(np.linspace(-5.0, -1.0, 9), np.arange(9.0))
+        graph.set_current_frame(2)
+        options(graph).logXCheck.setChecked(True)
+        graph.set_current_frame(3)
+        self.assertFalse(graph.current_index_line.isVisible())
+        options(graph).logXCheck.setChecked(False)
+        graph.set_current_frame(3)
+        self.assertEqual(graph.current_index_line.value(), -3.5)
+
+    def test_the_trace_of_an_xps_profile_needs_its_energies(self) -> None:
+        graph = XPSProfileWindow()
+        self.windows.append(graph)
+        graph.set_profile(np.arange(40.0), np.arange(40.0), 0.0, "Fe", ((0.0, 0.0), (39.0, 0.0)), 1, x_label="distance (px)")
+        graph.btn_trace_dispersion.setChecked(True)
+        self.assertTrue(graph._trace_line.isVisible())
+        options(graph).fftCheck.setChecked(True)
+        self.assertFalse(graph._trace_line.isVisible())
+        options(graph).fftCheck.setChecked(False)
+        self.assertTrue(graph._trace_line.isVisible())
+        self.assertEqual(graph._trace_line.value(), 19.5)
 
 
 class PointTraceTests(GraphCase):

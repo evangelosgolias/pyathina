@@ -10,11 +10,13 @@ points, missing points and log axes under Downsample.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.graphicsItems.PlotDataItem import PlotDataset
 
-from pyathina.info_cursor import shown_values
+from pyathina import info_cursor
 
 NOT_OWN_X = (
     "The graph shows no distances now: turn Power Spectrum (FFT) and "
@@ -61,6 +63,51 @@ def shows_own_x(plot) -> bool:
     return not (modes["fftMode"] or modes["phasemapMode"])
 
 
+def _name_and_unit(title: str) -> tuple[str, str]:
+    """"Photon energy" and "eV" of "Photon energy (eV)"."""
+    found = re.fullmatch(r"(.*\S)\s*\(([^()]*)\)", title.strip())
+    return (found.group(1), found.group(2).strip()) if found else (title.strip(), "")
+
+
+def names_of_options(options, bottom: str, left: str) -> dict[str, str | None]:
+    """The titles of a graph's axes when its right-click menu shows other
+    numbers than the curves': their derivative, their Fourier transform or the
+    one against the other. ``bottom``, ``left``: the titles of the curves'
+    own. None: nobody can say (the derivative of a transform)."""
+    (x, x_unit), (y, y_unit) = _name_and_unit(bottom), _name_and_unit(left)
+    per_x = x_unit[2:] if x_unit.startswith("1/") else f"1/({x_unit})" if re.search(r"[\s/]", x_unit) else f"1/{x_unit}"
+
+    def titled(text: str, unit: str) -> str:
+        return f"{text} ({unit})" if unit else text
+
+    steepness = titled(f"d({y})/d({x})", per_x if x_unit and not y_unit else f"{y_unit}/{x_unit}" if x_unit else y_unit)
+    names: dict[str, str | None] = {}
+    if "phasemapCheck" in options:  # (it goes before the others)
+        names = {"bottom": left, "left": steepness}
+    elif "fftCheck" in options and "derivativeCheck" in options:
+        return {"bottom": None, "left": None}
+    elif "derivativeCheck" in options:
+        names = {"left": steepness}
+    elif "fftCheck" in options:
+        names = {"bottom": titled("Frequency", per_x if x_unit else ""), "left": titled(f"FFT magnitude of {y}", y_unit)}
+    elif "subtractMeanCheck" in options:
+        names = {"left": titled(f"{y} − mean", y_unit)}
+    return names if x and y else dict.fromkeys(names)
+
+
+def names_drawn(plot, own_x: tuple[str, str], own_y: tuple[str, str]) -> list[tuple[str, str]]:
+    """The names and units of the x and y drawn, where ``own_x`` and ``own_y``
+    are those of the curves: empty where nobody can say."""
+    ticked = {_BOXES[mode] for mode, on in modes_on(plot).items() if on}
+    titles = names_of_options(ticked, *(f"{name} ({unit})" if name and unit else name for name, unit in (own_x, own_y)))
+    drawn = {"bottom": own_x, "left": own_y}
+    for side, title in titles.items():
+        # (The last brackets of d(Signal)/d(z) hold no unit: no space before them.)
+        found = re.fullmatch(r"(.*\S)\s+\((.*)\)", title or "")
+        drawn[side] = (found.group(1), found.group(2)) if found else (title or "", "")
+    return list(drawn.values())
+
+
 def drawn_scales(plot, x_scale: float, y_scale: float = 1.0) -> tuple[float, float]:
     """What the x and y drawn are multiplied by where the curves' own x and y
     are by ``x_scale`` and ``y_scale``: a frequency is per distance and so is
@@ -76,7 +123,7 @@ def drawn_scales(plot, x_scale: float, y_scale: float = 1.0) -> tuple[float, flo
 def range_to_keep(plot) -> list[list[float]]:
     """The x and y ranges a graph shows, for an experiment's layout. Plot
     Options are not kept, so neither is a range of what they draw."""
-    return [] if any(modes_on(plot).values()) else shown_values(plot)
+    return [] if any(modes_on(plot).values()) else info_cursor.shown_values(plot)
 
 
 def _fourier(x, y) -> tuple[np.ndarray, np.ndarray]:
@@ -115,6 +162,19 @@ def transformed(x, y, modes: dict, log_x: bool = False) -> tuple[np.ndarray, np.
         if modes["derivativeMode"]:
             x, y = _between(x), _slope(x, y)
     return x, y
+
+
+def curve_modes(curve) -> dict[str, bool]:
+    return {mode: bool(curve.opts.get(mode)) for mode in _BOXES}
+
+
+def curve_drawn(curve) -> tuple[np.ndarray, np.ndarray]:
+    """The x and y drawn of a curve of a graph, before the log10 of log axes."""
+    modes = curve_modes(curve)
+    x, y = curve.getOriginalDataset()
+    if x is None or y is None or not any(modes.values()):
+        return x, y
+    return transformed(x, y, modes, curve.opts["logMode"][0])
 
 
 def thinned(x, y, count: int, method: str, log_y: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -197,7 +257,7 @@ def _dataset_drawn(curve):
         and curve._dataset is not None and np.shape(curve._dataset.x) == np.shape(curve._dataset.y)
         and not isinstance(options["connect"], np.ndarray)
     )
-    modes = {mode: bool(options.get(mode)) for mode in _BOXES}
+    modes = curve_modes(curve)
     if curve._dataset is None or not (options["clipToView"] or thins or any(modes.values())):
         return _display_dataset(curve)
     if curve._datasetMapped is None:

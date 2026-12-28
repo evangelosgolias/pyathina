@@ -1693,7 +1693,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         tips = [ACTIVE_BADGE_TIP] if active else []
         if partner is not None:
             tips.append(
-                f"Linked view with {partner}: zoom and pan follow each other "
+                f"Linked view with {partner}: zoom, pan and layer follow each other "
                 "(View > Linked View)."
             )
         if text:

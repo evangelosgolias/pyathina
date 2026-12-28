@@ -35,6 +35,7 @@ from pyathina.icons import set_icon
 # image windows and most tool windows draw their images with it, and Particle
 # analysis measures areas with it.
 from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven, nearest_pixel
+from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
 from pyathina.ui_features import FlowLayout
@@ -56,6 +57,15 @@ def style_line_roi_endpoint_handles(line_roi: pg.LineSegmentROI) -> None:
         handle.hoverPen = pg.mkPen(color, width=4)
         handle.currentPen = handle.pen
         handle.update()
+
+
+def is_on_histogram(histogram: pg.HistogramLUTItem, scene_pos: QPointF) -> bool:
+    """Whether a press there is for the contrast, not for a tool that waits
+    for the image. One on the axes is for the tool: it reaches the edge."""
+    return (
+        histogram.isVisible()
+        and histogram.sceneBoundingRect().contains(scene_pos)
+    )
 
 
 def style_histogram_gradient_ticks(histogram: pg.HistogramLUTItem) -> None:
@@ -1232,7 +1242,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         if self.polygon_roi is not None:
             state = self.polygon_roi.saveState()
             state.update(points=corners(self.polygon_roi), pos=(0.0, 0.0), size=(1.0, 1.0), angle=0.0)
-            self.polygon_roi.setState(state)
+            # It puts its corners one by one and tells of each: the profiles
+            # were measured in a polygon of none yet.
+            with signals_blocked(self.polygon_roi):
+                self.polygon_roi.setState(state)
+            self.polygon_roi.sigRegionChanged.emit(self.polygon_roi)
         self._set_line_roi_points(*(QPointF(*point) for point in corners(self.line_roi)[:2]))
         for target in (self.point_selection, *self._xps_marker_targets):
             point = target.pos()
@@ -2096,15 +2110,17 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 return True
         return False
 
-    def _measurement_target_at_scene_position(self, scene_pos) -> bool:
-        """Return True only when the pointer is on a live measure target."""
-        for target in self.measurement_targets:
+    @staticmethod
+    def _is_on_target(targets, scene_pos) -> bool:
+        """Return True only when the pointer is on one of ``targets`` shown."""
+        for target in targets:
             if not target.isVisible():
                 continue
-            # 4 pixels around it: in the image's units (µm, say) they
-            # reached over the whole image, and no ROI could be drawn.
-            shown = target.mapRectToScene(target.boundingRect())
-            if shown.adjusted(-4, -4, 4, 4).contains(scene_pos):
+            # What pyqtgraph lets a drag take: its lines and 2 pixels around
+            # them. In the empty corners of a crosshair's box, 30 pixels
+            # wide, neither the crosshair nor the tool had the drag.
+            near = QRectF(scene_pos.x() - 2.0, scene_pos.y() - 2.0, 4.0, 4.0)
+            if target.mapToScene(target.shape()).intersects(near):
                 return True
         return False
 
@@ -2953,6 +2969,13 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 QEvent.Type.FocusOut,
             }:
                 self.clear_linked_cursor()
+            if etype in {
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonDblClick,
+            } and is_on_histogram(
+                self.hist, self.mapToScene(event.position().toPoint())
+            ):
+                return super().eventFilter(watched, event)
             if self._draw_mode in {
                 "point", "rectangle", "circle", "ellipse", "polygon"
             }:
@@ -3031,7 +3054,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 )
             ):
                 scene_pos = self.mapToScene(event.position().toPoint())
-                if self._measurement_target_at_scene_position(scene_pos):
+                if self._is_on_target(self.measurement_targets, scene_pos):
                     # Let the TargetItem own this drag. The paired-target
                     # handler moves both main cursors while Shift is held.
                     return False
@@ -3081,6 +3104,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             etype = event.type()
             if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 scene_pos = self.mapToScene(event.position().toPoint())
+                if self._is_on_target(self._xps_marker_targets, scene_pos):
+                    # Plot XPS profile shows Low KE and High KE to be dragged,
+                    # and waits for the line at the same time. (Elsewhere the
+                    # user has chosen the tool: it draws from a crosshair too.)
+                    return super().eventFilter(watched, event)
                 start = self._scene_pos_to_image_point(scene_pos, clip=False)
                 if start is None:
                     return False
@@ -3333,6 +3361,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def _mouse_clicked(self, event) -> None:
         if self.drawing_layer.is_active():
             return  # clicks draw; no click-to-drift or point inspection
+        if not self.plot.vb.sceneBoundingRect().contains(event.scenePos()):
+            return  # the numbers of an axis, the histogram: no place clicked
         pos = self.plot.vb.mapSceneToView(event.scenePos())
         x, y = float(pos.x()), float(pos.y())
         if event.double():

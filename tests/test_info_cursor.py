@@ -19,6 +19,7 @@ from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtCore import QEvent, QPoint
 from PyQt6.QtWidgets import QApplication, QMenu
 
+from pyathina import graph_dialogs
 from pyathina.info_cursor import (
     InfoBar,
     Quantity,
@@ -408,6 +409,49 @@ class GraphCursorTests(unittest.TestCase):
         # Dragged to log10(5) on screen: the point at x = 5.
         self.cursor.target.setPos(np.log10(5.0), 0.0)
         self.assertEqual(self.cursor.point, int(np.argmin(abs(x - 5.0))))
+
+    def test_sits_on_the_curve_as_plot_options_draw_it(self) -> None:
+        graph_dialogs.install()  # as the main window does
+        ctrl, curve = self.window.plot_widget.getPlotItem().ctrl, self.window.curve
+        y = np.sin(self.x)
+        slope = np.diff(y) / np.diff(self.x)
+        frequencies = np.fft.rfftfreq(self.x.size, self.x[1])
+        for box, point, x, value, words in (
+            (ctrl.derivativeCheck, 120, self.x[120] + self.x[1] / 2, slope[120],
+             ("distance = 2.811667 nm", "d(Signal)/d(distance) = ")),
+            (ctrl.subtractMeanCheck, 120, self.x[120], y[120] - y.mean(), ("distance = 2.8 nm", "Signal − mean = ")),
+            (ctrl.fftCheck, 3, frequencies[3], None, ("Frequency = ", " 1/nm", "FFT magnitude of Signal = ")),
+            (ctrl.phasemapCheck, 120, y[120:122].mean(), slope[120], ("Signal = ", "d(Signal)/d(distance) = ")),
+        ):
+            with self.subTest(words=words):
+                box.setChecked(True)
+                self.app.processEvents()  # it follows by itself
+                for word in words:
+                    self.assertIn(word.split(' = ')[0], self.cursor.bar.text())
+                drawn = np.column_stack(curve.getData())
+                self.cursor.target.setPos(*drawn[point])
+                self.assertEqual(self.cursor.point, point)
+                np.testing.assert_allclose(tuple(self.cursor.target.pos()), drawn[point])
+                values = self.cursor.values()
+                self.assertAlmostEqual(values["x"], x)
+                self.assertAlmostEqual(values["y"], drawn[point][1] if value is None else value)
+                for word in words:
+                    self.assertIn(word, self.cursor.bar.text())
+                box.setChecked(False)
+        self.cursor.move_to(2.8)
+        self.assertAlmostEqual(self.cursor.values()["y"], np.sin(2.8))
+        # Without a unit along x the slope has none.
+        self.window.set_profile(self.x, y, 0.0, "img", ((0, 0), (5, 5)), 1, x_label="z", source_name="w2023")
+        ctrl.derivativeCheck.setChecked(True)
+        self.app.processEvents()
+        self.assertRegex(self.cursor.bar.text(), r"d\(Signal\)/d\(z\) = [-0-9.e]+$")
+        # Without them the names are the axis's, whatever brackets they have.
+        ctrl.derivativeCheck.setChecked(False)
+        axis = self.window.plot_widget.getAxis("bottom")
+        for title, unit, words in (("Angle (deg (sample))", None, "Angle (deg (sample)) = "), ("", "eV", "x = ")):
+            axis.setLabel(title, units=unit)
+            self.cursor.refresh()
+            self.assertIn(words, self.cursor.bar.text())
 
     def test_follows_a_profile_that_starts_empty(self) -> None:
         window = LineProfileWindow()

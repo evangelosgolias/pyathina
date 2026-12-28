@@ -31,6 +31,7 @@ from pyathina.profile_operations import (
     branch_of,
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
+from pyathina.plot_options import curve_drawn, shows_own_x
 from pyathina.models import is_uneven, runs_one_way
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow, scale_still_holds
@@ -756,12 +757,12 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
     def _set_current_marker_bounds(self) -> None:
         if self._x.size == 0:
-            self.current_index_line.setBounds(None)
+            self.current_index_line.setBounds((None, None))
             return
         x_values = self._in_view(self._x)
         finite = x_values[np.isfinite(x_values)]
         if finite.size == 0:
-            self.current_index_line.setBounds(None)
+            self.current_index_line.setBounds((None, None))
             return
         self.current_index_line.setBounds(
             (float(np.min(finite)), float(np.max(finite)))
@@ -818,9 +819,14 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         y = y1 - 0.10 * (y1 - y0) if np.isfinite(y1 - y0) else 0.0
         self.current_value_text.setPos(float(display_value), float(y))
 
+    def _plot_option_toggled(self, _checked: bool = False) -> None:
+        super()._plot_option_toggled()
+        self._update_current_marker()
+
     def _update_current_marker(self) -> None:
         self._set_current_marker_bounds()
-        if self._x.size == 0:
+        # (A layer has no place among frequencies or along the signal.)
+        if self._x.size == 0 or not shows_own_x(self.plot_widget.getPlotItem()):
             self.current_index_line.hide()
             self.current_value_text.hide()
             return
@@ -1004,8 +1010,9 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         """
         view = self.plot_widget.getViewBox()
         added = [entry for entry in self._dropped_profiles if entry["visible"]]
-        x_values = [self._x, *(entry["x"] for entry in added)]
-        y_values = [self._y, *(entry["y"] for entry in added)]
+        # As drawn: Plot Options can show frequencies along x, or slopes.
+        drawn = [curve_drawn(curve) for curve in (self.curve, *(entry["curve"] for entry in added))]
+        x_values, y_values = ([one[axis] for one in drawn if one[axis] is not None] for axis in (0, 1))
         comparison = self._profile_graph_comparison_entry()
         if comparison is not None:  # its y has an axis of its own
             x_values.append(comparison["x"])
@@ -1013,7 +1020,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             (0, x_values, view.setXRange, True),
             (1, y_values, view.setYRange, False),
         ):
-            finite = self._in_view(np.concatenate(values), axis)
+            finite = self._in_view(np.concatenate([[], *values]), axis)
             finite = finite[np.isfinite(finite)]
             if not finite.size:
                 continue

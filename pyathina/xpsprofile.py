@@ -20,6 +20,7 @@ from pyathina.models import recorded_ev_in
 from pyathina.theme import button_style
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
+from pyathina.plot_options import shows_own_x
 from pyathina.lineprofile import LineCalibrationDialog, LineProfileWindow
 from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
 from pyathina.qt_signals import signals_blocked
@@ -650,8 +651,13 @@ class XPSProfileWindow(LineProfileWindow):
         denominator = max(1.0, float(x_values.size - 1))
         return min(max(index / denominator, 0.0), 1.0)
 
+    def _plot_option_toggled(self, _checked: bool = False) -> None:
+        super()._plot_option_toggled()
+        self._refresh_trace_line()
+
     def _refresh_trace_line(self) -> None:
-        if not self.trace_enabled():
+        # (An energy has no place among frequencies or along the signal.)
+        if not self.trace_enabled() or not shows_own_x(self.plot_widget.getPlotItem()):
             self._trace_line.hide()
             return
         if self._trace_fraction is None:
