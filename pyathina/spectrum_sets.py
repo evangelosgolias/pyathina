@@ -15,8 +15,7 @@ before ROI 10).
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,6 +30,7 @@ from pyathina.analysis import (
 )
 from pyathina.console_lines import calculates_nothing, operation_key
 from pyathina.experiment import ROOT_FOLDER_ID, Experiment, ExperimentItem
+from pyathina.scan_patterns import name_order
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LIST_OF_OPERATIONS_METADATA_KEY,
@@ -90,13 +90,11 @@ class SetSpectrum:
     changed: Callable[[], bool] | None = None
 
 
-def natural_key(text: str) -> tuple:
-    """Sort key that puts ROI 2 before ROI 10."""
-    return tuple(
-        (0, int(part), "") if part.isdecimal() else (1, 0, part.casefold())
-        for part in re.split(r"(\d+)", str(text))
-        if part
-    )
+def in_name_order(items: Iterable[ExperimentItem]) -> list[ExperimentItem]:
+    """Datasets in the order of their names: ROI 2 before ROI 10."""
+    items = list(items)
+    order = name_order(item.name for item in items)
+    return sorted(items, key=lambda item: order[item.name])
 
 
 def profile_operation(item: ExperimentItem) -> dict | None:
@@ -278,7 +276,7 @@ def find_sets(experiment: Experiment) -> list[SpectrumSet]:
     areas = {image_id: members for image_id, members in areas.items() if len(members) >= 2}
     images = experiment.list_names(experiment.get(image_id) for image_id in areas)
     for (image_id, members), image in zip(areas.items(), images):
-        members.sort(key=lambda item: natural_key(item.name))
+        members = in_name_order(members)
         sets.append(
             SpectrumSet(
                 key=f"areas:{image_id}",
@@ -296,7 +294,7 @@ def find_sets(experiment: Experiment) -> list[SpectrumSet]:
         members = spectra.get(folder.folder_id, [])
         if len(members) < 2:
             continue
-        members.sort(key=lambda item: natural_key(item.name))
+        members = in_name_order(members)
         sets.append(
             SpectrumSet(
                 key=f"folder:{folder.folder_id}",

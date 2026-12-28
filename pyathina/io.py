@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 import re
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple
 
 import h5py
@@ -36,6 +36,7 @@ from pyathina.hdf5_reading import (
     is_image_dataset,
 )
 from pyathina.nexus_reading import Contents, Signal, athina_unit, is_energy, label_of, scaled
+from pyathina.scan_patterns import name_order
 from pyathina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
@@ -1929,10 +1930,11 @@ def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
     )
 
 
-def _natural_path_key(path: Path) -> tuple[Any, ...]:
-    parts = re.split(r"(\d+)", composed(path.name).casefold())
-    # isdecimal, as \d: "²" is a digit too, but no number for int().
-    return tuple(int(part) if part.isdecimal() else part for part in parts)
+def in_name_order(paths: Iterable[str | Path]) -> list[Path]:
+    """Files in the order of their names, as a person sorts them (name_order)."""
+    paths = [Path(path) for path in paths]
+    order = name_order(path.name for path in paths)
+    return sorted(paths, key=lambda path: order[path.name])
 
 
 # Load matching gathers these (not Igor waves, which may be spectra).
@@ -1977,15 +1979,10 @@ def find_files_matching(
         and not _athina_experiment(path)
     ]
 
-    def order(path: Path) -> tuple[Any, ...]:
-        # Files in the folder itself first, then subfolder by subfolder.
-        parts = path.relative_to(root).parts
-        return (
-            len(parts) - 1,
-            tuple(_natural_path_key(Path(part)) for part in parts),
-        )
-
-    matches.sort(key=order)
+    # Files in the folder itself first, then subfolder by subfolder.
+    parts = {path: path.relative_to(root).parts for path in matches}
+    order = name_order(part for own in parts.values() for part in own)
+    matches.sort(key=lambda path: (len(parts[path]), [order[part] for part in parts[path]]))
     return prefer_data_files(matches)
 
 
@@ -2083,10 +2080,9 @@ def list_dat_files_in_folder(
         and child.suffix.casefold() == ".dat"
         and not _text_dat(child, unread)
     ]
-    files.sort(key=_natural_path_key)
     if not files:
         raise ValueError(f"No .dat files were found in folder: {folder}")
-    return files
+    return in_name_order(files)
 
 
 def list_folder_stack_files(
@@ -2105,15 +2101,12 @@ def list_folder_stack_files(
         return list_dat_files_in_folder(folder, unread=unread)
     except ValueError:
         pass
-    headers = sorted(
-        (
-            child
-            for child in folder.iterdir()
-            if is_file(child)
-            and not _hidden(child)
-            and _stxm_header(child, unread)
-        ),
-        key=_natural_path_key,
+    headers = in_name_order(
+        child
+        for child in folder.iterdir()
+        if is_file(child)
+        and not _hidden(child)
+        and _stxm_header(child, unread)
     )
     if not headers:
         raise ValueError(
@@ -2156,7 +2149,7 @@ def with_files_read_along(paths) -> list[Path]:
                     child for child in path.parent.iterdir()
                     if fnmatch.fnmatch(composed(child.name), composed(pattern))
                 )
-            companions = sorted(companions, key=_natural_path_key)
+            companions = in_name_order(companions)
         except OSError:
             continue
         for companion in companions:
@@ -2493,7 +2486,7 @@ def load_stacks_from_files(
         raise ValueError("No files were selected.")
     ordered_paths = [Path(path).absolute() for path in paths]
     if not keep_order:
-        ordered_paths.sort(key=_natural_path_key)
+        ordered_paths = in_name_order(ordered_paths)
 
     def refuse_4d(path: Path) -> None:
         raise ValueError(

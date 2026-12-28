@@ -5,9 +5,13 @@ import unittest
 from pathlib import Path
 from unicodedata import normalize
 
+import numpy as np
+import tifffile
+
 from pyathina.io import (
     filename_pattern_regex,
     find_files_matching,
+    load_stacks_from_files,
     stack_name_from_pattern,
     with_files_read_along,
 )
@@ -49,6 +53,15 @@ class FilenamePatternTests(unittest.TestCase):
             self.names(find_files_matching(self.root, "0042")),
             ["Img-0042-001.dat", "img-0042-002.DAT", "img-0042-010.dat"],
         )
+
+    def test_images_of_a_series_of_energies_or_voltages(self) -> None:
+        for name, values in (("Fe {} eV.tif", (700, 700.25, 700.5, 700.75, 701)), ("Co SV={}.tif", (-2, -1, 0, 1))):
+            paths = [self.root / name.format(value) for value in reversed(values)]
+            for path, value in zip(paths, reversed(values)):
+                tifffile.imwrite(path, np.full((4, 4), value, np.float32))
+            for files in (paths, find_files_matching(self.root, name.format("*"))):
+                stack = load_stacks_from_files(files)
+                self.assertEqual(np.asarray(stack.data)[:, 0, 0].tolist(), list(values))
 
     def test_subfolders_come_after_the_folder_itself(self) -> None:
         self.assertEqual(

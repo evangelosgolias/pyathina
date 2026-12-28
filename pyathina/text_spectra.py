@@ -8,8 +8,9 @@ spectrum over its point numbers.
 What is read:
 
 * the separator: tab, semicolon, comma or spaces, whichever reads the most
-  rows (then the most columns); a decimal comma (``1,5``) is read too, in a
-  comma-separated file where it is in quotes;
+  rows (then the most columns; but with a tab, ``120 137`` is one number);
+  a decimal comma (``1,5``) is read too, in a comma-separated file where it
+  is in quotes;
 * thousands apart, as spreadsheets write them (``1 600``, ``1.600,5`` and
   ``"1,600.5"``); the file's other numbers say what ``1.600`` is;
 * the numbers: the longest run of rows with the same number of columns
@@ -107,12 +108,10 @@ _NUMBER_BEGINS = tuple("0123456789+-.,\"'")
 # A number that shows how its program parts the thousands: 1,009.5, 1.234.567.
 _PARTED = re.compile(r"\d([.,])\d{3}[.,]\d")
 _APOSTROPHES = re.compile(r"(?<=\d)['\u2019](?=\d{3}(?!\d))")
-# In a line with spaces or tabs between its columns: a number with no-break
-# spaces in it, and beside tabs also one with a space before 050, which is no
-# number of its own.
+_SPACE_INSIDE = re.compile(r"\d 0\d\d(?!\d)")  # 1 050
+# In a line with spaces between its columns: a number with no-break spaces.
 _NO_BREAK_SPACES = "\u00a0\u2009\u202f"
 _NO_BREAK_INSIDE = re.compile(rf"(?<![\d.,])[1-9]\d{{0,2}}(?:[{_NO_BREAK_SPACES}]\d{{3}})+(?!\d)")
-_SPACE_INSIDE = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?: \d{3})* 0\d\d(?: \d{3})*(?!\d)")
 
 
 def plain_signs(line: str) -> str:
@@ -125,8 +124,6 @@ def _fields(line: str, separator: str | None) -> list[str]:
     if separator is None:
         if any(space in line for space in _NO_BREAK_SPACES) and re.search("[ \t]", line.strip()):
             line = _NO_BREAK_INSIDE.sub(lambda found: re.sub(r"\D", "", found[0]), line)
-        if "\t" in line.strip() and " 0" in line:  # (not a tab at the end of 100 050)
-            line = _SPACE_INSIDE.sub(lambda found: found[0].replace(" ", ""), line)
         return line.split()
     pieces = [piece.strip() for piece in line.split(separator)]
     if '"' in line and any(piece.count('"') % 2 for piece in pieces):
@@ -144,17 +141,18 @@ def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], st
     them: 1 600 and 1.600,5 become 1600 and 1600,5. Whether 1.600 is 1.6 or
     1600 follows from its column (_column_sign); where nothing tells, its sign
     is the decimal one. Beside them, what is to be said of the first number
-    that others decided, or that is not as others of its table are."""
-    said = ""
+    that others decided, or that is not as others of its table are; where all
+    are in doubt, of the first with each sign."""
+    said: dict[str, str] = {}  # by the sign in doubt
     rows = [_fields(plain_signs(line), separator) for line in lines]
     if not any(WRITTEN_OUT.search(cell) for row in rows for cell in row):
-        return rows, said
+        return rows, ""
     # The usual file, 700.500 and 1.234 in every line, is read at once.
     if not any(
         "," in cell or _TELLING.search(cell)
         for row in rows if row and row[0][:1] in _NUMBER_BEGINS for cell in row
     ):
-        return rows, said
+        return rows, ""
     forms = [[number_forms(_unquoted(cell)) for cell in row] for row in rows]
     for table in _tables(lines, rows, forms):
         shown = _decimal_sign([(rows[number], forms[number]) for number in table])
@@ -164,6 +162,9 @@ def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], st
             found[1] for number in table for cell, form in zip(rows[number], forms[number])
             if len(form) == 1 and (found := _PARTED.search(cell))
         }
+        signs = {sign for number in table for cell in rows[number] for sign in ".," if sign in cell}
+        # 700.500 beside 1,234, or "700,500" in a CSV file without a point.
+        unsure = "," in signs and ("." in signs) != (separator == ",")
         for index in range(len(rows[table[0]])):
             column = [(rows[number][index], forms[number][index]) for number in table]
             decided = _column_sign(column, shown, apart, separator)
@@ -179,24 +180,27 @@ def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], st
                 if len(form) == 1:
                     [sign] = form
                 else:
-                    own = _own_sign(cell, separator)
+                    own = _own_sign(cell, separator, shown)
                     sign = decided or own
-                    if not said and form["."] != form[","] and (sign != own or shown not in ("", own)):
+                    inside = "," if "," in cell else "."
+                    odd = shown != own if shown else unsure and not decided
+                    if inside not in said and form["."] != form[","] and (sign != own or odd):
                         read, other = (f"{float(form[one]):.10g}" for one in (sign, "," if sign == "." else "."))
-                        said = f"{cell} was read as {read}, not {other}"
-                        if sign == own:
-                            said += f": its column does not tell, others have a decimal {_SIGN_NAMES[shown]}"
+                        said[inside] = f"{cell} was read as {read}, not {other}"
+                        if sign == own and shown:
+                            said[inside] += f": its column does not tell, others have a decimal {_SIGN_NAMES[shown]}"
                 rows[number][index] = form[sign].replace(".", sign)
-    return rows, said
+    return rows, "; ".join(said.values())
 
 
 _SIGN_NAMES = {".": "point", ",": "comma"}
 
 
-def _own_sign(cell: str, separator: str | None) -> str:
+def _own_sign(cell: str, separator: str | None, shown: str) -> str:
     """The decimal sign of a number in doubt taken by itself: the one it has.
-    (A comma in a comma-separated file was in quotes: "1,600" is 1600.)"""
-    return "," if "," in cell and separator != "," else "."
+    (A comma in a comma-separated file was in quotes: "1,600" is 1600, unless
+    the file has decimal commas.)"""
+    return "," if "," in cell and (separator != "," or shown == ",") else "."
 
 
 def _column_sign(column: list[tuple[str, dict]], shown: str, apart: set[str], separator: str | None) -> str:
@@ -214,7 +218,7 @@ def _column_sign(column: list[tuple[str, dict]], shown: str, apart: set[str], se
     ]
     if told:
         return told[0] if len(set(told)) == 1 and len(told) >= len(doubtful) else ""
-    own = {_own_sign(cell, separator) for cell, _form in doubtful}
+    own = {_own_sign(cell, separator, shown) for cell, _form in doubtful}
     numbers = [_unquoted(cell) for cell, _form in column]
     whole = [abs(int(number)) for number in numbers if re.fullmatch(r"[+-]?\d+", number)]
     if len(own) != 1 or max(whole, default=0) >= 1000:
@@ -441,10 +445,61 @@ class Columns(NamedTuple):
     said: str = ""  # of a number that the others decided (_cells)
 
 
+def _longest(blocks: list[_Block]) -> _Block:
+    return max(blocks, key=lambda block: len(block.rows))
+
+
+def _thousands_beside_tabs(lines: list[str], tabs: _Block, spaces: _Block) -> bool:
+    """Whether in the lines with tabs the spaces stand within numbers, and part
+    no columns. They part them behind a first number that rises or falls with
+    every line, 1 700.5 and 2 701.0. What repeats is the thousands: 1 196.0 and
+    1 197.0, and 1 000 and 2 000, as 000 is no number of its own. (Only these
+    lines are asked: above them another line of numbers can stand.)"""
+    by_line = dict(zip(spaces.lines, spaces.rows))
+    if spaces.columns == tabs.columns or not all(number in by_line for number in tabs.lines):
+        return False
+    first = [by_line[number][0] for number in tabs.lines]
+    if [row[0] for row in tabs.rows] == first:
+        return True  # not in the first cell
+    return any(_SPACE_INSIDE.search(lines[number]) for number in tabs.lines) or not _one_way(first)
+
+
+def _runs_one_way(block: _Block) -> bool:
+    return _one_way([row[0] for row in block.rows])
+
+
+def _one_way(values: list[float]) -> bool:
+    steps = np.diff(values)
+    return bool(np.all(steps > 0) or np.all(steps < 0))
+
+
+def _one_or_two(lines: list[str], one: Columns, two: Columns) -> Columns:
+    """Lines like 0,95 as ``one`` number with a decimal comma or as ``two``
+    with a comma between them. Two, when a line of names has two or the first
+    ones run one way, as an x does. One, when the first ones are all the same,
+    as no x is, or a second one is 02 (1,02), which is no number of its own.
+    What is read so, or by nothing of this, as two, is said."""
+    block = _longest(two.blocks)
+    above = [line for line in lines[:block.start] if line.strip()]
+    if _runs_one_way(block) or above and len(_fields(above[-1], ",")) == 2:
+        return two
+    first = lines[block.start].strip()
+    if np.ptp([row[0] for row in block.rows]) == 0 or any(re.match(r"0\d", two.cells[line][1]) for line in block.lines):
+        return one._replace(said=one.said or f"{first} was read as one number, not two")
+    return two._replace(said=two.said or f"{first} was read as two numbers, not one with a decimal comma")
+
+
 def find_columns(lines: list[str]) -> Columns | None:
-    """The separator, and with it a decimal comma or not, that reads the most
-    rows of numbers, then the most columns; the first of equals. None: no two
-    rows of numbers."""
+    """The separator, and with it a decimal comma or not. None: no two rows of
+    numbers. In this order:
+
+    1. For each separator, what the numbers with thousands apart are: 1 600 is
+       one, and 1.600 as its column says (_cells).
+    2. The one that reads the most rows, then the one that gives the most
+       columns, then the first, as they stand in _SEPARATOR_NAMES.
+    3. Where two of them read the same lines, and what is a separator to one is
+       a sign within a number to the other, the numbers tell: 120 137 beside a
+       tab (_thousands_beside_tabs), and 0,95 (_one_or_two)."""
     best = (0, 0)
     chosen: Columns | None = None
     for separator in _SEPARATOR_NAMES:
@@ -454,11 +509,19 @@ def find_columns(lines: list[str]) -> Columns | None:
             blocks = _blocks(lines, cells, decimal_comma)
             if not blocks:
                 continue
-            longest = max(blocks, key=lambda block: len(block.rows))
+            longest = _longest(blocks)
             score = (len(longest.rows), longest.columns)
+            read = Columns(separator, decimal_comma, cells, blocks, said)
+            if separator is None and chosen:
+                if score[0] == best[0] and chosen.separator == "," and (longest.columns, best[1]) == (1, 2):
+                    chosen = _one_or_two(lines, read, chosen)
+                if chosen.separator == "\t" and best[1] > 1 and _thousands_beside_tabs(
+                    lines, _longest(chosen.blocks), longest
+                ):
+                    continue
             if score > best:
                 best = score
-                chosen = Columns(separator, decimal_comma, cells, blocks, said)
+                chosen = read
     return chosen
 
 

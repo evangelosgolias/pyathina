@@ -677,6 +677,12 @@ class Previews(QObject):
         small = self._small(0) if len(self._files) == 1 else None
         return small.count if small is not None else len(self._files)
 
+    def in_file(self, at: int) -> int:
+        """How many images the file of this one has. In a scan of several files
+        only the first of each is shown."""
+        small = self._small(at) if len(self._files) > 1 else None
+        return small.count if small is not None else 1
+
     def shape(self, at: int) -> tuple[int, int] | None:
         """The rows and columns of an image as it was measured."""
         small = self._small(0 if len(self._files) == 1 else at)
@@ -1191,6 +1197,8 @@ class Preview(QWidget):
             self.curve.show_means(means)
             known, count = int(np.isfinite(means).sum()), self.previews.all_images()
             said = "Mean in the rectangle"
+            if self.shown is not None and self.previews.in_file(self.shown) > 1:
+                said += " of the first image of each file"
             if known < count:
                 said += f", {known} of {count} images" + (" …" if self.previews.waits() else "")
             box = self.box
@@ -1226,7 +1234,8 @@ class Preview(QWidget):
             running = " (running)" if self.scan.is_scan and self.scan.finished is False else ""
             waiting = running if nearest == now else f" (reading {now + 1} …)"
             self.lbl_image.setText(f"Image {nearest + 1} of {count}{waiting}")
-            self._say_header(said)
+            in_file = self.previews.in_file(nearest)
+            self._say_header(f"the first of {in_file} images of this file, {said}" if in_file > 1 else said)
         elif problem is not None:
             known = isinstance(problem, NotShown)
             self.picture.show_image(None, str(problem) if known else "It cannot be shown.")

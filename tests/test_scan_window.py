@@ -34,7 +34,7 @@ from pyathina.background_run import WorkProgressDialog
 from pyathina.experiment import USER_NOTE_METADATA_KEY, Experiment
 from pyathina.image_export import export_image_item
 from pyathina.models import ImageStack
-from pyathina.preferences import Preferences, PreferencesDialog
+from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyathina.scan_window import (
     COLUMNS_BEFORE_KEY,
     COLUMNS_KEY,
@@ -192,7 +192,7 @@ class Reader:
 
 
 class ScanCase(MainWindowTestCase):
-    CLEAR_SETTINGS = ("scan_list", "window_geometry")
+    CLEAR_SETTINGS = ("scan_list", "window_geometry", PREFERENCES_KEY)
 
     def setUp(self) -> None:
         super().setUp()
@@ -1558,6 +1558,23 @@ class SpectrumTests(ScanCase):
         expected = [np.nan if np.isnan(one).all() else np.nanmean(one) for one in part]
         self.assertTrue(np.isnan(expected[3]))
         np.testing.assert_allclose(self.curve(), expected, rtol=1e-12)
+
+    def test_files_with_several_images_each(self) -> None:
+        folder = self.root / "Fe series"
+        folder.mkdir()
+        layers = self.random.normal(100, 5, (4, 3, 40, 30)).astype(np.float32)
+        for number, own in enumerate(layers, 1):
+            tifffile.imwrite(folder / f"Fe_{number}.tif", own, photometric="minisblack")
+        self.open()
+        self.choose("Fe series")
+        self.all_read()
+        header = self.scans.preview.lbl_header
+        self.assertEqual(header.text(), "the first of 3 images of this file, 30 × 40 pixels")
+        box = self.draw((100, 60), (140, 120))
+        self.all_read()
+        part = layers[:, 0, box.top : box.bottom, box.left : box.right].astype(float)
+        np.testing.assert_allclose(self.curve(), part.mean(axis=(1, 2)), rtol=1e-12)
+        self.assertEqual(self.said(), "Mean in the rectangle of the first image of each file")
 
 
 class PreviewTests(ScanCase):

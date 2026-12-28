@@ -49,7 +49,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import cached_property
 from io import StringIO
 from itertools import islice
@@ -246,6 +246,20 @@ class Scan:
             return datetime.fromtimestamp(min(file.modified for file in self.files))
         except (OverflowError, OSError, ValueError):
             return datetime(1970, 1, 1)
+
+    @cached_property
+    def offset(self) -> str:
+        """How far the clock of ``started`` is from UTC, "+02:00": the time of a
+        file is another one on the clock of another country. "" where the names of
+        the files say the time, which is the same everywhere."""
+        first = self.files[0]
+        if first.said is not None and first.said.taken is not None:
+            return ""
+        try:
+            when = datetime.fromtimestamp(min(file.modified for file in self.files), timezone.utc)
+            return when.astimezone().isoformat(timespec="seconds")[19:]
+        except (OverflowError, OSError, ValueError):
+            return ""
 
     @cached_property
     def written(self) -> float:
@@ -994,7 +1008,8 @@ NOTES_NAME = "ScanNotes.csv"
 MARKS_NAME = "ScanMarks.csv"  # only on this computer: an older athina knows nothing of it
 _OF_SCAN = ("Session", "ScanID", "Path", "Started", "Files")
 NOTES, MARKED = "Notes", "Marked"  # the columns that are typed, each kept by a Notes of its own
-COLUMNS = (*_OF_SCAN, NOTES, MARKED)
+OFFSET = "UTC offset"  # of the time in "Started"; an athina before 1.80.5 leaves it as it is
+COLUMNS = (*_OF_SCAN, NOTES, MARKED, OFFSET)
 YES, NO = "yes", "no"  # what is in the column of the marks: "no" where one was taken away
 _NOT_MARKED = {"no", "n", "0", "false", "-", "☆"}  # as a person may write it
 
@@ -1020,6 +1035,7 @@ class Note:
     is_mark: bool = False  # the text is that of the column of the marks
     beside: str = ""  # of a mark: the note that the list showed there
     marked: bool = False  # only from Notes.all()
+    offset: str = field(default="", compare=False)  # that of ``started`` from UTC, see Scan.offset
 
     @property
     def key(self) -> Key:
@@ -1029,7 +1045,7 @@ class Note:
 def note_on(scan: Scan, text: str, before: str = "") -> Note:
     return Note(
         scan.path, scan.session, scan.scan_id, started_of(scan), str(len(scan.files)), clean(text), before,
-        is_text=scan.is_text,
+        is_text=scan.is_text, offset=scan.offset,
     )
 
 
@@ -1041,6 +1057,16 @@ def clean(text: str) -> str:
 def started_of(scan: Scan) -> str:
     """As the table has it."""
     return f"{scan.started:%Y-%m-%d %H:%M:%S}"
+
+
+def _on_this_clock(started: str, offset: str) -> tuple[str, str]:
+    """The time of a line and its offset from UTC, as this computer would have
+    written them. A line without an offset stays as it is."""
+    try:
+        when = datetime.fromisoformat(started + offset).astimezone() if offset else None
+    except (OverflowError, OSError, ValueError):  # (a person can have written anything there)
+        when = None
+    return (started, offset) if when is None else (f"{when:%Y-%m-%d %H:%M:%S}", when.isoformat(timespec="seconds")[19:])
 
 
 def _which(note: Note) -> object:
@@ -1437,19 +1463,22 @@ class NotesTable:
     def _put(self, line: list[str], column: str, text: str) -> None:
         at = self._at.get(_title(column))
         if at is None:
-            if column != self.what or not text:
+            # (A table of an older athina gets the marks' column with the first
+            # one, and that of the offsets, beside its times, with a new note.)
+            if not text or column != self.what and (column != OFFSET or "started" not in self._at):
                 return
             at = self._at[_title(column)] = len(self.titles)
             self.titles.append(column)
         line += [""] * (at + 1 - len(line))
         text = storable(text)
-        line[at] = for_excel(text) if _title(column) in ("path", "notes", "started") else text
+        line[at] = for_excel(text) if _title(column) in ("path", "notes", "started", "utcoffset") else text
 
     def note(self, line: list[str]) -> Note:
         at, text = self._at["scanid"], clean(self.cell(line, self.what))
+        started, offset = _on_this_clock(self.cell(line, "Started"), self.cell(line, OFFSET))
         return Note(
-            *(self.cell(line, column) for column in ("Path", "Session", "ScanID", "Started", "Files")),
-            text if self.what == NOTES else _as_mark(text),
+            *(self.cell(line, column) for column in ("Path", "Session", "ScanID")), started, self.cell(line, "Files"),
+            text if self.what == NOTES else _as_mark(text), offset=offset,
             is_text=at < len(line) and line[at].startswith("\t") and bool(line[at].strip()), is_mark=self.what == MARKED,
         )
 
@@ -1568,7 +1597,7 @@ class NotesTable:
                 self._of_sign.setdefault(sign, []).append(line)
         for column, value in {
             "Session": note.session, "ScanID": self._scan_id(note), "Path": note.path, "Started": note.started,
-            "Files": note.files, self.what: text, **more,
+            "Files": note.files, self.what: text, OFFSET: note.offset, **more,
         }.items():
             if column != MARKED or _as_mark(self.cell(line, column)) != text:  # (else a person's own sign for it stays)
                 self._put(line, column, value)
@@ -1745,7 +1774,7 @@ class LocalNotes:
     athinas may write in it. The marks have a table of their own beside it: an
     athina that knows none would drop them with the note on the same scan."""
 
-    COLUMNS = ("Folder", *_OF_SCAN, NOTES, "State", "Before", "Earlier", "Put back", "Typed by")
+    COLUMNS = ("Folder", *_OF_SCAN, NOTES, "State", "Before", "Earlier", "Put back", "Typed by", OFFSET)
     _one_at_a_time = threading.Lock()
 
     def __init__(self, path: str | Path, what: str = NOTES) -> None:
@@ -1794,7 +1823,7 @@ class LocalNotes:
             folder, note.session, table._scan_id(note), note.path, note.started, note.files, note.text,
             f"{OF_TEXT}: {note.state}" if note.is_text else note.state, note.before,
             json.dumps(note.earlier, ensure_ascii=False) if note.earlier else "", "yes" if note.put_back else "",
-            self._name if note.state == BEING_TYPED else "",
+            self._name if note.state == BEING_TYPED else "", note.offset,
         )):
             table._put(line, column, value)
         table.lines.append(line)

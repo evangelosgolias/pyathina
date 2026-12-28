@@ -16,6 +16,7 @@ import unittest
 import warnings
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -46,7 +47,7 @@ from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.profile_operations import ProfileOperationsBar, operation_label, repeat_operation
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set
-from pyathina.spectrum_sets import SetSpectrum, SpectrumSet, find_sets, natural_key
+from pyathina.spectrum_sets import SetSpectrum, SpectrumSet, find_sets, in_name_order
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -181,7 +182,8 @@ class SetModelTests(unittest.TestCase):
 
     def test_natural_order(self) -> None:
         names = ["ROI 10²", "ROI 10", "ROI 2", "roi 1", "ROI 1b"]  # "²": a digit, but no number
-        self.assertEqual(sorted(names, key=natural_key), ["roi 1", "ROI 1b", "ROI 2", "ROI 10", "ROI 10²"])
+        items = [SimpleNamespace(name=name) for name in names]
+        self.assertEqual([item.name for item in in_name_order(items)], ["roi 1", "ROI 1b", "ROI 2", "ROI 10", "ROI 10²"])
 
     def test_area_masks(self) -> None:
         x = np.arange(8.0) * 0.5

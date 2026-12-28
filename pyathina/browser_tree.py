@@ -51,6 +51,7 @@ from pyathina.experiment import Experiment, ExperimentFolder, ROOT_FOLDER_ID, da
 from pyathina.formatting import composed
 from pyathina.icons import icon
 from pyathina.qt_signals import signals_blocked
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.theme import (
     drop_target_style,
     set_label_role,
@@ -429,7 +430,9 @@ class EmptyBrowserHint(QWidget):
         self.recent_menu = QMenu(self.btn_recent)
         self.btn_recent.setMenu(self.recent_menu)
         self.btn_open.setToolTip("Open an athina experiment (File > Open Experiment...)")
-        self.btn_import.setToolTip("Load files, stacks and folders (File > Import > Import Window…, ⇧⌘I)")
+        self.btn_import.setToolTip(
+            f"Load files, stacks and folders (File > Import > Import Window…, {native_shortcut_text('Ctrl+Shift+I')})"
+        )
         self.btn_recent.setToolTip("Experiments opened lately (File > Open Recent)")
         # One row, wrapped when the Data Browser is narrow: never wider.
         buttons = QWidget()

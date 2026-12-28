@@ -18,7 +18,7 @@ import threading
 import time
 import unittest
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -29,7 +29,7 @@ from pyathina import scans
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
-from pyathina.scan_patterns import MAXPEEM, MAXPEEM_LINES, Rules, ScanLine, numbers_of, series_in, why_wrong
+from pyathina.scan_patterns import MAXPEEM, MAXPEEM_LINES, Rules, ScanLine, name_order, numbers_of, series_in, why_wrong
 from pyathina.scans import (
     COLUMNS,
     IN_THE_FOLDER,
@@ -290,6 +290,19 @@ class SeriesTests(unittest.TestCase):
             ("SV -10 V", "SV -0.5 V", "SV 0 V", "SV 2 V"), ("-2", "-1", "0", "+1"),
         ):
             self.assertEqual(self.order(*reversed(names)), list(names))
+            # So are they joined into a stack, too, whatever else the names hold.
+            files = [f"{name}{end}" for name in names for end in (" µ+.tif", " µ-.tif")]
+            order = name_order(files)
+            self.assertEqual(sorted(reversed(files), key=order.get), files)
+
+    def test_the_order_of_names_with_several_numbers(self) -> None:
+        for names in (
+            ("over", "run_2 700.25", "run_2 700.5", "run_10 700", "run_10 700.75"),
+            ("Fe 12.06.2026 9", "Fe 12.06.2026 10", "Fe 13.06.2026 1"), ("a-0042-002", "a-0042-010", "a-0043-001"),
+            ("1", "1.5", "2", "b", "b 1"), ("run 1.1", "run 1.2", "run 1.10", "run 1.11"), ("s1.9 T=-5", "s1.9 T=4", "s1.10 T=-20"),
+        ):
+            order = name_order(names)
+            self.assertEqual(sorted(reversed(names), key=order.get), list(names))
 
 
 class OtherNamesCase(FolderCase):
@@ -1243,7 +1256,7 @@ class OtherNotesTests(OtherNamesCase):
         self.assertEqual([one.put_back + one.gone for one in (notes, notes.marks)], [[], []])
         rows = lines(self.file.read_bytes())
         self.assertEqual(
-            [[*row[1:3], *row[5:]] for row in rows[1:]],
+            [[*row[1:3], *row[5:7]] for row in rows[1:]],
             [["\tFe edge", "Fe edge", "Fe L3, good; drift", "yes"], ["\tCo", "more", "thin; drift", "yes"]],
         )
         self.local.path.unlink()  # and so on a computer that has not typed them
@@ -1282,7 +1295,7 @@ class OtherNotesTests(OtherNamesCase):
         self.assertEqual([one.marked for one in notes.all()], [True])
         rows = lines(self.file.read_bytes())
         self.assertEqual(
-            [[*row[1:3], *row[5:]] for row in rows[1:]], [["\tFe edge", "Fe edge", "Fe L3, good; drift; again", "yes"]]
+            [[*row[1:3], *row[5:7]] for row in rows[1:]], [["\tFe edge", "Fe edge", "Fe L3, good; drift; again", "yes"]]
         )
         notes.read()
         self.assertEqual([one.put_back + one.gone for one in (notes, notes.marks)], [[], []])
@@ -1392,6 +1405,94 @@ class Person:
     def written(self) -> None:
         self.case.assertTrue(self.notes.write(), self.notes.problem)
         self.show()
+
+
+class OtherClocksTests(OtherNamesCase):
+    """The notes of a measurement are read at home, where the clocks are others:
+    the time of a file, by which athina knows a renamed one, is then written
+    otherwise."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.save("overview.tif", 0)
+        self.save("dark.tif", 60)
+        self.save("bright.tif", -60)
+        self.save("Fe/one.tif", 7)
+        self.read_with("{name}_{number}")
+        self.file = self.root / NOTES_NAME
+
+    def rename(self) -> None:
+        os.rename(self.root / "overview.tif", self.root / "sample 1.tif")
+        os.rename(self.root / "Fe", self.root / "Fe edge")
+        self.save("overview.tif", 33)
+
+    def written_there(self, hours: int) -> None:
+        """The table as a computer has written it whose clock is so many hours ahead of this one."""
+        there = timezone(START.astimezone().utcoffset() + timedelta(hours=hours))
+        rows = [COLUMNS] + [
+            ("", "", path, f"\t{when.astimezone(there):%Y-%m-%d %H:%M:%S}", "1", text, "",
+             "\t" + when.astimezone(there).isoformat()[19:])
+            for path, when, text in (
+                ("overview.tif", START, "domains"), ("Fe/one.tif", START + timedelta(minutes=7), "edge"),
+            )
+        ]
+        out = io.StringIO(newline="")
+        csv.writer(out).writerows(rows)
+        self.file.write_bytes(out.getvalue().encode("utf-8-sig"))
+
+    def test_a_note_from_another_clock_stays_on_its_image(self) -> None:
+        for hours in (0, -1, 1, 7):
+            with self.subTest(hours=hours):
+                self.written_there(hours)
+                person = Person(self, f"before {hours}")
+                self.assertEqual((person.shown(), person.on_no_row), ({"overview.tif": "domains", "Fe/one.tif": "edge"}, []))
+        self.rename()
+        for hours in (0, -1, 1, 7):
+            with self.subTest(hours=hours, renamed=True):
+                self.written_there(hours)
+                person = Person(self, f"after {hours}")
+                want = {"sample 1.tif": "domains", "Fe edge/one.tif": "edge"}
+                self.assertEqual((person.shown(), person.on_no_row), (want, []))
+                person.type("sample 1.tif", "domains, good")  # its line, as this computer writes it
+                self.assertEqual(Person(self, f"other {hours}").shown(), {**want, "sample 1.tif": "domains, good"})
+                self.assertEqual(len(lines(self.file.read_bytes())), 3)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "the clock of Windows cannot be set for one program")
+    def test_a_note_typed_before_a_journey(self) -> None:
+        def travel(zone: str | None) -> None:
+            os.environ.pop("TZ", None)
+            if zone is not None:
+                os.environ["TZ"] = zone
+            time.tzset()
+
+        self.addCleanup(travel, os.environ.get("TZ"))
+        travel("CET-1CEST,M3.5.0,M10.5.0/3")
+        person = Person(self, "laptop")
+        person.type("overview.tif", "domains")
+        person.type("Fe/one.tif", "edge", write=False)  # it waits on this computer
+        self.rename()
+        travel("EET-2EEST,M3.5.0/3,M10.5.0/4")
+        person = Person(self, "laptop")
+        self.assertEqual((person.shown(), person.on_no_row), ({"sample 1.tif": "domains", "Fe edge/one.tif": "edge"}, []))
+
+    def test_a_table_from_before_gets_the_offset_with_a_new_note(self) -> None:
+        old = ",".join(COLUMNS[:-1]) + f"\r\n,,dark.tif,\t{START + timedelta(hours=1):%Y-%m-%d %H:%M:%S},1,dark,\r\n"
+        self.file.write_text(old, "utf-8-sig", newline="")
+        Person(self, "here").type("overview.tif", "domains")
+        titles, dark, new = lines(self.file.read_bytes())
+        self.assertEqual((titles, dark[:6]), (list(COLUMNS), lines(old.encode())[1][:6]))
+        self.assertEqual(new[-1].strip(), START.astimezone().isoformat()[19:])
+        # One of somebody's own, without the times, stays as it is.
+        self.file.write_text("ScanID,Path,Notes\r\n,dark.tif,dark\r\n", "utf-8", newline="")
+        Person(self, "there").type("overview.tif", "domains")
+        self.assertEqual(lines(self.file.read_bytes())[0], ["ScanID", "Path", "Notes", "Session"])
+
+    def test_what_a_person_wrote_for_the_offset(self) -> None:
+        for offset in ("", "x", "+2", "+99:00"):
+            with self.subTest(offset=offset):
+                line = f"\r\n,,overview.tif,\t{START:%Y-%m-%d %H:%M:%S},1,domains,,{offset}\r\n"
+                self.file.write_text(",".join(COLUMNS) + line, "utf-8", newline="")
+                self.assertEqual(Person(self, f"by hand {offset[1:3]}").shown(), {"overview.tif": "domains"})
 
 
 class SeveralWritersTests(OtherNamesCase):
@@ -1630,8 +1731,8 @@ class NotesTests(NotesCase):
         self.type("overview.dat", "where the flakes are: 5 µm, åäö")
         raw = self.file.read_bytes()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))  # by which Excel knows UTF-8
-        self.assertEqual(lines(raw)[0], ["Session", "ScanID", "Path", "Started", "Files", "Notes", "Marked"])
-        self.assertEqual(lines(raw)[1], ["20260610", "0390", "#0 XAS LH/raw", "\t2026-06-12 10:15:30", "3", "good, small drift", ""])
+        self.assertEqual(lines(raw)[0], ["Session", "ScanID", "Path", "Started", "Files", "Notes", "Marked", "UTC offset"])
+        self.assertEqual(lines(raw)[1], ["20260610", "0390", "#0 XAS LH/raw", "\t2026-06-12 10:15:30", "3", "good, small drift", "", ""])
         self.assertEqual([lines(raw)[2][at] for at in (0, 1, 2, 4, 5)], ["", "", "overview.dat", "1", "where the flakes are: 5 µm, åäö"])
         self.assertEqual(self.texts(self.open()), {"0390": "good, small drift", "overview.dat": "where the flakes are: 5 µm, åäö"})
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), sorted(["#0 XAS LH", "#1 XAS LV", "overview.dat", NOTES_NAME]))
@@ -2707,7 +2808,7 @@ class MoreNotesTests(NotesCase):
         expected = {"0390": "10 µm, 45°", "0391": "5 µm", "overview.dat": "flakes, åäö"}
         self.assertEqual(self.texts(self.elsewhere()), expected)
         self.type("0391", "5 µm, sharp")
-        self.assertEqual(lines(self.file.read_bytes())[2][-1], "5 µm, sharp")  # all in UTF-8 now
+        self.assertEqual(lines(self.file.read_bytes())[2][5], "5 µm, sharp")  # all in UTF-8 now
         greek = "20250101,7,elsewhere,,,καλό\r\n".encode("cp1253")  # taken for others, but not written as such
         self.file.write_bytes(self.file.read_bytes() + greek)
         self.type("0391", "5 µm, blurred")
@@ -2719,13 +2820,13 @@ class MoreNotesTests(NotesCase):
         titles = "Session;ScanID;Path;Started;Files;Notes\r\n"
         for codec, text in (("cp1253", "καλό δείγμα"), ("cp1250", "próbka źle"), ("cp1251", "образец"), ("mac_roman", "Probe für 5° gedreht")):
             with self.subTest(codec):
-                raw = f"{titles}20260610;390;#0 XAS LH/raw;;3;{text}\r\n".encode(codec)
-                self.file.write_bytes(raw)
+                raw = f"20260610;390;#0 XAS LH/raw;;3;{text}\r\n".encode(codec)
+                self.file.write_bytes(titles.encode() + raw)
                 notes = self.elsewhere()
                 self.type("0391", "5 µm", notes=notes)
-                self.assertTrue(self.file.read_bytes().startswith(raw))
+                self.assertTrue(self.file.read_bytes().startswith(titles.encode() + raw))
                 self.type("overview.dat", "5 µm, Ω", notes=notes)  # not in all of them
-                self.assertTrue(self.file.read_bytes().startswith(raw))
+                self.assertEqual(self.file.read_bytes().splitlines(keepends=True)[1], raw)
                 notes = Notes(str(self.root), LocalNotes(self.root.parent / codec), letters=codec)
                 notes.read()
                 self.assertEqual(self.texts(notes)["0390"], text)

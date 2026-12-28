@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import atexit
 import pprint
-import re
 from datetime import datetime, timezone
 
 import numpy as np
@@ -41,14 +40,6 @@ IMPORTABLE_SUFFIXES = file_formats.IMPORTABLE_SUFFIXES
 BROWSABLE_SUFFIXES = file_formats.BROWSABLE_SUFFIXES
 # Files that can only be browsed, not loaded as an image stack.
 BROWSE_ONLY_SUFFIXES = file_formats.BROWSE_ONLY_SUFFIXES
-
-
-def _natural_sort_key(value: str) -> tuple:
-    # isdecimal, as \d: "²" is a digit too, but no number for int().
-    return tuple(
-        (0, int(part)) if part.isdecimal() else (1, part)
-        for part in re.split(r"(\d+)", str(value).casefold())
-    )
 
 
 def _timestamp_sort_value(value) -> float | None:

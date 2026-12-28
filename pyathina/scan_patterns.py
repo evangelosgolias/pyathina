@@ -258,12 +258,19 @@ def is_of_series(series: str, stem: str) -> bool:
 def numbers_of(series: str, stems: Iterable[str]) -> dict[str, int | Decimal]:
     """The names that are of a series, each with its number."""
     texts = {stem: text for stem in stems if (text := _numbered(stem).get(series)) is not None}
-    if not series.partition(_PLACE)[0].endswith("=") and all(text.startswith("-") for text in texts.values()):
-        texts = {stem: text[1:] for stem, text in texts.items()}  # "Co -1", "Co -2": a dash here, too
-    there = set(texts.values())
-    # Where 1.10 comes after 1.9 these count, and 1.10 is not 1.1.
+    numbers = _values(series.partition(_PLACE)[0], set(texts.values()))
+    return {stem: numbers[text] for stem, text in texts.items()}
+
+
+def _values(before: str, texts: set[str]) -> dict[str, int | Decimal]:
+    """The numbers that stand at one place in names, after the text ``before``."""
+    # "Co -1", "Co -2": a dash here, too
+    dash = not before.endswith("=") and all(text.startswith("-") for text in texts)
+    there = {text[dash:] for text in texts}
+    # Where 1.10 comes after 1.9 or stands beside 1.1 these count, and 1.10 is not 1.1.
     counts = any(
-        (tens := _NINES_NEXT.fullmatch(text)) and f"{tens[1]}{'9' * len(tens[2])}" in there for text in there
+        (tens := _NINES_NEXT.fullmatch(text)) and not there.isdisjoint({f"{tens[1]}{'9' * len(tens[2])}", f"{tens[1]}1"})
+        for text in there
     )
     digits = max((len(re.split("[.,]", text)[-1]) for text in there), default=0) if counts else 0
 
@@ -271,7 +278,29 @@ def numbers_of(series: str, stems: Iterable[str]) -> dict[str, int | Decimal]:
         whole, point, after = text.replace(",", ".").partition(".")
         return Decimal(f"{whole}.{after.zfill(digits)}") if point else int(whole)
 
-    return {stem: number(text) for stem, text in texts.items()}
+    return {text: number(text[dash:]) for text in texts}
+
+
+_PARTS = re.compile(f"({_NUMBER.pattern})")
+
+
+def name_order(names: Iterable[str]) -> dict[str, tuple]:
+    """For each of the names what to sort them by, as a person does: 2 before
+    10, 700.25 before 700.5 and SV=-2 before SV=1. (All are needed for it:
+    whether 1.10 comes after 1.9, or is 1.1, only the others tell.)"""
+    parts = {name: _PARTS.split(composed(str(name)).casefold()) for name in names}  # text, number, text ...
+    there: dict[tuple[str, ...], set[str]] = {}  # by the text before the number
+    for split in parts.values():
+        for at in range(1, len(split), 2):
+            there.setdefault(tuple(split[:at:2]), set()).add(split[at])
+    numbers = {before: _values(before[-1], texts) for before, texts in there.items()}
+    return {
+        name: (
+            tuple(numbers[tuple(split[:at:2])][part] if at % 2 else part for at, part in enumerate(split)),
+            "".join(split),
+        )
+        for name, split in parts.items()
+    }
 
 
 @lru_cache(maxsize=256)

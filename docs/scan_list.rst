@@ -176,8 +176,10 @@ take the star away.
 The notes are saved as you type: on your computer at every pause, and with **Return** in the
 file ``ScanNotes.csv`` in the folder you chose:
 
-* **It is a table for Excel**: session, ScanID, path, start, number of files, note, mark. Add
-  lines and columns of your own; athina keeps them.
+* **It is a table for Excel**: session, ScanID, path, start, number of files, note, mark, and the
+  offset of the start from UTC, *+02:00* say, so that the notes find their images also on a
+  computer in another time zone. (Notes typed with athina 1.80.4 or older have none.) Add lines
+  and columns of your own; athina keeps them.
 * **The stars are in the column "Marked"**: *yes*, or *no* where a star was taken away. You can
   write there, too: *x* or anything else is a star, *no* or *0* is none. A file from an older
   athina gets this column with the first star. Older versions of athina leave it as it is.
@@ -231,6 +233,9 @@ Of a scan that is running you see the newest image, and new ones follow as long 
 slider is at its end. While the newest one is still being written, the one before it is
 shown, and athina tries again every second for a while. When the drive does not answer, the
 preview says so.
+
+When the files of a scan hold several images each, the preview and the curve take the first one
+of every file and say so. An import has them all.
 
 An image that a cloud drive keeps *online only* is not downloaded for this; the preview
 says so (:ref:`cloud-files`).

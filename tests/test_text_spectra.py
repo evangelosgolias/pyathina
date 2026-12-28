@@ -11,6 +11,7 @@ import numpy as np
 
 from pyathina import text_spectra
 from pyathina.io import import_remarks
+from pyathina.stxm_fit import read_reference_file
 from pyathina.text_spectra import (
     TEXT_SPECTRUM_KEY,
     is_elmitec_dat,
@@ -186,6 +187,12 @@ class TextSpectraTests(unittest.TestCase):
             ("708.0\t1,600\n708.5\t950\n", 1600.0, "; s.txt: 1,600 was read as 1600, not 1.6"),
             ("708;1.600\n709;950\n", 1600.0, "; s.txt: 1.600 was read as 1600, not 1.6"),
             ("708;1.600\n709;1.650\n", 1.6, ""),
+            # Every number can be both: of one with a point and one with a comma.
+            ("704.250\t5,016\n704.500\t4,995\n", 5.016,
+             "; s.txt: 704.250 was read as 704.25, not 704250; 5,016 was read as 5.016, not 5016"),
+            ('"700,500",5018\n"700,600",5017\n', 5018.0, "; s.txt: 700,500 was read as 700500, not 700.5"),
+            ('700.500,"5,016"\n700.600,"4,995"\n', 5016.0, ""),
+            ("700.500,1.234\n700.600,1.250\n", 1.234, ""),
             ("708,0;1.600,5\n708,5;950\n", 1600.5, ""),  # no doubt
             ("708,0;1 600\n708,5;950\n", 1600.0, ""),
         ):
@@ -205,6 +212,8 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual(self.numbers('700,"1,200"', '701,"1,600"'), [[700.0, 701.0], [1200.0, 1600.0]])
         # A German Google table: commas between the cells, and in the numbers.
         self.assertEqual(self.numbers('"700,5","1,200"', '"701,0","0,5"'), [[700.5, 701.0], [1.2, 0.5]])
+        # Beside other decimal commas, one in quotes is one with three digits, too.
+        self.assertEqual(self.numbers('"700,500","1,3271"', '"700,600","1,3282"'), [[700.5, 700.6], [1.3271, 1.3282]])
         # One title in quotes names no two columns.
         self.assertEqual(read_text_spectra(self.file("t.csv", '"Fe, 300 K"\n1,2\n3,4\n')).x_name, "x")
 
@@ -224,6 +233,25 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual(self.numbers("707,5\t1 050,5", "708,0\t1 060,5"), [[707.5, 708.0], [1050.5, 1060.5]])
         self.assertEqual(self.numbers("707,5\t1\u00a0650,5", "708,0\t1\u00a0660,5"), [[707.5, 708.0], [1650.5, 1660.5]])
 
+    def test_thousands_apart_by_spaces_in_every_line_beside_tabs(self) -> None:
+        # They were cut in two columns, unless one of the numbers was below 1000.
+        self.assertEqual(self.numbers("700.5\t120 137", "701.5\t121 188"), [[700.5, 701.5], [120137.0, 121188.0]])
+        self.assertEqual(self.numbers("1 196.0\t1201", "1 197.0\t1202"), [[1196.0, 1197.0], [1201.0, 1202.0]])
+        # Behind thousands that rise with every line, too: 000 is no number of its own.
+        self.assertEqual(self.numbers("1 000\t5.2", "2 000\t5.3", "3 000\t5.1"), [[1000.0, 2000.0, 3000.0], [5.2, 5.3, 5.1]])
+        self.assertEqual(self.numbers("-1 750\t5.2", "-2 000\t5.3"), [[-1750.0, -2000.0], [5.2, 5.3]])
+        self.assertEqual(self.numbers("1 700.5\t5.2", "2 701.0\t5.3"), [[1.0, 2.0], [700.5, 701.0], [5.2, 5.3]])
+        self.assertEqual(self.numbers("1\t1 196,5\t0,1", "2\t1 197,5\t0,2"), [[1.0, 2.0], [1196.5, 1197.5], [0.1, 0.2]])
+        # Whatever stands above: with a line of as many numbers the blanks read one line more.
+        for above in ("3 5 7", "12 0.5 3", "Fe L3"):
+            with self.subTest(above):
+                self.assertEqual(self.numbers(above, "1 000\t32.8", "2 000\t31.3", "3 000\t38.4"), [[1000.0, 2000.0, 3000.0], [32.8, 31.3, 38.4]])
+                self.assertEqual(self.numbers(above, "1\t1 692,3", "2\t1 014,2"), [[1.0, 2.0], [1692.3, 1014.2]])
+        # Tabs in some lines and blanks in others part the same columns.
+        self.assertEqual(self.numbers("700\t5", "701 6", "702\t7", "703 8"), [[700.0, 701.0, 702.0, 703.0], [5.0, 6.0, 7.0, 8.0]])
+        energies, values = read_reference_file(self.file("r.txt", "E\tI\n700.5\t120 137\n701.5\t121 188\n"))
+        self.assertEqual((energies.tolist(), values.tolist()), ([700.5, 701.5], [120137.0, 121188.0]))
+
     def test_spaces_and_commas_that_part_columns(self) -> None:
         self.assertEqual(self.numbers("700,1 600", "700,2 612"), [[700.1, 700.2], [600.0, 612.0]])
         self.assertEqual(self.numbers("700 120 130", "701 140 150"), [[700.0, 701.0], [120.0, 140.0], [130.0, 150.0]])
@@ -242,6 +270,32 @@ class TextSpectraTests(unittest.TestCase):
         self.assertTrue(spectra.x_is_index)
         np.testing.assert_array_equal(spectra.x, [0.0, 1.0, 2.0])
         np.testing.assert_array_equal(spectra.columns[0][2], [1.0, 2.0, 4.0])
+
+    def test_one_column_with_decimal_commas(self) -> None:
+        # 0,95 can be the numbers 0 and 95, too: x would be 0, 0, 0, 1.
+        for name in ("", "I0\n"):
+            with self.subTest(name):
+                (spectrum,) = load_text_spectra(self.file("i0.txt", f"{name}0,953\n0,961\n0,982\n1,021\n"))
+                self.assertEqual(spectrum.x.values.tolist(), [0.0, 1.0, 2.0, 3.0])
+                self.assertEqual(spectrum.values.tolist(), [0.953, 0.961, 0.982, 1.021])
+                self.assertEqual(import_remarks([spectrum]), "; i0.txt: 0,953 was read as one number, not two")
+        # A field that goes up and down: columns, with a word that it can be otherwise.
+        (loop,) = load_text_spectra(self.file("loop.txt", "0,51\n1,58\n2,62\n1,60\n0,52\n"))
+        self.assertEqual((loop.x.values.tolist(), loop.values.tolist()), ([0, 1, 2, 1, 0], [51, 58, 62, 60, 52]))
+        self.assertEqual(
+            import_remarks([loop]), "; loop.txt: 0,51 was read as two numbers, not one with a decimal comma"
+        )
+        # Several readings at each energy, as before.
+        (several,) = load_text_spectra(self.file("several.txt", "700,5018\n700,5020\n700,5019\n701,5118\n701,5121\n"))
+        self.assertEqual(
+            (several.x.values.tolist(), several.values.tolist()), ([700, 700, 700, 701, 701], [5018, 5020, 5019, 5118, 5121])
+        )
+        # No doubt: an x that runs one way, or a name for each column.
+        for text, x in (("700,51\n701,58\n702,62\n", [700, 701, 702]), ("t,I\n0,51\n0,58\n1,62\n", [0, 0, 1])):
+            with self.subTest(text):
+                (spectrum,) = load_text_spectra(self.file("s.txt", text))
+                self.assertEqual(spectrum.x.values.tolist(), x)
+                self.assertEqual(import_remarks([spectrum]), "")
 
     def test_names_without_a_header_and_units_not_guessed(self) -> None:
         two = read_text_spectra(self.file("two.txt", "1 10\n2 20\n"))

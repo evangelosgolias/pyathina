@@ -7,7 +7,6 @@ import csv
 import importlib.util
 import io
 import os
-import tempfile
 import threading
 import unittest
 from datetime import datetime
@@ -15,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from PyQt6.QtCore import QRect, QSize, Qt
+from PyQt6.QtCore import QBuffer, QRect, QSize, Qt
 from PyQt6.QtGui import QColor, QImage
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMessageBox
@@ -66,17 +65,17 @@ class SummaryTests(ScanCase):
         """The text of each page, and how it looks."""
         from PyQt6.QtPdf import QPdfDocument
 
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "summary.pdf"
-            path.write_bytes(data)
-            document = QPdfDocument(self.window)
-            self.assertEqual(document.load(str(path)), QPdfDocument.Error.None_)
-            numbers = range(document.pageCount())
-            texts = [document.getAllText(page).text() for page in numbers]
-            images = [document.render(page, QSize(595, 842)) for page in numbers]
-            self.assertEqual({document.pagePointSize(page).toSize().height() for page in numbers}, {842})  # A4
-            document.close()
-            document.deleteLater()
+        # (Not from a file: Qt keeps that open until the document is deleted.)
+        document, buffer = QPdfDocument(None), QBuffer()
+        buffer.setData(data)
+        buffer.open(QBuffer.OpenModeFlag.ReadOnly)
+        document.load(buffer)
+        self.assertEqual(document.status(), QPdfDocument.Status.Ready)
+        numbers = range(document.pageCount())
+        texts = [document.getAllText(page).text() for page in numbers]
+        images = [document.render(page, QSize(595, 842)) for page in numbers]
+        self.assertEqual({document.pagePointSize(page).toSize().height() for page in numbers}, {842})  # A4
+        document.close()
         return texts, images
 
     def test_every_row_whole_on_a_page_with_its_note(self) -> None:
