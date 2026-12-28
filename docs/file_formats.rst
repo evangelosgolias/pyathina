@@ -292,7 +292,11 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
   numbers (0, 1, 2…).
 * The **separator** is a tab, a semicolon, a comma or spaces: the one that
   reads the most rows. A **decimal comma** (``1,5``) is read too, in a
-  comma-separated file when it is in quotes. An empty cell is NaN; a row
+  comma-separated file when it is in quotes. Lines like ``0,95`` can be one
+  number or two: where no line of names tells, and the numbers before the
+  commas do not run one way as an x does, they are one if those are all the
+  same or a line like ``1,02`` is there (02 is no number of its own), else two.
+  The status bar says how they were read. An empty cell is NaN; a row
   without x is left out, and so are first and last columns without any value
   (a sheet whose column A is empty). The numbers keep the file's order.
 * **Thousands** may be apart, as spreadsheets show them: ``1 600``,
@@ -300,7 +304,9 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
   follows from the other numbers of its column: with ``889`` or ``1.234,5``
   in it, it is 1600. Where they do not tell, the point or the comma is the
   decimal sign, as in ``700.100``, the text of an instrument, beside
-  ``1,95E-9``. The status bar says how such a number was read.
+  ``1,95E-9``; only in quotes in a comma-separated file without any other
+  decimal comma, ``"1,600"`` is 1600. The status bar says how such a number
+  was read when others decided it, or when points and commas leave a doubt.
 * The **numbers** are the longest run of rows with the same number of
   columns; blank lines inside it are skipped. Lines above it (titles,
   comments starting with ``#``, ``%``, ``!`` or ``//``) are kept in the

@@ -302,7 +302,9 @@ under **Free in each pixel** may change there, and what is fixed in the window
    same kind: no stack on binding energies for a fit on kinetic ones); the
    stack of the window's Z profile comes first. The energies must determine
    what is free: at least as many as there are free values, and some on every
-   line; otherwise no maps are made, and the message says why.
+   line, with free positions or widths two or more. (One energy on a line gives
+   its height at a known place, but not both.) Otherwise no maps are made, and
+   the message says why.
 ``Binning``
    The mean of b × b pixels: less noise, fewer spectra to fit (the finest
    binning with at most 16 384 spectra to start with).

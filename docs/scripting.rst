@@ -63,7 +63,9 @@ Both modes
   wave of the same shape; a single image counts as a stack of one layer
   (``w1[1] - dark`` has those of ``w1``). numpy's functions that work point by
   point, such as ``np.where(w1 > 0, w1, 0)``, ``np.clip``, ``np.nan_to_num`` and
-  ``np.angle``, keep them too. What others give (``np.stack``, ``np.sort``) and
+  ``np.angle``, keep the axes too, and the unit where the result holds values
+  of the wave: a phase, ``np.interp(w1, …)``, ``np.where(w1 > 0, 1, 0)`` or
+  ``w1 > 0`` has none. What others give (``np.stack``, ``np.sort``) and
   ``w1.values`` have no axes: under a new name they are stored with pixels and
   layers counted from 0. Waves of whole numbers (8- and 16-bit images) are
   worked out in double precision, so nothing wraps around. ``np`` (numpy) and
@@ -648,7 +650,8 @@ Jupyter kernel
    the experiment, as in the console: ``KillWaves(w1)`` removes the dataset, and
    ``Undo()`` in the notebook brings it back. Without brackets ``ls``, ``cd raw``
    and ``mkdir raw`` are Jupyter's own in a notebook, about the disk, and deleting
-   files there does not ask.
+   files there does not ask. Your macros, and ``Run``,
+   do not work in a notebook.
 
 Command-line interface
    Creates, imports, lists, inspects, and processes file-backed experiments

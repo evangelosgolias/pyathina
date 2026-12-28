@@ -11,8 +11,9 @@ the experiment.
 
    **Window > Spaces**, or the layout icon in the Data Browser.
 
-1. **New** — create a space. Every window you open joins the selected
-   space, with the Spaces panel open or closed.
+1. **New** — create a space. An image, graph, live profile, note, notebook,
+   figure or console you open joins the selected space, with the Spaces panel
+   open or closed.
 2. **Your spaces** — click to switch (only that space's windows show);
    double-click to rename.
 3. **All · Orphans** — show every window, or only those in no space
@@ -31,7 +32,9 @@ Steps
 Good to know
 ------------
 
-* Panels (Processing, Spaces, Import…) stay visible in every space.
+* **Panels stay visible in every space**: the Operations window and its tabs
+  opened on their own (Drift, STXM…), Spaces, Import… The windows of the tools
+  (Peak fitting, Slice viewer, Overlay, sum rules…) stay, too.
 * **A window you open always shows.** If it belonged to another space, it
   moves to the selected one, and a note says so.
 * **Windows keep their space** when you close the Spaces panel, close and
