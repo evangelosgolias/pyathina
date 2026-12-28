@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -1084,8 +1085,31 @@ class IgorOperationTests(_IgorCase):
         self.do("Make/O/W/N=4 whole = p^2", "Differentiate/METH=1 whole/D=res", "Integrate whole/D=sum1")
         np.testing.assert_allclose(self.of("res"), [1.0, 3.0, 5.0, 5.0])
         self.assertEqual((self.of("res").dtype, self.of("sum1").dtype), (np.float32, np.float32))
-        self.do("Differentiate/METH=1 whole")
-        self.assertEqual(self.of("whole").dtype, np.int16)
+        # In place as with /D: the type of the counts cut sums at 65535 and
+        # made every falling slope 0.
+        for command, right in (
+            ("Integrate", [20000, 50000, 90000, 100000]), ("Differentiate", [10000, 10000, -10000, -30000]),
+            ("Differentiate/METH=1", [10000, 10000, -30000, -30000]), ("Integrate/METH=2", [0, 20000, 50000, 90000, 100000]),
+        ):
+            self.do("Make/O/W/U counts = {20000, 30000, 40000, 10000}", f"{command} counts")
+            with self.subTest(command=command):
+                self.assertEqual((self.of("counts").dtype, self.of("counts").tolist()), (np.float32, right))
+        # So do the filters that go beyond the image's own values; the others
+        # keep the counts.
+        self.do("Make/O/D/N=(6,6) image = 1000", "image[3][3] = 60000", "Make/O/W/U/N=(6,6) counts2 = image")
+        for name in ("sharpen", "point", "FindEdges", "min", "max", "median"):
+            self.do("Duplicate/O image, one", "Duplicate/O counts2, other", f"MatrixFilter {name} one", f"MatrixFilter {name} other")
+            with self.subTest(name=name):
+                np.testing.assert_allclose(self.of("other"), self.of("one"), rtol=1e-6)
+                self.assertEqual(self.of("other").dtype, np.uint16 if name in ("min", "max", "median") else np.float32)
+        # Beside a step Smooth/S goes beyond the values, and Unwrap beyond the type.
+        for command, values, made in (
+            ("Smooth/S=2 7,", "p < 5 ? 0 : 60000", "/W/U"), ("Unwrap 200,", "mod(90 * p, 200)", "/B/U"),
+        ):
+            self.do(f"Make/O/D/N=10 real = {values}", f"Make/O{made}/N=10 counts = real", f"{command} real", f"{command} counts")
+            with self.subTest(command=command):
+                np.testing.assert_allclose(self.of("counts"), self.of("real"), rtol=1e-6)
+                self.assertTrue(self.of("real").min() < 0 or self.of("real").max() > 255)
         self.refuse("Integrate/DIM=1 curve", "Differentiate/DIM=1 curve", "Integrate/DIM=-1/METH=2 cube")
 
 
@@ -1216,6 +1240,11 @@ class IgorFunctionTests(_IgorCase):
                     self.assertTrue(math.isnan(found), found)
                 else:
                     self.assertAlmostEqual(found, right, places=9)
+
+    def test_areas_need_nothing_that_only_numpy_2_has(self) -> None:
+        self.add("even", np.array([1.0, 3.0, 2.0, 4.0]), x=10.0 + 0.5 * np.arange(4))
+        with mock.patch.object(np, "trapezoid", side_effect=AttributeError, create=True):
+            self.numbers(("area(even)", 3.75), ("area(even, 11.5, 10)", -3.75), ("faverage(even)", 2.5))
 
     def test_sums_means_and_areas_between_two_x(self) -> None:
         nan = math.nan

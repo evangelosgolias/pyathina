@@ -119,7 +119,7 @@ Each does what its button does. In one line: avg = Average(Drift(Load(file))), w
    :widths: 45 55
 
    * - ``Load("run/w034.tif"), Load("run/*-0042-*.dat"), Load("run")``
-     - the image, stack or spectrum in a file; several files, or a folder, as one stack. Of a file that holds several: Load(file, \"name\"), or by number, 0 is the first. On Windows write C:/data/w034.tif or r\"C:\\data\\w034.tif\"
+     - the image, stack or spectrum in a file; several files, or a folder of .dat files or STXM scans, as one stack. Of a file that holds several: Load(file, \"name\"), or by number, 0 is the first. On Windows write C:/data/w034.tif or r\"C:\\data\\w034.tif\"
    * - ``Scale(w, z=(635, 660), units={"z": "eV"}, labels=None)``
      - the values of the axes z, y and x, from the first layer, row or column to the last, as Set Dataset Scaling
    * - ``Drift(w, method="Correlation", reference=0, region=None, largest=None, whole_pixels=False, step_by_step=False)``
@@ -238,7 +238,7 @@ Igor Pro emulation
 Quick start
 ~~~~~~~~~~~
 
-Igor Pro\'s command line: one line, commands separated by ;, // starts a comment. Names ignore case. Undo reverts a command line. Tab completes a name, and again goes through the suggestions.
+Igor Pro\'s command line: commands separated by ; or on lines of their own, // starts a comment. Names ignore case. Undo reverts a command line. Tab completes a name, and again goes through the suggestions.
 
 .. list-table::
    :widths: 45 55
@@ -353,7 +353,7 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
    * - ``Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U /C] name [= expr or {list}], …``
      - new waves (single precision, 128 points by default); /O overwrites; /C complex (with /S or /D)
    * - ``Duplicate [/O /R=[p1,p2][q1,q2]… or (x1,x2)…] src, dest, …``
-     - copy a wave or part of it
+     - copy a wave or part of it; [][1] is column 1, [][1,\*] all from there on
    * - ``Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /C /R /E=1] wave, …``
      - new size or number type, keeping the data; /N=-1 keeps a size; /C complex, /R real (drops the imaginary part); /E=1 reshapes
    * - ``SetScale [/P /I] x|y|z|t|d, start, delta or end [, "units"], wave, …``

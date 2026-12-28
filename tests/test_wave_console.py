@@ -34,6 +34,7 @@ from pyathina.igor_syntax import (
 )
 from pyathina.image_operations import layer_images
 from pyathina.models import ImageStack
+from pyathina.repeat_processing import history
 from pyathina.scripting import SCRIPT_OPERATION_METADATA_KEY, PyAthinaSession
 from pyathina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY, PythonConsoleWindow
 from pyathina.wave_console import Wave, WaveConsole, wave_alias
@@ -1777,17 +1778,26 @@ class IgorEmulationTests(_ConsoleCase):
             ("Smooth/B=1e6 3, w10", "Smooth: /B=passes is from 1 to 32767"),
             ("FindPeak/B=1e12 w10", "/B=box is a number of points from 1 to 32767"),
             ("FindLevel/B=1e9 w10, 3", "/B=box is a number of points from 1 to 32767"),
-            ("Rotate inf, w10", "OverflowError"),
-            ("Make/O/N=(inf) big", "OverflowError"),
+            ("Rotate inf, w10", "Rotate: the number of points must be a number, not inf"),
+            ("Make/O/N=(inf) big", "Make: a size must be a number, not inf"),
+            ("Redimension/N=(nan) w10", "Redimension: a size must be a number, not NaN"),
+            ("InsertPoints nan, 1, w10", "InsertPoints: the point and the number of points must be numbers"),
+            ("DeletePoints 0, nan, w10", "DeletePoints: the point and the number of points must be numbers"),
+            ("Make/O/N=(4,4) sq = p; MatrixFilter/N=(nan) avg sq", "MatrixFilter: /N must be a number, not NaN"),
+            ("ImageTransform/P=(nan) getPlane sq", "ImageTransform: /P must be a number, not NaN"),
+            ("SetScale/P x nan, 1, w10", "SetScale: the scale needs two numbers, not NaN and 1"),
+            ("SetScale/I x 0, inf, w10", "SetScale: the scale needs two numbers, not 0 and inf"),
         ):
             with self.subTest(line=line):
                 output = self.run_lines(line)
                 self.assertIn(message, output)
                 self.assertNotIn("Traceback", output)
         # A NaN in IndexSort's index became point 0 on Apple silicon.
+        self.assertEqual(self.printed('SetScale d nan, nan, "counts", w10; Print WaveUnits(w10, -1)'), ["counts"])  # no axis
         output = self.run_lines("Make/O ixnan = {NaN, 0}; Make/O/N=2 tgt = p + 10; IndexSort ixnan, tgt")
         self.assertIn("IndexSort: the index wave 'ixnan' has NaN or INF values", output)
         self.assertEqual(self.printed("Print tgt"), ["tgt[0]= {10,11}"])
+        self.assertEqual(self.printed("Print sum(w10), w10(3)"), ["45  3"])  # nothing was changed
         # Deleting an infinite count deletes to the end of the wave.
         self.assertEqual(self.printed("DeletePoints 3, inf, w10; Print w10"), ["w10[0]= {0,1,2}"])
         # Freedman-Diaconis bins with no interquartile range were 1 wide
@@ -1796,6 +1806,51 @@ class IgorEmulationTests(_ConsoleCase):
             self.printed("Make/O hz = {0, 0, 0, 0, 0, 0, 0, 0, 1e12}; Histogram/B=5 hz; Print numpnts(W_Histogram), sum(W_Histogram)"),
             ["4  9"],
         )
+
+    def test_a_number_alone_is_one_column_or_layer(self) -> None:
+        # Duplicate/R=[][1] took the columns from 1 to the last, and the
+        # statistics of "layer 2" were those of layers 2 to the last.
+        self.run_lines("Make/O/N=(4,3) m43 = p + 10*q; Make/O/N=(4,5,6) st = p + 10*q + 100*r; SetScale/P y 2, 0.5, m43")
+        self.assertEqual(
+            self.printed(
+                "Duplicate/O/R=[][1] m43, col; Print col; Print DimSize(col, 1), DimOffset(col, 1)",
+                "Duplicate/O/R=()(2.5) m43, col; Print col",
+                "Duplicate/O/R=[2] m43, row; Print row",
+                "Duplicate/O/R=[][1,*] m43, rest; Print DimSize(rest, 0), DimSize(rest, 1)",
+                "Duplicate/O/R=[*][0,1] m43, rest; Print DimSize(rest, 0), DimSize(rest, 1)",
+                "Duplicate/O/R=[][][2] st, layer; layer -= st[p][q][2]; Print WaveDims(layer), WaveMin(layer), WaveMax(layer)",
+                "WaveStats/Q/RMD=[][][2] st; Print V_npnts, V_avg, V_startLayer, V_endLayer",
+                # A 1D range goes on to the end from the one number it has,
+                # and [] is all of it, as in Duplicate.
+                "WaveStats/Q/R=[2] row; Print V_npnts; Make/O five = {1,2,3,4,5}; WaveStats/Q/R=[2] five; Print V_npnts, V_avg",
+                "WaveStats/Q/R=[] five; Print V_npnts",
+            ),
+            [
+                "col[0][0]= {10,11,12,13}", "1  2.5", "col[0][0]= {10,11,12,13}", "row[0][0]= {2}", "row[0][1]= {12}", "row[0][2]= {22}",
+                "4  2", "4  2", "2  0  0", "20  221.5  2  2", "1", "3  4", "5",
+            ],
+        )
+
+    def test_the_lines_of_a_pasted_text_run_one_after_the_other(self) -> None:
+        # The text was one line: all after its first comment was left out
+        # without a word.
+        self.assertEqual(
+            self.printed("Make/O/N=3 a1 = p   // three points\nb1 = a1*2\r\n\n  // twice\nc1 = b1 + 1; Print c1"),
+            ["c1[0]= {1,3,5}"],
+        )
+        self.assertEqual(
+            self.run_lines("d1 = a1*4\ne1 = nothing1 + 1\nf1 = a1*5"),
+            "error: unknown name or symbol 'nothing1' (in the line \"e1 = nothing1 + 1\", where it stopped)\n",
+        )
+        self.assertEqual(self.printed('Print exists("d1"), exists("f1")'), ["1  0"])
+        # In the history each is a step: read as one, a MatrixTranspose behind
+        # the first line's comment had not turned the image.
+        self.run_lines('Make/O/N=(4,4) im = p; Make/O/N=(4,4) other = p', 'SetScale/I x 0, 3, "", im // new scale\nMatrixTranspose im')
+        steps = [record["parameters"]["command"] for record in history(self.console.find_wave("im").full_stack)]
+        self.assertEqual(steps[1:], ['SetScale/I x 0, 3, "", im // new scale', "MatrixTranspose im"])
+        self.run_lines("Undo", "Undo")
+        self.run_lines("Undo", "Undo")  # each text one step
+        self.assertEqual(self.printed('Print exists("a1"), exists("c1"), exists("d1")'), ["0  0  0"])
 
     def test_unknown_flags_and_modes_stop_the_operation(self) -> None:
         # Flags were taken silently: a typo (Make/Q) went unnoticed and an

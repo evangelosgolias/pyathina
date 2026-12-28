@@ -558,7 +558,8 @@ def _area(wave, x1, x2):
     curve = np.interp(grid, xs, values)
     if np.any(np.isnan(curve)) or np.any(np.isnan(values[(xs >= a) & (xs <= b)])):
         return math.nan
-    return sign * np.trapezoid(curve, grid).item()
+    # (np.trapezoid came with NumPy 2 only.)
+    return sign * np.sum(np.diff(grid) * (curve[1:] + curve[:-1]) / 2.0).item()
 
 
 @igor("area", "w,n?,n?")

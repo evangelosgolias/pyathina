@@ -713,8 +713,9 @@ class PyAthinaSession:
         moved_by_command = item.item_id in self.pixels_moved
         if moved_by_command and item.full_stack is not None:
             self.pixels_moved.discard(item.item_id)
-        elif change is None and item.full_stack is not None:
-            # a = RotateImage(a, 90) of a square image: the axes do not tell.
+        elif item.full_stack is not None:
+            # a = RotateImage(a, 90) of a square image: the axes do not tell
+            # (nor when they are the same but for their rounding).
             moved_by_command = _turned_since(item.full_stack, stack)
         if moved_by_command and item.full_stack is not None:
             before = item.full_stack.data_array.coords

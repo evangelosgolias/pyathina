@@ -348,9 +348,11 @@ _ARITHMETIC = _numpy_functions(
     # (To be filled or added up in: total = np.zeros_like(w1[0]).)
     "zeros_like ones_like empty_like full_like"
 )
+# Those that add up in whole numbers, as the wave's own sum() (see _sum_type).
+_ADDING_UP = _numpy_functions("nansum nancumsum")
 # Where those that have them take dtype= and out= without the name.
 _DTYPE_PLACE = {
-    **dict.fromkeys(_numpy_functions("prod nanprod cumprod nancumprod full_like"), 2),
+    **dict.fromkeys(_numpy_functions("prod nanprod cumprod nancumprod full_like nansum nancumsum"), 2),
     **dict.fromkeys(_numpy_functions("zeros_like ones_like empty_like"), 1),
 }
 _OUT_PLACE = {
@@ -407,6 +409,13 @@ _ARITHMETIC_METHODS = {
 def _double(values):
     """Whole numbers (of an array or xarray data) as double. True/false stay."""
     return values.astype(np.float64) if values.dtype.kind in "iu" else values
+
+
+def _sum_type(dtype):
+    """The number type in which numbers of the type ``dtype`` are added up:
+    whole numbers in 64 bits, on every computer. By itself NumPy 1 on Windows
+    takes 32, and the sum of a camera image wrapped around. None: numpy's own."""
+    return {"u": np.uint64, "i": np.int64, "b": np.int64}.get(dtype.kind)
 
 
 def _counts_in_double(value, kinds: str = "iu"):
@@ -729,6 +738,9 @@ class Wave(NDArrayOperatorsMixin):
                         return implementation(*args, **kwargs)
                     except TypeError:  # a function that takes whole numbers only (np.bincount): as they are
                         return implementation(*counts[0], **counts[1])
+        elif function in _ADDING_UP and args and isinstance(args[0], Wave):
+            if kwargs.get("dtype") is None and len(args) <= _DTYPE_PLACE[function]:
+                kwargs = {**kwargs, "dtype": _sum_type(args[0].dtype)}
         elif function in _PUTTING and not _all_fit(function, args, kwargs, _whole_types((*args, *kwargs.values()))):
             places, names = _PUTTING[function]
             args = tuple(_counts_in_double(value) if place in places else value for place, value in enumerate(args))
@@ -1158,6 +1170,8 @@ class Wave(NDArrayOperatorsMixin):
         if axis is None and _axis_numbers(dim):
             dim, axis = None, dim  # w.mean(0), as in numpy
         some = {key: _unwrap(kwargs.pop(key)) for key in ("where", "initial") if key in kwargs}
+        if operation == "sum" and _sum_type(self.dtype) is not None:
+            kwargs["dtype"] = _sum_type(self.dtype)
         found = getattr(self._da, operation)(dim=dim, axis=axis, **kwargs)
         if some:  # numpy's own; NaN counts for nothing here too
             if dim is not None:
@@ -1232,7 +1246,10 @@ class Wave(NDArrayOperatorsMixin):
         through all points in a row, and warns of its argmax. By the name of an
         axis (``cumsum("z")``, ``dim="z"``) it is xarray's."""
         data = _double(self._da) if name == "cumprod" and kwargs.get("dtype") is None else self._da
-        if isinstance(axis, str) or "dim" in kwargs:
+        by_name = isinstance(axis, str) or "dim" in kwargs
+        if name == "cumsum" and (by_name or isinstance(axis, tuple)) and kwargs.get("dtype") is None:
+            kwargs["dtype"] = _sum_type(self.dtype)
+        if by_name:
             dim = kwargs.pop("dim", axis)
             return self._result_of(getattr(data, name)(dim, **kwargs))
         if isinstance(axis, tuple):  # along several axes, which numpy cannot

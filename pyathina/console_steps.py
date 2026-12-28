@@ -428,7 +428,8 @@ def commands(console) -> list[Callable]:
     def Load(file, part=None):
         """Load(file, part=None): the image, stack or spectrum in a file.
 
-        Several files become one stack: Load([a, b]), Load("folder/*-0042-*.tif"), Load("folder").
+        Several files become one stack: Load([a, b]), Load("folder/*-0042-*.tif"),
+        or Load("folder") for .dat files or STXM scans.
         part: which one of a file that holds several, by name or by number, from 0."""
         session.files_needed(files_to_read(file))
         profile = session.import_profile()
@@ -1028,6 +1029,8 @@ def commands(console) -> list[Callable]:
 
         spline = _spline(order)
         names = [f"layer {layer}" for layer in layers] if one else [wave.name or f"image {n + 1}" for n, wave in enumerate(waves)]
+        if any(np.iscomplexobj(stack.data) for stack in found):
+            print("Stitch: complex values: the amplitude.")
         settings = dict(factors=factors, offsets=offsets, blend=str(blend), order=spline, origin=origin, without_rim=bool(without_rim))
         result = session.long_work("Stitch", lambda progress: map_of(found, layers, places, names, **settings, progress=progress))
         sources = {f"image {number + 1}": operand(wave) for number, wave in enumerate(waves)}

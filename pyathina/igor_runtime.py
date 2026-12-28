@@ -264,6 +264,13 @@ def round_away(values):
     return np.trunc(values + np.copysign(0.5, values))
 
 
+def whole(value, what: str) -> int:
+    """``value`` as a count; ``what`` it is, for the error."""
+    if not math.isfinite(value):
+        raise IgorError(f"{what} must be a number, not {format_number(value)}")
+    return int(value)
+
+
 def cast_to(values, dtype) -> np.ndarray:
     """Store values in a wave's number type (integers round, as in Igor)."""
     dtype = np.dtype(dtype)
@@ -429,15 +436,28 @@ class IgorRuntime:
 
     # -- running --------------------------------------------------------------
     def execute_line(self, text: str) -> None:
-        """Run one command line; stops at the first error, as Igor does."""
-        error = self.run_line(text)
+        """Run what was typed or pasted; stops at the first error, as Igor does."""
+        error, line = self.run_lines(text, typed=True)
         if error is not None:
-            self._report(error, text)
+            where = "" if line.strip() == text.strip() else f' (in the line "{line.strip()}", where it stopped)'
+            print(f"error: {error}{where}")
             self._print_warnings()
 
+    def run_lines(self, text: str, *, typed: bool = False) -> tuple[Exception | None, str]:
+        """Run the lines of a text one after the other, up to the first error:
+        that and its line (also for Execute). ``typed``: the history of a
+        dataset has each line as a step of its own, as typed one by one."""
+        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            if line.strip():
+                if typed:
+                    self.console._command_text = line
+                error = self.run_line(line)
+                if error is not None:
+                    return error, line
+        return None, ""
+
     def run_line(self, text: str) -> Exception | None:
-        """Run the commands of a line up to the first error, which it returns
-        (also for Execute)."""
+        """Run the commands of a line up to the first error, which it returns."""
         try:
             statements = parse_line(text, self.operations.keys())
         except IgorSyntaxError as error:
@@ -550,10 +570,6 @@ class IgorRuntime:
         finally:
             del self.write_values
         return captured[0]
-
-    def _report(self, error: Exception, text: str) -> None:
-        message = str(error)
-        print(f"error: {message}")
 
     def execute(self, statement) -> None:
         ctx = self.ctx()
@@ -2650,6 +2666,10 @@ class Flags:
             return self.cursor.runtime.number(payload[0][0].start, self.cursor.ctx)
         raise IgorError(f"{self.cursor.name}: /{name} needs a number")
 
+    def whole(self, name: str, default: int) -> int:
+        """A flag that counts or numbers something (/N=3, /P=layer)."""
+        return whole(self.number(name, default), f"{self.cursor.name}: /{name}")
+
     def choice(self, name: str, choices, default: int) -> int:
         """A flag that picks a mode: one of ``choices`` (Smooth/E=0…3), or
         an error instead of quietly using the default."""
@@ -2700,7 +2720,9 @@ class Flags:
         return payload
 
     def ranges(self, name: str):
-        """/R=[a,b][c,d] or /R=(x1,x2)(y1,y2): list of (kind, Span)."""
+        """/R=[a,b][c,d] or /R=(x1,x2)(y1,y2): list of (kind, Span). A number
+        alone stays one: that row, column or layer (span_vector), or in a 1D
+        range the start of what goes to the end (_range_ends)."""
         value = self.values.get(name.upper())
         if value is None:
             return None
@@ -2712,8 +2734,8 @@ class Flags:
         for spans in groups:
             if len(spans) == 2 and not spans[0].is_range:
                 spans = [Span(start=spans[0].start, end=spans[1].start, is_range=True)]
-            if len(spans) == 1 and not spans[0].is_range and not spans[0].empty:
-                spans = [Span(start=spans[0].start, end=None, is_range=True)]
+            if len(spans) == 1 and spans[0].start is STAR and not spans[0].is_range:
+                spans = [Span(empty=True)]  # [*]: all of it
             if len(spans) > 1:  # (0,5,2,5)
                 raise IgorError(f"{self.cursor.name}: /{name} needs two numbers, such as /{name}=(0.5,2.5)")
             specs.append((bracket, spans[0]))

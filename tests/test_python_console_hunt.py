@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -186,6 +187,40 @@ class PythonModeTests(_Console, unittest.TestCase):
         before = item.full_stack
         self.run_lines("print(mean(r))", "x = float(r[0, 0, 1])")
         self.assertIs(next(item for item in self.experiment.items() if item.name == "r").full_stack, before)
+
+    def test_the_sum_of_counts_does_not_wrap_where_whole_numbers_have_32_bits(self) -> None:
+        """NumPy 1 on Windows adds up in 32 bits by itself: imitated here."""
+        numpys = np.sum, np.cumsum
+
+        def in_32_bits(function):
+            def added(a, *args, **kwargs):
+                if type(a) is np.ndarray and a.dtype.kind in "iub" and len(args) < 2 and kwargs.get("dtype") is None:
+                    kwargs["dtype"] = np.uint32 if a.dtype.kind == "u" else np.int32
+                return function(a, *args, **kwargs)
+
+            return added
+
+        total = 64 * 64 * 60000 * 20
+        self.add("raw", np.full((20, 64, 64), 60000, dtype=np.uint16))
+        self.add("less", np.full((20, 64, 64), -30000, dtype=np.int16))
+        with mock.patch.object(np, "sum", in_32_bits(numpys[0])), mock.patch.object(np, "cumsum", in_32_bits(numpys[1])):
+            self.assertNotEqual(int(np.sum(np.full((20, 64, 64), 60000, dtype=np.uint16))), total)
+            for expression in (
+                "raw.sum()", "np.sum(raw)", "np.nansum(raw)", "raw.sum(axis=(1, 2)).sum()",
+                "raw.sum(where=raw > 0)", "raw.sum('z').sum()", "np.nancumsum(raw)[-1]", "raw.cumsum()[-1]", "-2 * less.sum()",
+                "np.asarray(raw.cumsum(dim=['z', 'y', 'x']))[-1, -1, -1]", "np.asarray(raw.cumsum(axis=(0, 1, 2))).max()",
+            ):
+                with self.subTest(expression=expression):
+                    self.assertEqual(float(self.run_lines(f"print(float({expression}))")), total)
+
+    def test_sums_of_counts_are_whole_numbers_of_64_bits(self) -> None:
+        self.add("raw", np.full((3, 4, 4), 60000, dtype=np.uint16))
+        for expression in ("raw.sum(axis=0)", "np.nansum(raw, axis=0)"):
+            self.assertEqual(self.run_lines(f"print(np.asarray({expression}).dtype)").strip(), "uint64", expression)
+        self.assertEqual(self.run_lines("print(raw.sum(), np.sum(raw > 5))").strip(), "2880000 48")
+        # A number type that is asked for, with its name or without.
+        for expression in ("np.nansum(raw, 0, np.float32)", "np.nansum(raw, axis=0, dtype=np.float32)"):
+            self.assertEqual(self.run_lines(f"print(np.asarray({expression}).dtype)").strip(), "float32", expression)
 
 
 class AxesExchangedTests(_Console, unittest.TestCase):

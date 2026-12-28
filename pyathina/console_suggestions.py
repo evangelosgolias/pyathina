@@ -32,12 +32,12 @@ _FOLDER_COMMAND = re.compile(rf"\s*({'|'.join(folder_commands.COMMANDS)})\s+(.*)
 def begun_with(typed: str, names, *, any_case: bool = False) -> list[str]:
     """Of ``names`` those that go on from ``typed``: as it is written, or, when
     there are none, in any case (waves are found so). ``any_case``: both, as
-    Igor reads names. (A liberal name's quote is no part of it.)"""
+    Igor reads names. (What a liberal name stands in is no part of it.)"""
     names = list(dict.fromkeys(names))
     exact = [name for name in names if name.startswith(typed)]
     if exact and not any_case:
         return exact
-    return [name for name in names if name.lstrip("'").casefold().startswith(typed.casefold())]
+    return [name for name in names if name.lstrip("$\"'").casefold().startswith(typed.casefold())]
 
 
 # ----------------------------------------------------------------- the data
@@ -116,14 +116,18 @@ def _in_folder(console, before: str, path: str, *, waves: bool, quote: str = "")
         there = console.resolve_folder(folder.replace("'", "") if quote else folder or ".")
     except KeyError:
         return len(before), []
-    names = [f"{_quoted(child.name, quote)}{mark}" for child in console.experiment.folders(there.folder_id)]
+    # (With Igor's quote in it a name cannot stand in a path.)
+    names = [f"{_quoted(child.name, quote)}{mark}" for child in console.experiment.folders(there.folder_id) if not quote or quote not in child.name]
     if waves:
-        names += [_quoted(item.name, quote) for item in console.experiment.items(there.folder_id)]
+        names += [_quoted(item.name, quote) for item in console.experiment.items(there.folder_id) if not quote or quote not in item.name]
     return len(before) - len(typed), begun_with(typed, names, any_case=bool(quote))
 
 
 def _quoted(name: str, quote: str) -> str:
-    """Igor's liberal names stand in single quotes."""
+    """Igor's liberal names stand in single quotes; one with such a quote in
+    it is given as text."""
+    if quote and quote in name:
+        return '$"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return name if not quote or _SIMPLE.match(name) else f"{quote}{name}{quote}"
 
 
@@ -255,12 +259,13 @@ def _igor_commands() -> tuple[tuple[str, ...], tuple[str, ...]]:
 def igor(console, before: str) -> tuple[int, list[str]]:
     """Igor's command line: operations at the start of a command, waves,
     functions and variables, liberal names in quotes, paths of data folders."""
-    if before.count('"') % 2:  # in a string
+    outside = re.sub(r'"(?:\\.|[^"\\])*"', "", before)  # of the strings that are closed
+    if '"' in outside:  # in a string
         return len(before), []
     names = [item.name for item in console.experiment.items(console.experiment.current_folder_id)]
-    if before.count("'") % 2:
+    if outside.count("'") % 2:
         typed = before[before.rfind("'") + 1 :]
-        return len(before) - len(typed), begun_with(typed, [f"{name}'" for name in names], any_case=True)
+        return len(before) - len(typed), begun_with(typed, [f"{name}'" for name in names if "'" not in name], any_case=True)
     folder = _IGOR_FOLDER.search(before)
     if folder is not None:
         return _in_folder(console, before, folder[1], waves=False, quote="'")

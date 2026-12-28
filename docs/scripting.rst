@@ -255,7 +255,9 @@ Command line
 * A command is an *assignment* (``wave1 = sin(x)``, ``var1 += 2``), an
   *operation* (``Make/O/N=512 wave1``), or an expression, whose value is
   printed as ``Print`` would.
-* Execution stops at the first error on a line, as in Igor. An error is
+* Lines that are pasted together run one after the other, as one step for
+  ``Undo``.
+* Execution stops at the first error, as in Igor. An error is
   printed as ``error: …``.
 * ``Print`` writes numbers with six significant digits after two spaces
   (``  0.333333``); ``Print/D`` gives 15 digits; waves print as
@@ -590,6 +592,12 @@ Differences from Igor Pro
   default for 1D waves; ``/DIM=-1`` takes the whole wave as 1D); ``Smooth``
   treats a multidimensional wave as 1D
   unless ``/DIM`` is given, as in Igor.
+* ``Differentiate``, ``Integrate``, ``Unwrap`` and ``Smooth/S`` of an integer
+  wave, and ``MatrixFilter`` with sharpen, point or FindEdges, make it single
+  precision: their values go beyond those of the wave. The other filters and
+  ``Smooth`` keep the type and round.
+* In ``Duplicate/R=[][1]`` and ``WaveStats/RMD=[][][2]`` a number alone is that
+  one row, column or layer; ``[1,*]`` goes on to the last.
 * Variables belong to the console session, not to a data folder.
 
 Scripting API

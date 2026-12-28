@@ -44,6 +44,7 @@ from pyathina.igor_runtime import (
     igor_regex,
     resize_like,
     round_away,
+    whole,
 )
 from pyathina.igor_syntax import STAR, Dollar, Str, parse_statement
 from pyathina.models import is_uneven
@@ -248,6 +249,8 @@ def _store(runtime: IgorRuntime, item, data: xr.DataArray, *, pixels_moved: bool
 
 
 def _result_dtype(dtype):
+    """The number type of slopes, sums and other values that counts cannot
+    hold: they would be rounded, and cut at 0 and 65535. Also in place."""
     dtype = np.dtype(dtype)
     return dtype if np.issubdtype(dtype, np.inexact) else np.dtype(np.float32)
 
@@ -281,7 +284,7 @@ def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
         if any(s for s in sizes[4:]):
             raise IgorError("Make: athina waves have up to four dimensions")
         sizes = sizes[:4]
-    sizes = [int(s) for s in sizes]
+    sizes = [whole(s, "Make: a size") for s in sizes]
     overwrite = "O" in flags
     made = []
     try:
@@ -428,7 +431,7 @@ def op_redimension(runtime, cursor, name) -> None:
             values = values.real  # /R: Igor drops the imaginary part
         if sizes is not None:
             target = list(dims.sizes)
-            wanted = [int(s) for s in sizes]
+            wanted = [whole(s, "Redimension: a size") for s in sizes]
             new_shape = []
             for dim, size in enumerate(wanted):
                 if size == -1:
@@ -473,6 +476,8 @@ def op_setscale(runtime, cursor, name) -> None:
     num1 = cursor.number()
     cursor.expect(",")
     num2 = cursor.number()
+    if which != "d" and not (math.isfinite(num1) and math.isfinite(num2)):  # (d: no axis)
+        raise IgorError(f"SetScale: the scale needs two numbers, not {format_number(num1)} and {format_number(num2)}")
     cursor.expect(",")
     units = None
     if cursor.tok.kind == "string" or (
@@ -652,6 +657,8 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
     items = cursor.waves()
     cursor.end()
     value = flags.number("V", 0.0)
+    if math.isnan(start) or math.isnan(count):  # (INF: to the end)
+        raise IgorError(f"{cursor.name}: the point and the number of points must be numbers, not NaN")
     for item in items:
         wave = runtime.read(item)
         dims = dims_of(wave)
@@ -880,7 +887,7 @@ def _write_result(
 
 @operation("Rotate", summary="Rotate points, wave, …")
 def op_rotate(runtime, cursor, name) -> None:
-    shift = int(round_away(cursor.number()))
+    shift = whole(round_away(cursor.number()), "Rotate: the number of points")
     cursor.expect(",")
     items = cursor.waves()
     cursor.end()
@@ -928,7 +935,7 @@ def op_unwrap(runtime, cursor, name) -> None:
         finite = np.isfinite(result)
         if np.count_nonzero(finite) > 1:
             result[finite] = np.unwrap(result[finite], period=period)
-        runtime.write_values(item, cast_to(result, values.dtype))
+        runtime.write_values(item, cast_to(result, _result_dtype(values.dtype)))
 
 
 @operation("SplitWave", summary='SplitWave [/N=baseName or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave', flags="FREE OREF")
@@ -1102,7 +1109,7 @@ def op_differentiate(runtime, cursor, name) -> None:
             return np.moveaxis(d, -1, axis)
 
         result = _by_part(derivative, data.values, whole=dim < 0)
-        out_dtype = np.asarray(wave.values).dtype if dest is None else _result_dtype(np.asarray(wave.values).dtype)
+        out_dtype = _result_dtype(np.asarray(wave.values).dtype)
         new = data.copy(deep=False, data=cast_to(result, out_dtype))
         if end_points == 1 and dim >= 0 and dims.sizes[dim] > 1:
             drop = {0: [0, -1], 1: [-1], 2: [0]}[method]
@@ -1144,7 +1151,7 @@ def op_integrate(runtime, cursor, name) -> None:
             return np.moveaxis(out, -1, axis)
 
         result = _by_part(integral, data.values, whole=dim < 0)
-        out_dtype = np.asarray(wave.values).dtype if dest is None else _result_dtype(np.asarray(wave.values).dtype)
+        out_dtype = _result_dtype(np.asarray(wave.values).dtype)
         result = cast_to(result, out_dtype)
         if method == 2:
             new = resize_like(data, result)  # one more point along the dimension
@@ -1266,6 +1273,7 @@ def op_smooth(runtime, cursor, name) -> None:
         data = wave._own()
         dims = Dims(data)
         values = np.asarray(data.values)
+        out_dtype = values.dtype
         if "M" in flags:
             threshold = flags.number("M", 0.0)
             replacement = flags.number("R", None)
@@ -1288,12 +1296,13 @@ def op_smooth(runtime, cursor, name) -> None:
         elif "S" in flags:
             from scipy.signal import savgol_filter
 
-            order = int(flags.number("S", 2))
+            order = flags.whole("S", 2)
             width = int(num)
             if order not in (2, 4):
                 raise IgorError("Smooth/S: the order must be 2 or 4")
             if width % 2 == 0 or width < 5:
                 raise IgorError("Smooth/S: the number of points must be odd, 5 to 25")
+            out_dtype = _result_dtype(values.dtype)  # (beside a step it goes beyond the wave's values)
             scipy_mode = {"reflect": "mirror", "wrap": "wrap", "constant": "constant", "edge": "nearest"}[mode]
 
             def one(y):
@@ -1302,7 +1311,7 @@ def op_smooth(runtime, cursor, name) -> None:
                 return savgol_filter(y.astype(np.float64), width, order, mode=scipy_mode, axis=-1)
 
         elif "B" in flags:
-            passes = int(flags.number("B", 1) or 1)
+            passes = flags.whole("B", 1) or 1
             width = int(num)
             if width % 2 == 0 and "EVEN" not in flags:
                 width += 1
@@ -1323,7 +1332,7 @@ def op_smooth(runtime, cursor, name) -> None:
                 raise IgorError(f"Smooth: '{item.name}' has no dimension {dim}")
             axis = dims.axes[dim]
             result = _by_part(lambda y: np.moveaxis(one(np.moveaxis(y, axis, -1)), -1, axis), values)
-        _store(runtime, item, data.copy(deep=False, data=cast_to(result, values.dtype)))
+        _store(runtime, item, data.copy(deep=False, data=cast_to(result, out_dtype)))
 
 
 def _stats(values: np.ndarray) -> dict:
@@ -1565,7 +1574,7 @@ def _range_ends(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int
         return int(math.floor(value + 0.5))
 
     first = point(span.start, 0)
-    last = point(span.end, count - 1) if span.is_range else first
+    last = point(span.end, count - 1)  # [a] alone: to the end
     return first, last
 
 
@@ -1734,7 +1743,7 @@ def op_imagestats(runtime, cursor, name) -> None:
         raise IgorError("ImageStats: needs a 2D, 3D or 4D wave")
     values = np.asarray(data.values)
     if values.ndim == 4:  # one chunk, the first without /C, as in Igor
-        chunk = int(flags.number("C", 0))
+        chunk = flags.whole("C", 0)
         if not 0 <= chunk < values.shape[0]:
             raise IgorError(f"ImageStats: '{item.name}' has no chunk {chunk}")
         values = values[chunk]
@@ -1770,7 +1779,7 @@ def op_imagestats(runtime, cursor, name) -> None:
         layer = values[-1][mask] if mask is not None else values[-1].ravel()
         stats = _stats(layer)
     else:
-        plane = int(flags.number("P", -1))
+        plane = flags.whole("P", -1)
         if plane < 0:
             plane = 0
         if plane >= values.shape[0]:
@@ -1832,7 +1841,7 @@ def op_imagetransform(runtime, cursor, name) -> None:
             "(2D, 3D or 4D waves)"
         )
     key = keyword.casefold()
-    plane = int(flags.number("P", 0) or 0)
+    plane = flags.whole("P", 0)
 
     def layer_of(index: int) -> np.ndarray:
         if igor.ndim == 4:
@@ -1863,7 +1872,7 @@ def op_imagetransform(runtime, cursor, name) -> None:
         _store(runtime, item, new if dim is None else _follow_layers(data, new, dim, order))
 
     def chunk_index(count: int, *, insert: bool = False) -> int:
-        index = int(flags.number("CHIX", 0) or 0)
+        index = flags.whole("CHIX", 0)
         if not 0 <= index < count + (1 if insert else 0):
             raise IgorError(f"ImageTransform {keyword}: /CHIX={index} is outside 0..{count - (0 if insert else 1)}")
         return index
@@ -1915,10 +1924,10 @@ def op_imagetransform(runtime, cursor, name) -> None:
         row, column = point(beam[0], 0), point(beam[1], 1)
         _new_wave(runtime, "W_Beam", igor[row, column, :], data, (2,))
     elif key == "getrow":
-        row = point(flags.number("G", 0), 0)
+        row = point(flags.whole("G", 0), 0)
         _new_wave(runtime, "W_ExtractedRow", layer_of(plane)[row, :], data, (1,))
     elif key == "getcol":
-        column = point(flags.number("G", 0), 1)
+        column = point(flags.whole("G", 0), 1)
         _new_wave(runtime, "W_ExtractedCol", layer_of(plane)[:, column], data, (0,))
     elif key == "sumplanes":
         need_3d()
@@ -1933,7 +1942,7 @@ def op_imagetransform(runtime, cursor, name) -> None:
         _new_wave(runtime, "M_StdvImage", np.std(stack, axis=2, ddof=1) if stack.shape[2] > 1 else np.zeros(stack.shape[:2]), data, (0, 1))
     elif key in ("zprojection", "xprojection", "yprojection"):
         need_3d()
-        method = int(flags.number("METH", 1))
+        method = flags.whole("METH", 1)
         reducer = {1: np.max, 2: np.mean, 3: np.min}.get(method)
         if reducer is None:
             raise IgorError("ImageTransform: /METH=1 (max), 2 (average) or 3 (min)")
@@ -1975,7 +1984,7 @@ def op_imagetransform(runtime, cursor, name) -> None:
     elif key == "removezplane":
         need_3d()
         point(plane, 2)
-        count = int(flags.number("NP", 1))
+        count = flags.whole("NP", 1)
         left = np.delete(np.arange(igor.shape[2]), np.arange(plane, min(plane + count, igor.shape[2])))
         kept = igor[:, :, left]
         if "O" in flags:
@@ -1984,7 +1993,7 @@ def op_imagetransform(runtime, cursor, name) -> None:
             _new_wave(runtime, "M_ReducedWave", kept, data, (0, 1))
     elif key == "transposevol":
         need_3d()
-        mode = int(flags.number("G", 1))
+        mode = flags.whole("G", 1)
         # Igor's table: w[p][r][q], w[r][p][q], w[r][q][p], w[q][r][p], w[q][p][r].
         orders = {1: (0, 2, 1), 2: (1, 2, 0), 3: (2, 1, 0), 4: (2, 0, 1), 5: (1, 0, 2)}
         if mode not in orders:
@@ -2027,8 +2036,8 @@ def op_matrixfilter(runtime, cursor, name) -> None:
     method = cursor.word("a filter (avg, gauss, median, min, max, …)").casefold()
     item = cursor.wave()
     cursor.end()
-    size = int(flags.number("N", 3))
-    passes = int(flags.number("P", 1))
+    size = flags.whole("N", 3)
+    passes = flags.whole("P", 1)
     if not 3 <= size <= 333:
         raise IgorError(f"{name}: expected /N between 3 and 333")
     if method == "gauss" and size % 2 == 0:
@@ -2102,7 +2111,11 @@ def op_matrixfilter(runtime, cursor, name) -> None:
                 image = one(image)
         result[index] = image
     result = result.reshape(values.shape)
-    _store(runtime, item, data.copy(deep=False, data=cast_to(result, values.dtype)))
+    # Means, medians, min and max lie between the image's own values; these
+    # do not.
+    beyond = method in ("sharpen", "sharpenmore", "point", "findedges")
+    out_dtype = _result_dtype(values.dtype) if beyond else values.dtype
+    _store(runtime, item, data.copy(deep=False, data=cast_to(result, out_dtype)))
 
 
 @operation("FindLevel", summary="FindLevel [/B=box /EDGE=1|2 /P /Q /R=(x1,x2) /T=dx] wave, level")
@@ -3345,10 +3358,7 @@ def op_execute(runtime, cursor, name) -> None:
     try:
         if runtime.execute_depth > 20:
             raise IgorError("Execute: too deeply nested")
-        error = None
-        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-            if error is None and line.strip():
-                error = runtime.run_line(line)
+        error = runtime.run_lines(text)[0]
         if "Z" in flags:
             dict.__setitem__(runtime.variables, "V_flag", 0.0 if error is None else 1.0)
         elif error is not None:
