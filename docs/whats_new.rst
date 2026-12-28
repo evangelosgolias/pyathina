@@ -7,14 +7,26 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
-1.80.5 — 28 December 2026
+1.81.0 — 28 December 2026
 -------------------------
+
+* **Nine menus in place of seven**, so that things are easier to find: File, Edit, **Data**, Image, **Profiles**, Analysis,
+  **Graph**, Window and Help. The keys are the same, and Search Commands (⌘K) finds everything as before.
+
+  * **Data** has the two groups that were in Edit (Make and Edit Data; Scaling, Angles to k), and 4D Data, which was in
+    Analysis.
+  * **Profiles** came out of Image. **XMC(L)D** stands directly in Analysis > Magnetism.
+  * **Graph** takes the place of View, with Duplicate Graph, Save Graph and Saved Graphs, which were in Window. Stitch Images
+    and RGB Composite are in Image: they make new data.
+  * If you arranged the menus yourself (Windows and Linux), Graph stands where View was.
+  * New in **Graph**: **Axes…** and **Legend**, for the graph or image in front.
 
 * **Import Table** (**File > Import > Table…**) for text, CSV and JSON files where you want to say what is what
   (:ref:`import-table`): see the lines of the file, choose X, Y or Leave out for each column, take the names from a line by a
   click on its number, and load curves, single waves or one image, from several files at once. In Python mode and macros it is
   ``LoadTable("loop.csv", x=0, y=[1, 3])``. **Load** reads the usual files by itself, as before.
-* **Plot one curve against another** (:ref:`plot-y-vs-x`): select two curves in the Data Browser, right-click, **Plot Y vs X**.
+* **Plot one curve against another** (:ref:`plot-y-vs-x`): select two curves in the Data Browser, then **Graph > Plot Y vs X…**
+  or right-click.
   ``Display signal vs field`` in the Igor console does it, too: until now it left the ``vs`` out.
 * **Interpolation in the consoles**: ``Interpolate2`` as in Igor, with straight lines or a cubic spline. ``Interp2D`` and ``Interp3D``
   work in Python mode, too, and give the value of a pixel that lies beside an empty one.
