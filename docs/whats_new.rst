@@ -7,6 +7,46 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.81.1 — 28 December 2026
+-------------------------
+
+Corrections only. The search did whole measurements with a known answer, from the raw files to the number.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **A series whose first file has no number** (``w.tif``, ``w1.tif``, ``w2.tif``) was stacked with that image last: energies went
+  to the wrong images, and an XMCD of ``Co.tif`` and ``Co 2.tif`` changed its sign. It comes first now.
+* **Two scans at other energies**, or with pixels of other sizes, were combined by number without a word in XMC(L)D, Image
+  Calculation, Normalise and Stitch Images. They still are, and the status bar says so, with the first layer that differs. Plot Y
+  vs X says it, too.
+* **Slice viewer**: -300 meV typed on an axis in eV was taken as -300 eV. The unit counts now, and one of another quantity is refused.
+* **Calibrate**: typing the very number that the box showed, rounded, as the reference was ignored: up to 5 meV. The box takes a
+  third decimal now.
+* **Undo of an energy calibration** also shifted energies that you had typed since in Change Scaling. They stay now.
+* **Stats** in Interactive XMC(L)D and in the interactive image calculation counted the border where a shifted w2 has no data, in
+  the result only.
+
+Other corrections
+~~~~~~~~~~~~~~~~~
+
+* **From History**: after two datasets made on one console line the macro could start from the wrong file; for data divided by I0
+  from a text file with several columns it stopped, or took another column; for STXM scans and SoftiMAX ptychography maps it
+  asked for the wrong files.
+* **Number boxes** read the minus sign that athina itself writes (−0.32), typed or pasted, and refuse -5 where only positive
+  numbers are allowed, instead of taking 5.
+* **Make stack** says when the layers are only numbered because the parts have energies in other units.
+* **Combine as Complex** takes two images of the same pixels when one has its axes in nm and the other in µm.
+* **Console**: an operation on several waves that refuses one of them changes none; ``Differentiate``, ``Integrate`` and
+  ``Reverse`` take several waves that each have their own ``/D``; ``Smooth/M`` takes an empty wave.
+* **Saved graphs and figures** of 4D data say that their layer is gone also after layers and chunks were swapped.
+* **Scan list**: the start voltage under the images has all its digits. In the Python console a wave shows the ends of its axis
+  as they are, not rounded.
+* **Installed app**: an update that does not start is put aside, and its folder now always goes at once.
+* When there is not enough memory, **Split to folder** leaves no empty folder, and **Convert Angles to k** no waiting cursor.
+
 1.81.0 — 28 December 2026
 -------------------------
 
