@@ -113,8 +113,9 @@ def _al_ka_sensitivity(element, line: str) -> float | None:
 def populations_from_model(
     model: pf.FitModel, source: str, *, photon_energy: float | None = None
 ) -> list[Population]:
-    """One population per fitted line component (steps have no area). A
-    doublet with one of its lines outside the fit range is the other line:
+    """One population per fitted line component (steps have no area). A line
+    whose position lies outside the fit range is left out (its tail there is
+    no measure of it), and a doublet with one such line is the other line:
     the areas are those in the range, in eV whatever the axis is in (a line
     on an axis in keV counted 1000 times less than one in eV)."""
     areas = {
@@ -131,16 +132,19 @@ def populations_from_model(
         lines: tuple[str, ...] = (line,) if line else ()
         name = component.name
         area = areas[component.uid, False]
+        low, high = sorted(model.fit_range)
+        inside = [low <= centre <= high for centre in pf.line_centres(model, component)]
+        if not any(inside):
+            continue
         if component.doublet:
-            low, high = sorted(model.fit_range)
-            first, second = (low <= c <= high for c in pf.line_centres(model, component))
+            first, second = inside
             partner = parse_line(component.partner_name())
             own_level = bool(line and partner and partner[0] == element and partner[1] != line)
             levels = (line, partner[1]) if own_level else _doublet_levels(line)
             if second and not first and levels:  # the partner alone
                 name, lines = component.partner_name(), (levels[1],)
                 area = areas[component.uid, True]
-            elif second or not first:
+            elif second:
                 area += areas[component.uid, True]
                 if own_level:
                     lines = levels  # Fe 2p3/2 and Fe 2p1/2

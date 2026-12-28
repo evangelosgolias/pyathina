@@ -338,6 +338,40 @@ class AppTests(MainWindowTestCase):
         )
         return self.window.experiment.add_profile(wave, name="Au4f", kind="Igor wave")
 
+    def test_the_fits_of_xas_spectra_are_not_counted(self) -> None:
+        # The area of a white line was divided by a photoionisation cross
+        # section: a line of XPS and one of XAS shared the 100 %.
+        item = self.au4f_profile()
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+        fit_window = self.window.peak_fit_windows[0]
+        fit_window.add_element_line("Au", "4f").splitting.value = 3.67
+        fit_window.run_fit()
+        self.window.open_quantify()
+        quantify = self.window.quantify_window
+        self.assertEqual(quantify.table.rowCount(), 1)
+        fit_window.set_axis_mode("xas")  # at once, not only with the next fit
+        self.assertEqual((quantify.fits, quantify.lbl_totals.text()), ([], NO_FITS))
+        fit_window.set_axis_mode("binding")
+        self.assertEqual(quantify.table.rowCount(), 1)
+        fit_window.set_axis_mode("xas")
+        fit_window.run_fit()
+        self.assertEqual((quantify.fits, quantify.lbl_totals.text()), ([], NO_FITS))
+        fit_window.save_fit()
+        fit_window.close()
+        self.app.processEvents()
+        self.assertEqual(quantify.fits, [])  # the saved one, by its record
+        saved, = (i for i in self.window.experiment.items() if saved_fit_record(i) is not None)
+        record = saved_fit_record(saved)
+        self.assertEqual(record.pop("axis"), "xas")
+        # A record made before the axis was in it: by the name of the axis.
+        for name, count in (("Binding energy", 1), ("Photon energy", 0), ("Kinetic energy", 1)):
+            with self.subTest(name=name), mock.patch.object(
+                self.window, "_profile_axis_label", return_value=f"{name} (eV)"
+            ), mock.patch("pyathina.app_peak_fit.saved_fit_record", side_effect=lambda i: record if i is saved else None):
+                self.assertEqual(len(self.window._quantify_fits()), count)
+
     def test_open_and_saved_fits_are_listed_once(self) -> None:
         item = self.au4f_profile()
         self.window.display_experiment_item(item.item_id)

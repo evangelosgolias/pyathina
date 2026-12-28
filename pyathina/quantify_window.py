@@ -55,8 +55,8 @@ HINT = (
     "flux or dwell time of that spectrum. Untick a line to leave it out."
 )
 NO_FITS = (
-    "No fits yet: run a fit in Peak fitting. Every open fit, and every fit "
-    "saved in the Data Browser, is listed here."
+    "No XPS fits yet: run a fit in Peak fitting. Every open one, and every "
+    "one saved in the Data Browser, is listed here."
 )
 
 

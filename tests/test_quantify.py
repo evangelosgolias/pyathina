@@ -136,6 +136,20 @@ class QuantifyTests(unittest.TestCase):
         one = qt.populations_from_model(model_of(plain, fit_range=(700.0, 715.0)), "Fe 2p")[0]
         self.assertEqual(one.lines, ("2p3/2",))
 
+    def test_a_line_outside_the_range_is_left_out(self) -> None:
+        # The tail of O 1s in a V 2p range was divided by its whole σ: 11 % O
+        # in V2O5, for 71 %.
+        for fit_range, names in (
+            ((500.0, 529.0), []),  # only the tail of O 1s, no line of Fe 2p
+            ((500.0, 531.0), ["O 1s (lattice)"]),
+            ((531.0, 706.0), ["O 1s (OH)"]),  # below both lines of Fe 2p
+            ((722.0, 740.0), []),  # above both
+            ((740.0, 500.0), ["Fe 2p3/2", "O 1s (lattice)", "O 1s (OH)"]),
+        ):
+            with self.subTest(fit_range=fit_range):
+                model = model_of(self.fe, self.lattice, self.hydroxide, fit_range=fit_range)
+                self.assertEqual([p.name for p in qt.populations_from_model(model, "fit")], names)
+
     def test_one_line_of_a_doublet_named_by_its_subshell(self) -> None:
         # "Fe 2p" over 2p3/2 alone was divided by σ(2p) = σ(2p3/2) + σ(2p1/2):
         # 2/3 of its amount, 1/3 over the partner alone (hunt of 22 Dec).

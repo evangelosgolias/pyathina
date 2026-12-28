@@ -448,7 +448,9 @@ class PeakFitMixin:
 
     def _quantify_fits(self) -> list[FitEntry]:
         """The fit of every open Peak fitting window that has one, then
-        every fit saved in the experiment that is not one of them. A fit
+        every fit saved in the experiment that is not one of them. Not those
+        of XAS spectra: the area of a white line is absorption, which no
+        photoionisation cross section turns into a number of atoms. A fit
         saved more than once from its window (with another background, say)
         is the one saved last: each of them counted. Fits of other lines, made
         one after the other in one window, all count (_fitted_again)."""
@@ -457,7 +459,7 @@ class PeakFitMixin:
         shown: list[tuple[str, dict]] = []
         for window in list(self.peak_fit_windows):
             result = window.result
-            if result is None:
+            if result is None or window.axis_mode() == "xas":
                 continue
             entries.append(
                 FitEntry(
@@ -474,6 +476,8 @@ class PeakFitMixin:
         saved = [
             (item, record) for item in self.experiment.items()
             if (record := saved_fit_record(item)) is not None
+            # (An older record has no axis: its name tells.)
+            and (record.get("axis") or guess_axis_mode(self._profile_axis_label(item.profile))) != "xas"
         ]
         # The fits of each window (none named in older records): when each was
         # made, and its model; the one an open window shows is the newest.

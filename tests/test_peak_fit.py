@@ -7,6 +7,7 @@ import json
 import math
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -306,6 +307,30 @@ class FitTests(unittest.TestCase):
         # The model handed in is unchanged: the fit returns a copy.
         self.assertIsNone(model.components[0].position.error)
 
+    def test_a_line_away_from_its_start_is_found_in_every_unit(self) -> None:
+        # O 1s, 1 to 2 eV from the table's energy: with heights between 5e3
+        # and 1e6 the fit stopped beside the line, with 13 % of its area.
+        x = np.arange(526.0, 538.0, 0.1)
+        noise = np.random.default_rng(1).normal(0.0, 0.005, x.size)
+        for background, shift in (("linear", 1.0), ("constant", 1.5), ("shirley", 2.0)):
+            line = pf.voigt(x, 531.0 + shift, 1.0, 0.8, 0.3)
+            y = 0.05 + line + noise
+            for unit in (1.0, 5e3, 2e4, 9e5, 1e8):
+                with self.subTest(background=background, unit=unit):
+                    model = pf.FitModel(background=background, fit_range=(526.0, 538.0))
+                    model.components.append(pf.Component(
+                        name="O 1s", shape="voigt", position=pf.Parameter(531.0),
+                        height=pf.Parameter(unit * max(0.05, float(np.interp(531.0, x, y)) - 0.05)),
+                        fwhm_g=pf.Parameter(1.0), fwhm_l=pf.Parameter(0.3),
+                    ))
+                    pf.initialize_background(model, x, y * unit)
+                    result = pf.fit_model(model, x, y * unit)
+                    self.assertTrue(result.success)
+                    found = result.model.components[0]
+                    self.assertAlmostEqual(found.position.value, 531.0 + shift, delta=0.02)
+                    area = pf.component_table(result.model)[0]["area"] / unit
+                    self.assertAlmostEqual(area / pf.trapezoid(x, line), 1.0, delta=0.04)
+
     def test_the_unit_of_the_intensity_does_not_matter(self) -> None:
         # A spectrum in A (1e-10) came back as the fit was started, and one
         # of 1e9 counts with errors of 1e-20 (2026-12-13).
@@ -363,15 +388,51 @@ class FitTests(unittest.TestCase):
                 self.assertFalse(metal.position.fixed or metal.fwhm_g.fixed or oxide.height.fixed)
                 self.assertTrue(metal.splitting.fixed and metal.ratio.fixed)
 
+    def test_a_slightly_smaller_sum_of_squares_does_not_take_the_fit_from_too_low_heights(self) -> None:
+        # Of 1200 made-up templates 20 times too low, three ended with their
+        # lines exchanged, at a sum of squares 1 to 4 % below that of the right
+        # fit: within what the noise makes of it (two lines, 200 points).
+        class Fit:
+            def __init__(self, r_squared: float) -> None:
+                self.r_squared = r_squared
+
+        model, start = pf.FitModel(), pf.FitModel()
+        for own, taken in ((0.9902, start), (0.9950, model)):  # 2 % smaller, half
+            fits = {id(model): Fit(own), id(start): Fit(0.99)}
+            with patch.object(pf, "fit_model", side_effect=lambda given, *_x, **_limits: fits[id(given)]), patch.object(
+                pf, "_at_the_height_of_the_data", return_value=start
+            ):
+                self.assertIs(pf.fit_spectrum(model, [], []), fits[id(taken)])
+
     def test_a_right_fit_that_takes_long_is_kept(self) -> None:
-        # The fit from the model's own heights finds both lines, in some 900
-        # steps. Cut at 400 it was worse than the one from the data's heights,
-        # which says converged with the shoulder in the wrong place.
+        # A template 20 times too low and 0.2 eV off: 1.80.3 found both lines,
+        # in some 900 steps, but not in every unit. With the heights fitted
+        # first the shoulder started at 0, and was lost.
         x = np.linspace(80.0, 95.0, 201)
-        y = 25.0 * (0.2 + pf.gaussian(x, 85.0, 1.0, 0.9) + pf.gaussian(x, 86.12, 0.09, 0.9))
+        for unit in (1e-9, 0.04, 1.0, 30.0, 1e4):
+            for place, share in ((86.12, 0.09), (86.05, 0.07), (86.3, 0.08)):
+                y = 25.0 * unit * (0.2 + pf.gaussian(x, 85.0, 1.0, 0.9) + pf.gaussian(x, place, share, 0.9))
+                model = pf.FitModel(background="linear")
+                model.offset.value = 0.2 * unit
+                for position, height, width in ((85.21, 1.24, 1.05), (85.89, 0.106, 0.84)):
+                    model.components.append(pf.Component(
+                        shape="gaussian", position=pf.Parameter(position), height=pf.Parameter(height * unit),
+                        fwhm_g=pf.Parameter(width),
+                    ))
+                with self.subTest(unit=unit, place=place):
+                    result = pf.fit_spectrum(model, x, y)
+                    self.assertGreaterEqual(result.r_squared, pf.fit_model(model, x, y).r_squared - 1e-9)
+                    positions = [component.position.value for component in result.model.components]
+                    np.testing.assert_allclose(positions, [85.0, place], atol=0.01)
+
+    def test_the_better_of_the_two_starts_is_kept(self) -> None:
+        # The fit from the model's own heights finds both lines; the one from
+        # the data's heights says converged with the shoulder at 93.4.
+        x = np.linspace(80.0, 95.0, 201)
+        y = 25.0 * (0.2 + pf.gaussian(x, 85.0, 1.0, 0.9) + pf.gaussian(x, 86.17, 0.17, 0.9))
         model = pf.FitModel(background="linear")
         model.offset.value = 0.2
-        for position, height, width in ((85.21, 1.24, 1.05), (85.89, 0.106, 0.84)):
+        for position, height, width in ((85.23, 1.26, 0.85), (86.0, 0.21, 0.92)):
             model.components.append(pf.Component(
                 shape="gaussian", position=pf.Parameter(position), height=pf.Parameter(height),
                 fwhm_g=pf.Parameter(width),
@@ -379,7 +440,41 @@ class FitTests(unittest.TestCase):
         result = pf.fit_spectrum(model, x, y)
         self.assertGreaterEqual(result.r_squared, pf.fit_model(model, x, y).r_squared - 1e-9)
         positions = [component.position.value for component in result.model.components]
-        np.testing.assert_allclose(positions, [85.0, 86.12], atol=0.01)
+        np.testing.assert_allclose(positions, [85.0, 86.17], atol=0.01)
+
+    def test_the_lines_of_a_template_keep_their_places(self) -> None:
+        # From heights far below the data's the two lines could change places:
+        # as good a fit, with the name of each at the other.
+        x = np.linspace(80.0, 95.0, 201)
+        random = np.random.default_rng(1)
+        for number in range(40):
+            apart, second = random.uniform(1.2, 2.0), random.uniform(0.3, 0.9)
+            y = pf.gaussian(x, 85.0, 1.0, 0.9) + pf.gaussian(x, 85.0 + apart, second, 0.9)
+            y = 100.0 * (0.2 + y + random.normal(0.0, 0.004, x.size))
+            model = pf.FitModel(background="linear")
+            model.offset.value = 0.2
+            for position, height in ((85.0, 1.0), (85.0 + apart, second)):
+                model.components.append(pf.Component(
+                    shape="gaussian", position=pf.Parameter(position + random.uniform(-0.25, 0.25)),
+                    height=pf.Parameter(height * random.uniform(0.7, 1.3)), fwhm_g=pf.Parameter(1.0),
+                ))
+            with self.subTest(number=number):
+                fitted = pf.fit_spectrum(model, x, y).model
+                positions = [component.position.value for component in fitted.components]
+                np.testing.assert_allclose(positions, [85.0, 85.0 + apart], atol=0.05)
+
+    def test_what_cannot_be_fitted_is_said_in_words(self) -> None:
+        # A range without points of the spectrum (another member of a set), and
+        # edge steps not placed yet: the fit from the data's heights was tried
+        # first, and failed on them with an error of its own.
+        x, y, model = self._two_states(4.0)
+        model.fit_range = (200.0, 210.0)
+        with self.assertRaisesRegex(ValueError, "fewer than three points"):
+            pf.fit_spectrum(model, x, y)
+        x, y, model = self._two_states(4.0)
+        model.background = "edge_steps"
+        with self.assertRaisesRegex(ValueError, "Place the edge-step points first"):
+            pf.fit_spectrum(model, x, y)
 
     def test_a_model_of_the_data_s_intensity_is_fitted_as_it_is(self) -> None:
         for scale in (0.6, 1.0, 1.9):
@@ -1481,6 +1576,65 @@ class PeakFitWindowTests(unittest.TestCase):
         window.undo()  # one step
         np.testing.assert_array_equal(window._y, before)
         self.assertEqual(window.model.components, [])
+
+
+    def test_handles_and_names_on_log_axes(self) -> None:
+        # They were put at the value itself, 1020 for one: the axis went to
+        # 1e300, and a line let go at 3 became 0.5 high.
+        x = np.linspace(280.0, 295.0, 301)
+        window = PeakFitWindow(
+            x, 1000.0 * (0.02 + np.exp(-((x - 285.0) ** 2))), source_name="C 1s", x_label="Binding energy (eV)"
+        )
+        window.show()
+        window.set_background("constant")
+        line = window.add_component("gaussian")
+        line.position.value, line.height.value = 285.0, 1000.0
+        window.refresh()
+        handle, ctrl = window._handles[line.uid], window.plot.getPlotItem().ctrl
+        base = float(window._evaluation.background[0])
+        name = window._line_items[0][2]
+        for log_x, log_y in ((False, False), (False, True), (True, True), (False, False)):
+            with self.subTest(log_x=log_x, log_y=log_y):
+                ctrl.logXCheck.setChecked(log_x)
+                ctrl.logYCheck.setChecked(log_y)
+                line.position.value, line.height.value = 285.0, 1000.0
+                window.refresh()
+                place = [np.log10(285.0) if log_x else 285.0, np.log10(base + 1000.0) if log_y else base + 1000.0]
+                np.testing.assert_allclose(tuple(handle.pos()), place)
+                np.testing.assert_allclose((name.pos().x(), name.pos().y()), place, rtol=1e-3)
+                # Let go at 286 eV, 500 on the axes.
+                handle.setPos(np.log10(286.0) if log_x else 286.0, np.log10(500.0) if log_y else 500.0)
+                self.assertAlmostEqual(line.position.value, 286.0)
+                self.assertAlmostEqual(line.height.value, 500.0 - base)
+        # They follow at once when Log Y is turned on, and one below 0, which
+        # has no place on the axis, is not seen.
+        ctrl.logYCheck.setChecked(True)
+        end = time.monotonic() + 5.0
+        while handle.pos().y() > 10.0 and time.monotonic() < end:
+            self.app.processEvents()
+        self.assertAlmostEqual(handle.pos().y(), np.log10(500.0))
+        line.height.value = -2.0 * base
+        window.refresh()
+        self.assertFalse(handle.isVisible())
+        ctrl.logYCheck.setChecked(False)
+        window.refresh()
+        self.assertTrue(handle.isVisible())
+        self.assertAlmostEqual(handle.pos().y(), -base)
+
+    def test_edge_handles_on_a_log_axis(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, 1000.0 * mu, source_name="Fe", x_label="Photon energy (eV)")
+        window.show()
+        window.set_background("edge_steps")
+        points = list(window.model.edge_steps.points())
+        heights = pf.background_curve(window.model, np.asarray(points))
+        window.plot.getPlotItem().ctrl.logYCheck.setChecked(True)
+        window.refresh()
+        shown = [handle for handle in window._edge_handles if handle.isVisible()]
+        placed = {float(x): float(y) for x, y in zip(points, heights) if y > 0}
+        self.assertEqual(len(shown), len(placed))
+        for handle in shown:
+            self.assertAlmostEqual(10.0 ** handle.pos().y() / placed[float(handle.pos().x())], 1.0)
 
 
 class PeakFitAppTests(MainWindowTestCase):

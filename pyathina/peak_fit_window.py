@@ -73,7 +73,7 @@ from pyathina.edge_steps_editor import (
 )
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
-from pyathina.info_cursor import from_view, log_axes
+from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.formatting import axis_unit
 from pyathina.graph_axis import look_axes
@@ -1000,6 +1000,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self.residual_plot.setMaximumHeight(200)
         for view in (self.plot, self.residual_plot):
             view.getAxis("left").enableAutoSIPrefix(False)
+        self._log_watcher = LogModeWatcher(self.plot.getPlotItem(), self._schedule_refresh)
         self.look = GraphLook(self, self.plot.getPlotItem(), legend=legend, legend_usual=lambda: False)
         self.residual_look = GraphLook(self, self.residual_plot.getPlotItem(), shares_x=self.look)
 
@@ -1324,6 +1325,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 card.refresh()
         self._apply_axis_mode(mode)
         self._model_edited()
+        self.fit_changed.emit()  # Quantify lists no fit of an XAS spectrum
 
     def _show_axis_mode(self, mode: str) -> None:
         """The Axis box, the axis direction and the XAS controls for
@@ -1616,7 +1618,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if not self._handle_drag_saved:
             self._snapshot()
             self._handle_drag_saved = True
-        self._move_edge_point(rows.index(row), float(handle.pos().x()))
+        log_x, _log_y = log_axes(self.plot.getPlotItem())
+        self._move_edge_point(rows.index(row), from_view(handle.pos().x(), log_x))
 
     def _edge_setting_edited(self, name: str, value) -> None:
         steps = self.model.edge_steps
@@ -2595,7 +2598,6 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             self._line_items, evaluation.lines
         ):
             curve_item.setData(x_fit, evaluation.background + curve)
-            label.setText(name)
             step = steps.get(uid)
             if step is not None:
                 # A step's name sits on its top, just after its middle.
@@ -2606,16 +2608,28 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 top = min(top + max(1, x_fit.size // 40), x_fit.size - 1)
             else:
                 top = int(np.argmax(np.abs(curve)))
-            label.setPos(float(x_fit[top]), float(evaluation.background[top] + curve[top]))
+            on_top = self._put(label, x_fit[top], evaluation.background[top] + curve[top])
+            label.setText(name if on_top else "")
         self._show_names()
         self._place_handles(x_fit, evaluation)
         self._fill_table()
         self._refresh_background_rows()
 
+    def _put(self, item, x: float, y: float) -> bool:
+        """Put a handle or a name where the graph shows these values. False:
+        nowhere (a log axis has no place for 0 and below)."""
+        log_x, log_y = log_axes(self.plot.getPlotItem())
+        place = to_view(x, log_x), to_view(y, log_y)
+        if not np.all(np.isfinite(place)):
+            return False
+        item.setPos(*place)
+        return True
+
     def _place_edge_handles(self) -> None:
         """The handles of the edge-steps points, on the steps."""
         rows = self._edge_rows() if pf.edge_steps_ready(self.model) else []
         steps = self.model.edge_steps
+        shown = set()
         self._moving_handles = True
         try:
             if rows:
@@ -2623,11 +2637,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 heights = pf.background_curve(self.model, np.asarray(steps.points()))
                 for row, x, y in zip(rows, steps.points(), heights):
                     handle = self._edge_handles[row]
-                    handle.setPos(float(x), float(y))
+                    if self._put(handle, x, y):
+                        shown.add(row)
                     if ROWS[row][0] == "edge":
                         handle.setLabel(names[row], label_options("edge"))
             for row, handle in enumerate(self._edge_handles):
-                handle.setVisible(row in rows)
+                handle.setVisible(row in shown)
         finally:
             self._moving_handles = False
 
@@ -2642,7 +2657,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 base = float(np.interp(position, x_fit, evaluation.background))
                 height = float(pf.value(self.model, component, "height"))
                 y = base + (height / 2.0 if component.is_step else height)
-                handle.setPos(position, y)
+                handle.setVisible(self._put(handle, position, y))
         finally:
             self._moving_handles = False
 
@@ -2660,11 +2675,13 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             self._snapshot()
             self._handle_drag_saved = True
         point = handle.pos()
+        log_x, log_y = log_axes(self.plot.getPlotItem())
+        x, y = from_view(point.x(), log_x), from_view(point.y(), log_y)
         if not component.position.fixed:
-            component.position.value = float(point.x())
+            component.position.value = x
         if not component.height.fixed:
-            base = float(np.interp(float(point.x()), evaluation.x, evaluation.background))
-            rise = float(point.y()) - base
+            base = float(np.interp(x, evaluation.x, evaluation.background))
+            rise = y - base
             component.height.value = 2.0 * rise if component.is_step else rise
         card = self.cards.get(uid)
         if card is not None:
@@ -2851,6 +2868,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             self.result, source=self.source_name, normalization=self._normalization
         )
         record["fit_id"] = self.fit_key()
+        record["axis"] = self.axis_mode()
         if self.photon_energy is not None:
             record["photon_energy"] = self.photon_energy
         if self._energy_shift:

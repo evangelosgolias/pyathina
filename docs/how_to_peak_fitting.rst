@@ -413,7 +413,8 @@ saved again from the same window, with another background say, is listed as
 it was saved last; the fits of other lines of a survey spectrum, made one
 after the other in one window, are all listed, and a line that was fitted there
 again counts once. The window follows the fits as they are run, saved, closed
-or removed.
+or removed. Fits with **Axis** on XAS are not listed: no cross section here
+turns the area of a white line into a number of atoms.
 
 One row per fitted line (a doublet's two lines are one row); the element
 and the level come from the name of the component ("Fe 2p3/2", "O 1s
