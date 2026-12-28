@@ -384,6 +384,7 @@ class PlatformTests(LauncherTestCase):
         with mock.patch.object(launcher, "WINDOWS", True), \
                 mock.patch.object(sys, "argv", [str(program), "--some", "argument"]), \
                 mock.patch("subprocess.call", call):
+            launcher.put_aside(self.updates, mock.Mock(folder=self.updates / "1.11.0-a"))
             with self.assertRaises(SystemExit) as stopped:
                 launcher.start_again()
         self.assertEqual(stopped.exception.code, 7)
@@ -580,7 +581,8 @@ class StartTests(LauncherTestCase):
             self.start(),
             "started 1.10.0 running= failed=athina 1.11.0: ImportError: a module is missing",
         )
-        # Forgotten, and its folder removed when athina started again.
+        # Forgotten, and its folder removed when athina started again. (On the
+        # Mac the lock on it outlasted the first program now and then.)
         self.assertEqual(self.names(), {launcher.LOCK_FILE})
         self.assertEqual(self.start(), "started 1.10.0 running= failed=")
 

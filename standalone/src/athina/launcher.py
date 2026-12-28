@@ -449,7 +449,9 @@ def start(updates: Path | None = None) -> int:
 
 def put_aside(updates: Path, update: Update) -> None:
     """Forget ``update`` (it did not start); its folder goes at the next
-    tidy."""
+    tidy: that of the athina started now, so it is no longer in use. (Left to
+    the system, the lock could outlast this program by some 50 ms on the Mac.)"""
+    release_in_use()
     record = read_record(updates)
     if record is not None and record.get("folder") == update.folder.name:
         try:
@@ -483,9 +485,7 @@ def start_again() -> None:
     if WINDOWS:
         import subprocess
 
-        # Windows replaces no program: this one waits while the new one
-        # runs, no longer holding the update it put aside.
-        release_in_use()
+        # Windows replaces no program: this one waits while the new one runs.
         raise SystemExit(subprocess.call(arguments))
     os.execv(program, arguments)
 
