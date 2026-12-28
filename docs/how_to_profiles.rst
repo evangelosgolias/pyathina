@@ -68,8 +68,8 @@ Each result is a new saved profile; the original stays as it is.
 Plot one curve against another
 ------------------------------
 
-Select two curves of the same number of points in the Data Browser, right-click and
-choose **Plot Y vs X**: it offers both ways round, ``signal vs field`` and
+Select two curves of the same number of points in the Data Browser and choose **Graph >
+Plot Y vs X…**, or right-click > **Plot Y vs X**: both offer both ways round, ``signal vs field`` and
 ``field vs signal``. The values of the second one become the x axis, also in
 uneven steps or going back and forth, as in a field loop. The result is a curve
 of its own, ``signal_vs_field``: fits, exports, saved graphs and figures take it

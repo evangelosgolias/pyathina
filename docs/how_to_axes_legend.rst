@@ -25,14 +25,14 @@ What to do with the mouse
    * - To
      - Do this
    * - Set the range, ticks and numbers of an axis
-     - **Double-click its numbers**, or right-click > **Axis…**
+     - **Double-click its numbers**, or **Graph > Axes…**, or right-click > **Axis…**
    * - Change the title of an axis
      - **Double-click it** and type. Return or a click elsewhere takes it, Esc does not. Nothing typed brings the
        automatic title back.
    * - Rename a curve in the legend
      - **Double-click its name** and type
    * - Show or hide the legend, also of one curve
-     - **Right-click** > **Legend**
+     - **Graph > Legend**, or right-click > **Legend**
    * - Move the legend
      - **Drag** it
    * - Change the color, line or symbols of a curve
@@ -196,7 +196,7 @@ What is kept
 * **Save Experiment** keeps the look and the drawing of every open window of a profile, and the look of the axes of every
   open image. (What you draw on an image is kept with the dataset.)
 * **Closing the window ends its look.** Opened again, the graph is as new. To keep it, leave the window open, or put it in
-  a figure (**View > New Figure**), which keeps its look. An image can also be kept as a :ref:`saved graph
+  a figure (**Graph > New Figure**), which keeps its look. An image can also be kept as a :ref:`saved graph
   <saved-graphs>`.
 * **Save default** is kept on this computer, for all experiments.
 
@@ -216,5 +216,5 @@ With **File > Open Example Experiment**:
    **Range** 1500 to 4500, **Ticks every** 1000, and the rest as before.
 4. **The peaks.** Press **⌘T**, choose the text tool, click beside the first peak and type ``L_{3}``, then ``L_{2}`` at the
    second. Press **Done**.
-5. **The figure.** **View > New Figure** takes the windows that are open; untick the image under **Panels ▾** if you want
+5. **The figure.** **Graph > New Figure** takes the windows that are open; untick the image under **Panels ▾** if you want
    the graph alone. Choose the journal and the width, then **Export…**

@@ -45,7 +45,7 @@ appear under the toolbar while ``Hist`` is on):
 
 Save graph (the disk icon before the ``Active`` badge)
    Keep the window as it is under a name: color table, zoom and pan,
-   display range, layer, drawing, size and place. **Window > Saved Graphs**
+   display range, layer, drawing, size and place. **Graph > Saved Graphs**
    opens it again as it was (:ref:`saved-graphs`).
 
 A new image window opens with square pixels and fitted to its image (when X
@@ -262,7 +262,7 @@ linked window. The badge at the right end of the toolbar shows the link:
 Overlay: two images on each other
 ---------------------------------
 
-**View > Overlay**, or **Overlay** in the Explore tab, lays two images on each
+**Graph > Overlay**, or **Overlay** in the Explore tab, lays two images on each
 other: two edges, two layers of one stack, an image before and after a step.
 The first two images selected in the Data Browser are filled in, else the image
 in front. Nothing in this window changes a dataset or its contrast.
@@ -332,7 +332,7 @@ Drift tab moves another stack by the same shift.
 Stitch Images: one large map of neighbouring regions
 ----------------------------------------------------
 
-**View > Stitch Images**, or **Stitch Images** in the Explore tab, joins images
+**Image > Stitch Images**, or **Stitch Images** in the Explore tab, joins images
 of neighbouring regions into one map. Select the images in the Data Browser
 first, two or more, or one stack whose layers are the pieces. Of a piece that is
 itself a stack you get the layer that its window shows.

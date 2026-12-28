@@ -1,7 +1,7 @@
-"""The subject menus of the menu bar, between Edit and Window: View, Image and
-Analysis; and the two menus of the data under Edit. (14 menus became 7 on
-2026-12-27, by the user's order: Data went under Edit, Drift and Profiles under
-Image, Magnetism and STXM under Analysis, and Scripts under Window.)
+"""The subject menus of the menu bar, between Edit and Window: Data, Image,
+Profiles, Analysis and Graph. (The user's choice of 2026-12-28. 14 menus had
+become 7 the day before, and things were hard to find in them: what is used
+every day is at most one submenu deep, XMC(L)D as well.)
 
 Every entry is one of three kinds, so a menu and a panel always do the same:
 
@@ -75,14 +75,15 @@ class Sub:
     prefix: bool = False
 
 
-FIGURES = "figures"  # View > Figures (app_figures): those of the experiment
+FIGURES = "figures"  # Graph > Figures (app_figures): those of the experiment
+SAVED_GRAPHS = "saved graphs"  # Graph > Saved Graphs (app_saved_graphs), the same
 _P = "processing."
 _WAVES = "processing.waves_buttons."
 _BAR = "one_d_operations.operations_bar."
 
-# Edit, between Redo and Preferences: Igor's Data menu.
-EDIT_ENTRIES: tuple = (
-    Sub("Make and Edit Data", (
+SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
+    # Igor's Data menu, and athina's 4D data.
+    ("Data", (
         Button(_WAVES + "make", "Make…"),
         Button(_WAVES + "duplicate", "Duplicate…"),
         Button(_WAVES + "concatenate", "Concatenate…"),
@@ -96,48 +97,25 @@ EDIT_ENTRIES: tuple = (
         Button(_WAVES + "compose", "Compose Expression…"),
         Button(_WAVES + "unwrap", "Unwrap…"),
         None,
-        Button(_WAVES + "rename", "Rename…"),
-        Button(_WAVES + "kill", "Kill…"),
-    )),
-    Sub("Scaling, Angles to k", (
         Button(_WAVES + "scaling", "Change Scaling…"),
         Cmd("convert_angles_to_k", "Convert Angles to k…"),
-    )),
-)
-
-SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
-    ("View", (
-        Sub("Display Settings", (
-            Cmd("save_view", "Save View"),
-            Cmd("apply_view", "Apply View"),
-            None,
-            Cmd("save_display_defaults", "Grab Display Range"),
-            Cmd("apply_display_settings", "Apply Display Settings"),
-            None,
-            Cmd("square_image", "Square Image"),
-        )),
-        Cmd("range_panel", "Contrast Panel"),
-        Cmd("info_cursor", "Info Cursor"),
-        Cmd("drawing_tools", "Drawing Tools"),
         None,
-        Cmd("linked_view", "Linked View", checkable=True),
-        Cmd("overlay", "Overlay"),
-        Cmd("stitch_images", "Stitch Images"),
-        Cmd("rgb_composite", "RGB Composite…"),
-        Cmd("slice_viewer", "Slice Viewer"),
+        Button(_WAVES + "rename", "Rename…"),
+        Button(_WAVES + "kill", "Kill…"),
         None,
-        Cmd("new_figure", "New Figure"),
-        FIGURES,
-        Sub("Measure", (
-            Button(_P + "btn_measure_distance", "Distance"),
-            Button(_P + "btn_measure_angle", "Angle"),
-            Button(_P + "btn_mark_distance", "Mark Distance"),
-            Button(_P + "btn_mark_angle", "Mark Angle"),
+        Sub("4D Data", (
+            Cmd("chunks_swap", "Swap z ↔ t"),
+            Cmd("chunks_average", "Average Chunks"),
+            Cmd("chunks_sum", "Sum Chunks"),
             None,
-            Button(_P + "btn_edit_measurement_markings", "Edit Marks"),
-            Button(_P + "btn_clear_measurement_markings", "Clear Marks"),
+            Cmd("chunks_extract", "Extract Chunks…"),
+            Cmd("chunks_split", "Split Chunks to Folder"),
+            Cmd("chunks_remove", "Remove Chunks…"),
             None,
-            Button(_P + "btn_set_measurement_scale", "Set Scale…"),
+            Cmd("chunks_t_profile", "t Profile"),
+            Cmd("chunks_tz_map", "t–z Map"),
+            None,
+            Cmd("chunks_combine", "Combine Stacks → 4D"),
         ), prefix=True),
     )),
     ("Image", (
@@ -200,24 +178,6 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             Cmd("complex_phase_ramp", "Remove Phase Ramp…"),
             Cmd("complex_combine", "Combine as Complex…"),
         ), prefix=True),
-        Sub("Profiles", (
-            Cmd("z_profile", "Z-profile"),
-            Cmd("line_profile", "Line Profile"),
-            Cmd("line_slice", "Plane Profile"),
-            Cmd("xps_profile", "XPS Profile"),
-            Cmd("xps_from_saved_settings", "XPS Profiles from Saved Settings"),
-            Cmd("saved_profiles_overview", "Saved Profiles of This Image"),
-            None,
-            Sub("Draw ROI", (
-                Button(_P + "btn_draw_line", "Line"),
-                Button(_P + "btn_draw_rectangle", "Rectangle"),
-                Button(_P + "btn_draw_circle", "Circle"),
-                Button(_P + "btn_draw_ellipse", "Ellipse"),
-                Button(_P + "btn_draw_polygon", "Polygon"),
-                None,
-                Button(_P + "btn_draw_clear", "Clear"),
-            ), prefix=True),
-        )),
         None,
         Cmd("copy_active_image", "Make Copy"),
         # Without its key: A averages at once, and in the Mac's menu bar the
@@ -229,10 +189,53 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Button(_P + "btn_image_calculation", "Calculate…"),
         Button(_P + "btn_interactive_image_calculation", "Interactive Calculation…"),
         None,
+        Cmd("stitch_images", "Stitch Images"),
+        Cmd("rgb_composite", "RGB Composite…"),
+        None,
         Cmd("repeat_processing", "Repeat Processing…"),
         Cmd("restore_drift_backup", "Restore from Backup"),
     )),
+    ("Profiles", (
+        Cmd("z_profile", "Z-profile"),
+        Cmd("line_profile", "Line Profile"),
+        Cmd("line_slice", "Plane Profile"),
+        Cmd("xps_profile", "XPS Profile"),
+        Cmd("xps_from_saved_settings", "XPS Profiles from Saved Settings"),
+        Cmd("saved_profiles_overview", "Saved Profiles of This Image"),
+        None,
+        Sub("Draw ROI", (
+            Button(_P + "btn_draw_line", "Line"),
+            Button(_P + "btn_draw_rectangle", "Rectangle"),
+            Button(_P + "btn_draw_circle", "Circle"),
+            Button(_P + "btn_draw_ellipse", "Ellipse"),
+            Button(_P + "btn_draw_polygon", "Polygon"),
+            None,
+            Button(_P + "btn_draw_clear", "Clear"),
+        ), prefix=True),
+    )),
     ("Analysis", (
+        Sub("Magnetism", (
+            Cmd("xmcd", "XMC(L)D"),
+            Cmd("interactive_xmcd", "Interactive XMC(L)D…"),
+            Button(_P + "btn_split_stack_xmcd", "Split Stack", name="XMC(L)D: Split Stack"),
+            Button(_P + "btn_random_sample_xmcd", "Random Sample", name="XMC(L)D: Random Sample"),
+            Button(_P + "btn_xmcd_combinations", "Combinations", name="XMC(L)D: Combinations"),
+            Button(_P + "btn_toggle_comb_metadata", "Pair Labels", name="XMC(L)D: Pair Labels"),
+            None,
+            Cmd("sum_rules", "XMCD Sum Rules…"),
+            Cmd("inspect_moment_maps", "Inspect Moment Maps"),
+            None,
+            Cmd("xmld", "Fit XMLD Map…"),
+            Button(_P + "btn_inspect_xmld", "Inspect XMLD Fit"),
+            Cmd("magnetization_map", "Magnetization Map…"),
+            None,
+            Sub("Domains", (
+                Cmd("domain_segmentation", "Segment Domains…"),
+                Cmd("domain_polar", "Domain Polar Plot…"),
+                Cmd("angle_histogram", "Angle Histogram"),
+                Cmd("arrow_map", "Arrow Map…"),
+            )),
+        )),
         Sub("Spectra", (
             Button(_BAR + "btn_formula", "Expression…"),
             Button(_BAR + "btn_normalize_average", "Mean = 1"),
@@ -248,6 +251,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
                 "One wide spectrum from spectra whose energies overlap: those selected in the Data Browser, or "
                 "the layers of the XPS profile in front.")),
         ), prefix=True),
+        None,
         Cmd("peak_fit", "Peak Fitting…"),
         Cmd("quantify", "Quantify…"),
         Cmd("xps_reference", "Photoemission Database…"),
@@ -259,30 +263,6 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             "Thresholding, watershed separation and calibrated particle "
             "measurements. Uses the front image window, or the Data Browser selection.")),
         None,
-        Sub("Magnetism", (
-            Sub("XMC(L)D", (
-                Cmd("xmcd", "XMC(L)D"),
-                Cmd("interactive_xmcd", "Interactive XMC(L)D…"),
-                None,
-                Button(_P + "btn_split_stack_xmcd", "Split Stack"),
-                Button(_P + "btn_random_sample_xmcd", "Random Sample"),
-                Button(_P + "btn_xmcd_combinations", "Combinations"),
-                Button(_P + "btn_toggle_comb_metadata", "Pair Labels"),
-            ), prefix=True),
-            Cmd("sum_rules", "XMCD Sum Rules…"),
-            Cmd("inspect_moment_maps", "Inspect Moment Maps"),
-            None,
-            Cmd("xmld", "Fit XMLD Map…"),
-            Button(_P + "btn_inspect_xmld", "Inspect XMLD Fit"),
-            Cmd("magnetization_map", "Magnetization Map…"),
-            None,
-            Sub("Domains", (
-                Cmd("domain_segmentation", "Segment Domains…"),
-                Cmd("domain_polar", "Domain Polar Plot…"),
-                Cmd("angle_histogram", "Angle Histogram"),
-                Cmd("arrow_map", "Arrow Map…"),
-            )),
-        )),
         Sub("STXM", (
             Cmd("stxm_od", "Calculate OD"),
             Cmd("stxm_map", "Make Element Map"),
@@ -291,20 +271,48 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             Cmd("stxm_spectrum", "OD Spectrum"),
             Button(_P + "btn_stxm_composite", "RGB Composite…"),
         )),
-        Sub("4D Data", (
-            Cmd("chunks_swap", "Swap z ↔ t"),
-            Cmd("chunks_average", "Average Chunks"),
-            Cmd("chunks_sum", "Sum Chunks"),
+    )),
+    ("Graph", (
+        Cmd("plot_y_vs_x", "Plot Y vs X…"),
+        None,
+        Cmd("graph_axes", "Axes…"),
+        Cmd("graph_legend", "Legend", checkable=True),
+        None,
+        Cmd("range_panel", "Contrast Panel"),
+        Sub("Display Settings", (
+            Cmd("save_view", "Save View"),
+            Cmd("apply_view", "Apply View"),
             None,
-            Cmd("chunks_extract", "Extract Chunks…"),
-            Cmd("chunks_split", "Split Chunks to Folder"),
-            Cmd("chunks_remove", "Remove Chunks…"),
+            Cmd("save_display_defaults", "Grab Display Range"),
+            Cmd("apply_display_settings", "Apply Display Settings"),
             None,
-            Cmd("chunks_t_profile", "t Profile"),
-            Cmd("chunks_tz_map", "t–z Map"),
+            Cmd("square_image", "Square Image"),
+        )),
+        None,
+        Cmd("info_cursor", "Info Cursor"),
+        Cmd("drawing_tools", "Drawing Tools"),
+        Sub("Measure", (
+            Button(_P + "btn_measure_distance", "Distance"),
+            Button(_P + "btn_measure_angle", "Angle"),
+            Button(_P + "btn_mark_distance", "Mark Distance"),
+            Button(_P + "btn_mark_angle", "Mark Angle"),
             None,
-            Cmd("chunks_combine", "Combine Stacks → 4D"),
+            Button(_P + "btn_edit_measurement_markings", "Edit Marks"),
+            Button(_P + "btn_clear_measurement_markings", "Clear Marks"),
+            None,
+            Button(_P + "btn_set_measurement_scale", "Set Scale…"),
         ), prefix=True),
+        None,
+        Cmd("linked_view", "Linked View", checkable=True),
+        Cmd("overlay", "Overlay"),
+        Cmd("slice_viewer", "Slice Viewer"),
+        None,
+        Cmd("new_figure", "New Figure"),
+        FIGURES,
+        None,
+        Cmd("duplicate_graph", "Duplicate Graph"),
+        Cmd("save_graph", "Save Graph…"),
+        SAVED_GRAPHS,
     )),
 )
 
@@ -343,10 +351,10 @@ PANELS_MENU: tuple[tuple[str, str], ...] = (
 
 def places():
     """(entry, its menu as "Image > Filters", the name of its submenu if that
-    goes before its own, or "") of every command of the subject menus, of
-    Edit's menus of the data, and of the drift panel's manual steps. The
-    commands an entry asks for have that entry as their place."""
-    for title, entries in (("Edit", EDIT_ENTRIES), *SUBJECT_MENUS, *PANEL_COMMANDS):
+    goes before its own, or "") of every command of the subject menus and of
+    the drift panel's manual steps. The commands an entry asks for have that
+    entry as their place."""
+    for title, entries in (*SUBJECT_MENUS, *PANEL_COMMANDS):
         yield from _places(entries, title, "")
 
 
@@ -356,7 +364,7 @@ def _places(entries, place: str, group: str):
             yield from _places(entry.entries, f"{place} > {entry.text}", entry.text if entry.prefix else "")
         elif isinstance(entry, Ask):
             yield from _places(entry.of, f"{place} > {entry.text}", group)
-        elif entry is not None and entry != FIGURES:
+        elif entry not in (None, FIGURES, SAVED_GRAPHS):
             yield entry, place, group
 
 
@@ -399,6 +407,8 @@ class SubjectMenusMixin:
                 menu.addSeparator()
             elif entry == FIGURES:
                 self._create_figures_menu(menu)
+            elif entry == SAVED_GRAPHS:
+                self._create_saved_graphs_menu(menu)
             elif isinstance(entry, Sub):
                 submenu = self._add_submenu(menu, entry.text)
                 self._add_subject_entries(submenu, entry.entries)
@@ -494,10 +504,11 @@ class SubjectMenusMixin:
                     action.setChecked(button.isChecked())
             elif isinstance(entry, Ask):
                 action.setEnabled(any(self._subject_entry_applies(one) for one in entry.of))
-        linked = self.subject_actions.get("linked_view")
-        if linked is not None:
-            linked.setChecked(self._active_view_is_linked())
+        for command_id, is_on in (("linked_view", self._active_view_is_linked), ("graph_legend", self._legend_is_shown)):
+            if command_id in self.subject_actions:
+                self.subject_actions[command_id].setChecked(is_on())
         self._refresh_figures_menu()
+        self._refresh_saved_graphs_menu()
 
     def _create_panels_menu(self, window_menu: QMenu) -> None:
         """Window > Panels: the panels, each of which holds buttons for the

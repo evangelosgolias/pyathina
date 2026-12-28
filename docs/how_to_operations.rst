@@ -795,7 +795,7 @@ Processing operations
 4D data processing
 ------------------
 
-Opened with **Window > Panels > 4D Data Processing**; its commands are also in **Analysis > 4D Data**. It acts on the 4D dataset in
+Opened with **Window > Panels > 4D Data Processing**; its commands are also in **Data > 4D Data**. It acts on the 4D dataset in
 the front image window (:doc:`basics/four_d`); the processing operations above
 work on the chunk shown, or on every chunk with **All chunks** in the image
 window, which the experiment file keeps. Every chunk is worked on in the
@@ -1106,8 +1106,8 @@ More: :doc:`how_to_stxm`.
 Make/Edit data
 --------------
 
-Igor Pro's **Data** menu for athina's datasets ("waves"), also in **Edit > Make and
-Edit Data** and **Edit > Scaling, Angles to k**: 1D waves are
+Igor Pro's **Data** menu for athina's datasets ("waves"), also in the menu
+**Data**: 1D waves are
 profiles, 2D waves images, 3D waves stacks and 4D waves stacks of chunks,
 with rows, columns, layers and chunks along x, y, z and t, as in the
 console (:doc:`console_guide`). The line at the top names the current data

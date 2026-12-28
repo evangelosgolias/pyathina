@@ -1,4 +1,4 @@
-"""The dialog of Edit > Scaling, Angles to k > Convert Angles to k… (the user's pick 2A of
+"""The dialog of Data > Convert Angles to k… (the user's pick 2A of
 2026-12-19): which axis is the energy, which the angles, and the numbers
 the formula needs. The conversion is :mod:`pyathina.k_conversion`'s."""
 

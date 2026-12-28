@@ -47,7 +47,7 @@ from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
-from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel, LeaveOutRow, run_dialog
+from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel, LeaveOutRow, menu_text, run_dialog
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
@@ -82,7 +82,7 @@ class ChoiceDialog(QDialog):
         label = plain_label(text)
         label.setWordWrap(True)
         layout.addWidget(label)
-        self.buttons = [QRadioButton(name) for name, _applies in choices]
+        self.buttons = [QRadioButton(menu_text(name)) for name, _applies in choices]
         for button, (_name, applies) in zip(self.buttons, choices):
             button.setEnabled(applies)
             layout.addWidget(button)

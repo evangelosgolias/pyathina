@@ -46,7 +46,7 @@ UserData
 --------
 
 What you write yourself is in one place, the folder **UserData** at the top of the Data
-Browser: your notebooks, the pages of :ref:`View > New Figure <figure-page>`, and the notes
+Browser: your notebooks, the pages of :ref:`Graph > New Figure <figure-page>`, and the notes
 you typed in the :ref:`scan list <scan-list>`. It appears with the first of them, and it is
 saved with the experiment. The scan notes there are a copy, one row for each data folder:
 ``ScanNotes.csv`` beside your data is the original, and the copy follows it.

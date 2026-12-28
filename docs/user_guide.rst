@@ -11,40 +11,43 @@ processing, magnetism, export and troubleshooting. The Basics pages cover
 Menus and panels
 ----------------
 
-The menu bar is **File**, **Edit**, **View**, **Image**, **Analysis**, **Window** and **Help**:
+The menu bar is **File**, **Edit**, **Data**, **Image**, **Profiles**, **Analysis**, **Graph**,
+**Window** and **Help**:
 
-* **Edit** has Undo, Redo and Preferences, and Igor Pro's Data menu: **Make and Edit Data**
-  (Make, Duplicate, Concatenate, Split, Redimension, Insert and Delete Points, Compose
-  Expression, Unwrap, Rename, Kill) and **Scaling, Angles to k** (:ref:`waves-tab`).
-* **View**: **Display Settings** (views, display ranges, Square Image), the contrast panel,
-  Info Cursor, Drawing Tools, Linked View (checked while the front image is
-  linked), Overlay, Stitch Images, RGB Composite, Slice Viewer, New Figure and Figures, the
-  pages for a paper (:ref:`figure-page`), and **Measure**.
+* **Edit** has Undo, Redo and Preferences.
+* **Data** is Igor Pro's Data menu: Make, Duplicate, Concatenate, Split, Redimension, Rotate,
+  Insert and Delete Points, Compose Expression, Unwrap, Change Scaling, Rename and Kill
+  (:ref:`waves-tab`), with Convert Angles to k and **4D Data**.
 * **Image**: **Layers** (insert, append, extract, save, remove, unpack), **Geometry** (flip,
   rotate, binning, resampling, partition, equal lateral dimensions), **Normalise and
   Background** (with Centre Histogram, Flatten and Robust PCA Background), **Drift
   Correction** (the panel (D), Drift, Auto Drift, Apply Saved Drift; the
   steps of manual drift are in the panel), **Filters** (with threshold, edges, second
-  derivative and FFT), **Convert** (color and complex data) and **Profiles** (Z, line, plane
-  and XPS profiles, saved profiles, Draw ROI); then Make Copy, Average Stack, Calculate,
-  Repeat Processing and Restore from Backup.
-* **Analysis**: **Spectra** (expression, normalise, smooth, baseline, background, stitch),
-  Peak Fitting, Quantify, the Photoemission Database, Spectral PCA, Particle Analysis,
-  **Magnetism** (**XMC(L)D** and its variants, XMCD Sum Rules, the XMLD fit, the
+  derivative and FFT) and **Convert** (color and complex data); then Make Copy, Average Stack,
+  Calculate, Stitch Images, RGB Composite, Repeat Processing and Restore from Backup.
+* **Profiles**: Z, line, plane and XPS profiles, the saved profiles of the image, and **Draw ROI**.
+* **Analysis**: **Magnetism** (XMC(L)D and its variants, XMCD Sum Rules, the XMLD fit, the
   magnetization map, and **Domains**: segmentation, polar plot, angle histogram, arrow map),
-  **STXM** (OD, element maps, the reference fit, the OD spectrum, an RGB composite) and
-  **4D Data**.
-* **Window**: the front window and its title, **Duplicate Graph** (⇧D: :ref:`duplicate-graph`),
-  Save Graph and Saved Graphs, which opens a saved graph again as it was
-  (:ref:`saved-graphs`), Spaces, Background Tasks, the Data Browser, the panels, **Scripts**
-  (the notebooks, your macros, the Python console and the Jupyter kernel) and the open windows.
+  **Spectra** (expression, normalise, smooth, baseline, background, stitch), Peak Fitting,
+  Quantify, the Photoemission Database, Spectral PCA, Particle Analysis and **STXM** (OD,
+  element maps, the reference fit, the OD spectrum, an RGB composite).
+* **Graph** is for what a graph or an image window shows: Plot Y vs X (:ref:`plot-y-vs-x`),
+  **Axes…** and **Legend** (:ref:`axes-legend`), the contrast panel, **Display Settings** (views,
+  display ranges, Square Image), Info Cursor, Drawing Tools, **Measure**, Linked View (checked
+  while the front image is linked), Overlay, Slice Viewer, New Figure and Figures, the pages for
+  a paper (:ref:`figure-page`), **Duplicate Graph** (⇧D: :ref:`duplicate-graph`), and Save Graph
+  and Saved Graphs, which opens a saved graph again as it was (:ref:`saved-graphs`).
+* **Window**: the front window and its title, Spaces, Background Tasks, the Data Browser, the
+  panels, **Scripts** (the notebooks, your macros, the Python console and the Jupyter kernel)
+  and the open windows.
 
 **Average Stack…** asks whether to keep the stack or to delete it (the key **A** averages at
 once and keeps it), and **Partition…** whether to crop every layer or only the one shown.
 
 Entries show their key and act on the front image window (Analysis > Spectra
 on the front graph); an entry that does not apply is greyed out (the 4D
-entries need a 4D stack, Domain Polar Plot two images, Saved Profiles a saved
+entries need a 4D stack, Plot Y vs X two curves selected in the Data Browser,
+Domain Polar Plot two images, Saved Profiles a saved
 profile of the front image, XMCD Sum Rules two spectra of eight energies or
 more). On Windows and Linux a click on the menu bar brings the Data Browser to
 the front: its entries are for the window that was in front before, or for the
@@ -81,8 +84,7 @@ Data Browser selection: check the **Target** line at the top of a panel.
 Every window stays a window of its own; the **Window** menu moves between
 them. **Minimize** (⌘M) and **Zoom** act on the front window, **Window Title…**
 (⌘Y) gives an image window or a graph a title of your own
-(:ref:`window-title`), **Duplicate Graph** (⇧D) makes the front graph again with a copy
-of its dataset (:ref:`duplicate-graph`), **Spaces** and **Background Tasks** open their panels,
+(:ref:`window-title`), **Spaces** and **Background Tasks** open their panels,
 **Data Browser** (⌘B) brings the Data Browser to the front or opens it again
 (on a Mac it closes like any other window: :ref:`close-data-browser`),
 **Operations Panel** and **Panels** open the panels of buttons and settings
@@ -114,9 +116,9 @@ itself sends nothing. All errors are also in the log file: ``pyathina.log`` in
 Compare and measure images
 --------------------------
 
-**View > Overlay** lays two images on each other, to fade, wipe or blink
+**Graph > Overlay** lays two images on each other, to fade, wipe or blink
 between them, see their difference and move one onto the other
-(:ref:`overlay`). **View > Stitch Images** joins images of neighbouring regions
+(:ref:`overlay`). **Image > Stitch Images** joins images of neighbouring regions
 into one large map (:ref:`stitch-images`).
 
 In the **Explore** tab, **Linked view** couples two calibrated windows with

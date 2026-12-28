@@ -25,7 +25,7 @@ menu.
 5. **Marquee** — drag to draw. Click inside for its menu.
 6. **ROI** — the region used by profiles and ROI-based operations.
 7. **Save graph** — the disk icon before the **Active** badge: keeps the
-   window as it is, to open it again later from **Window > Saved Graphs**
+   window as it is, to open it again later from **Graph > Saved Graphs**
    (:ref:`below <saved-graphs>`).
 
 The mouse
@@ -330,7 +330,7 @@ title comes back.
 Duplicate a graph
 -----------------
 
-**⇧D** (**Window > Duplicate Graph**) makes the image or graph in front again, a little
+**⇧D** (**Graph > Duplicate Graph**) makes the image or graph in front again, a little
 beside it, with a copy of its dataset. So you can try something on the copy, a filter or
 other colors, and compare. The new dataset is the one that **Duplicate** (⌘D) in the Data
 Browser makes: in the same folder, with a number behind the name and the same history. The
@@ -354,7 +354,7 @@ Saved graphs
 Like Igor's window recreation macros, a saved graph keeps an image window
 under a name, so you can open it again as it is now. Click the disk icon at
 the right end of the window's toolbar, before the **Active** badge, or
-choose **Window > Save Graph…** for the front image window, and give it a
+choose **Graph > Save Graph…** for the front image window, and give it a
 name. athina offers **Graph**, then **Graph0**, **Graph1**, …, the first
 one not in use, and you can type any other name. A name in use replaces
 that saved graph, after asking (case does not count, as in Igor: ``graph``
@@ -373,7 +373,7 @@ When the image was turned, flipped or had its axes exchanged since, the graph
 opens with all of it, without what you gave its axes and, after a turn or a
 flip, without text and shapes; the status bar says so.
 
-**Window > Saved Graphs** lists them by name, each with its dataset in
+**Graph > Saved Graphs** lists them by name, each with its dataset in
 brackets. Choose one and a new window of the dataset opens as it was saved;
 windows already open stay as they are. The graph follows its dataset when
 the dataset is renamed, and when it is calibrated (**Set dataset scaling**):
@@ -383,7 +383,7 @@ with (by the image's name, or by its energy or what the layers have; athina
 says when that image is gone and shows the nearest). When the place it showed
 is not on the image any more (cropped, say), it shows the whole image, and
 athina says so. A graph whose dataset was removed stays in the
-list, greyed out, until you delete it with **Window > Saved Graphs > Delete**,
+list, greyed out, until you delete it with **Graph > Saved Graphs > Delete**,
 which asks first.
 
 A saved graph keeps the drawing of its window. Opened beside a window that
@@ -568,7 +568,7 @@ Good to know
   JPEG, PDF or SVG, for publications (:ref:`export-graphics`).
 * The badge at the right end of the toolbar says **Active** on the window
   operations act on. When the window's view is linked to another's
-  (**View > Linked View**) it says **Active/L**, and the linked window shows
+  (**Graph > Linked View**) it says **Active/L**, and the linked window shows
   **L**; their tooltips name the other window's image.
 * The disk icon and the badge never make the window wider: in a very narrow
   window they move to a line of their own under the toolbar.

@@ -35,6 +35,7 @@ from pyathina.formatting import (
 from pyathina.image_operations import angle_period
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import format_axis_value
+from pyathina.operation_dialogs import ask_choice
 from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
     sample_line_profile_from_points,
@@ -103,6 +104,19 @@ class ProfileCurvesMixin:
         )
         labels = self.experiment.list_names(items, [label for label, _window in targets])
         return [(label, window) for label, (_label, window) in zip(labels, targets)]
+
+    def ask_plot_y_vs_x(self) -> None:
+        """Graph > Plot Y vs X…: which of the two selected curves is Y?"""
+        ids = self.workspace.selected_profile_item_ids()
+        if len(ids) != 2:
+            return
+        first, second = (self.experiment.get(item_id).name for item_id in ids)
+        choice = ask_choice(
+            self, "Plot Y vs X", "Plot the values of one curve over those of the other:",
+            [(f"{first} vs {second}", True), (f"{second} vs {first}", True)],
+        )
+        if choice is not None:
+            self.plot_y_vs_x(*(ids if choice == 0 else ids[::-1]))
 
     def plot_y_vs_x(self, y_id: str, x_id: str) -> None:
         """A curve of the values of one dataset over those of another (Data

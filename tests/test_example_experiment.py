@@ -65,7 +65,7 @@ class DataTests(unittest.TestCase):
 
     def test_every_menu_entry_it_names_is_there(self) -> None:
         known = {(place, entry.text) for entry, place, _group in places()}  # (each path of the program: test_menus_and_manual)
-        named = re.findall(r"\b((?:Image|Drift|View|Profiles|Magnetism|Analysis)(?: > [A-Z][\w()]*(?: [\w()]+)*…?)+)", example.text())
+        named = re.findall(r"\b((?:Data|Image|Profiles|Analysis|Graph)(?: > [A-Z][\w()]*(?: [\w()]+)*…?)+)", example.text())
         self.assertEqual(len(named), 10, named)
         for path in named:
             place, _, text = path.rpartition(" > ")
@@ -255,7 +255,7 @@ class RecipeTests(MainWindowTestCase):
 
     def test_6_the_top_of_the_band(self) -> None:
         self.open("band_map")
-        self.choose("View > Slice Viewer")
+        self.choose("Graph > Slice Viewer")
         self.assertEqual(len(self.window.slice_viewer_windows), 1)
         stack = self.item("band_map").stack
         middle = stack.data[:, 39:42, 39:42].mean(axis=(1, 2))  # at the centre of the zone

@@ -3,7 +3,7 @@
 Figures with panels (a), (b), (c)
 =================================
 
-**View > New Figure** makes a page for a paper from the windows that are open: images
+**Graph > New Figure** makes a page for a paper from the windows that are open: images
 and graphs, with letters, scale bars, color bars and one size of text. Each panel
 follows its window. Change the colors, the zoom or a drawing there, and the page has it
 a moment later.
@@ -29,7 +29,7 @@ Make a figure
 -------------
 
 1. Open the images and spectra, and set colors, zoom and drawings in their windows.
-2. **View > New Figure**. The panels stand as the windows lie on the screen. When the
+2. **Graph > New Figure**. The panels stand as the windows lie on the screen. When the
    windows cover each other, athina fills the rows itself. It takes at most 8
    windows, those you used last.
 3. Choose the journal and the width. athina remembers both.
@@ -132,7 +132,7 @@ experiment came from.
 Later
 -----
 
-The experiment keeps its figures: **View > Figures** opens one again or deletes it, and
+The experiment keeps its figures: **Graph > Figures** opens one again or deletes it, and
 ⌘K finds it by its name.
 
 * **A closed figure keeps its look.** Its numbers follow the datasets: correct one, and

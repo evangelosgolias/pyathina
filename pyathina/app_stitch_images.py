@@ -1,4 +1,4 @@
-"""The Stitch Images window's side of the Data Browser: View > Stitch Images
+"""The Stitch Images window's side of the Data Browser: Image > Stitch Images
 opens :class:`pyathina.stitch_images_window.StitchImagesWindow` on the images selected, or
 on the layers of one stack, or on the pieces of a saved map as they lay, and
 Save Image makes the datasets."""
@@ -44,7 +44,7 @@ class StitchImagesMixin:
         return [Source(item.item_id, self._rgb_composite_layer(item)) for item in items]
 
     def stitch_images(self) -> None:
-        """One large map of neighbouring regions (View > Stitch Images)."""
+        """One large map of neighbouring regions (Image > Stitch Images)."""
         sources, start = self._pieces_selected(), None
         if len({source.item_id for source in sources}) == 1:
             saved = self._saved_map(sources[0].item_id)

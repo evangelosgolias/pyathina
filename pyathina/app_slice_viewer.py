@@ -1,4 +1,4 @@
-"""The Slice Viewer's side of the Data Browser: View > Slice Viewer opens
+"""The Slice Viewer's side of the Data Browser: Graph > Slice Viewer opens
 :class:`pyathina.slice_viewer.SliceViewerWindow` on the stack selected in the
 Data Browser, or on the image in front, and its slices are saved as datasets
 of their own."""
@@ -47,7 +47,7 @@ class SliceViewerMixin:
         return bool(self._slice_viewer_items())
 
     def open_slice_viewer(self, item_ids=None) -> None:
-        """The stacks selected in the Data Browser (View > Slice Viewer, or
+        """The stacks selected in the Data Browser (Graph > Slice Viewer, or
         ``item_ids`` of its right-click menu), each along its rows, columns
         and layers. No image window need be open."""
         if isinstance(item_ids, (list, tuple)):

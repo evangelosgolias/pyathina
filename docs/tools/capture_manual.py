@@ -338,7 +338,7 @@ capture(
         (display.slider, "Layers", "Drag, type a layer, or scroll over the image."),
         (view_point(14.0, 7.0), "Marquee", "Drag to draw. Click inside for zoom, profiles, stats, partition."),
         (view_point(4.5, 2.0), "ROI", "Shift-drag to draw. Click inside for its menu; Shift-click outside removes it."),
-        ((display.btn_save_graph, QPoint(-9, 5)), "Save graph", "Keep the window as it is; Window > Saved Graphs opens it again."),
+        ((display.btn_save_graph, QPoint(-9, 5)), "Save graph", "Keep the window as it is; Graph > Saved Graphs opens it again."),
     ],
 )
 save_plain("marquee-menu", viewer.marquee.build_menu())
@@ -1677,6 +1677,7 @@ def example_window(name, width=400, height=430):
 
 window._confirm_replace_experiment_with_unsaved_changes = lambda *_: True
 window.workspace.btn_details.setChecked(False)
+settle(120)  # (as high as the details need until the layout has gone on)
 window.resize(560, 440)
 window.open_example()
 window.workspace.data_tree.expandAll()

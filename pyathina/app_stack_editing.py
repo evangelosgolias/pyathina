@@ -121,7 +121,7 @@ class StackEditingMixin:
                 self,
                 "Add images",
                 f"{target.name} is 4D data: images cannot be added to its "
-                "chunks. Extract a chunk first (Analysis > 4D Data > Extract Chunks…).",
+                "chunks. Extract a chunk first (Data > 4D Data > Extract Chunks…).",
             )
             return
         selected = []

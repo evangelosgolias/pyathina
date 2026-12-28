@@ -710,7 +710,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertTrue(root_item.font(0).bold())
         menu_names = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertEqual(
-            menu_names[:4], ["File", "Edit", "View", "Image"]
+            menu_names[:4], ["File", "Edit", "Data", "Image"]
         )
         file_menu = self.window.menuBar().actions()[0].menu()
         self.assertEqual(

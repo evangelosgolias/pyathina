@@ -2,7 +2,7 @@
 (Windows, Linux): the user's pick B of the mockups, 2026-12-11.
 
 File and Edit open the top row and Window and Help close it; the menus
-between them (View, Image, Analysis) can be moved along the top row, to
+between them (Data, Image, Profiles, Analysis, Graph) can be moved along the top row, to
 the second row, or onto the Hidden shelf. A hidden menu's commands keep
 their keys and stay in the command palette and the panels.
 
@@ -22,9 +22,18 @@ FIXED = frozenset(FIXED_START + FIXED_END)
 TOP, SECOND, HIDDEN = "top", "second", "hidden"
 ROWS = (TOP, SECOND, HIDDEN)
 SETTINGS_KEY = "menus/arrangement"
-# When the 14 menus became 7 (2026-12-27) these took in commands of others.
-# (The rest went to Edit, Window and Help, which cannot be hidden.)
-TOOK_FROM = {"Image": {"Data", "Analysis", "Drift", "Profiles"}, "Analysis": {"STXM", "Utilities", "Magnetism"}}
+# The menus that took in commands of others since an arrangement was saved:
+# (a menu that only the arrangements of that time name, who took from whom).
+# There were 14 menus until 2026-12-27, and 7 until 2026-12-28.
+TOOK_FROM = (
+    ("Drift", {
+        "Data": {"Analysis"}, "Image": {"Data", "Analysis", "Drift", "View"}, "Analysis": {"STXM", "Utilities", "Magnetism"},
+    }),
+    ("View", {"Image": {"View"}}),
+)
+# Graph took from View, and from Window, which cannot be hidden: it has the
+# place of View, and shows where View was hidden.
+RENAMED = {"View": "Graph"}
 
 
 @dataclass
@@ -84,13 +93,12 @@ class MenuArrangement:
         rows = {name: data[name] if isinstance(data.get(name), list) else [] for name in ROWS}
         known = set(default.titles())
         shown = rows[TOP] + rows[SECOND]
-        if "Drift" in shown + rows[HIDDEN]:
-            # Of the 14 menus: a hidden one that took in commands of one that
-            # was not hidden shows again.
-            known -= {
-                title for title, others in TOOK_FROM.items()
-                if title in rows[HIDDEN] and any(other in shown for other in others)
-            }
+        took = next((took for title, took in TOOK_FROM if title in shown + rows[HIDDEN]), {})
+        # A hidden menu that took in commands of one that was not hidden shows
+        # again.
+        known -= {title for title, others in took.items() if title in rows[HIDDEN] and any(other in shown for other in others)}
+        for name in (TOP, SECOND):
+            rows[name] = [RENAMED.get(title, title) if isinstance(title, str) else title for title in rows[name]]
         seen: set[str] = set()
         result = cls()
         for name in ROWS:

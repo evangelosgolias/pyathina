@@ -558,28 +558,28 @@ class CommandsMixin:
                 "overlay",
                 "Overlay: two images on each other (fade, wipe, blink, difference)",
                 self.show_overlay,
-                "View",
+                "Graph",
                 lambda: image_count() >= 1,
             ),
             UserCommand(
                 "stitch_images",
                 "Stitch Images: neighbouring regions as one large map",
                 self.stitch_images,
-                "View",
+                "Image processing",
                 lambda: image_count() >= 1,
             ),
             UserCommand(
                 "slice_viewer",
                 "Slice viewer: a stack along rows, columns and layers",
                 self.open_slice_viewer,
-                "View",
+                "Graph",
                 self.can_view_slices,
             ),
             UserCommand(
                 "new_figure",
                 "New figure of the open windows, with panels (a), (b) … for a paper",
                 self.new_figure,
-                "View",
+                "Graph",
             ),
             UserCommand(
                 "saved_profiles_overview",
@@ -590,10 +590,31 @@ class CommandsMixin:
             ),
             UserCommand(
                 "save_graph",
-                "Save graph of the active image (Window > Saved Graphs recreates it)",
+                "Save graph of the active image (Graph > Saved Graphs recreates it)",
                 self.save_graph,
                 "Plot",
                 lambda: self._graph_target() is not None,
+            ),
+            UserCommand(
+                "plot_y_vs_x",
+                "Plot one curve over another: Y vs X",
+                self.ask_plot_y_vs_x,
+                "Graph",
+                lambda: len(self.workspace.selected_profile_item_ids()) == 2,
+            ),
+            UserCommand(
+                "graph_axes",
+                "Axes of the graph or image in front: range, ticks, titles",
+                self.open_graph_axes,
+                "Graph",
+                lambda: self._look_in_front() is not None,
+            ),
+            UserCommand(
+                "graph_legend",
+                "Show or hide the legend of the graph in front",
+                self.toggle_graph_legend,
+                "Graph",
+                self._has_legend_to_show,
             ),
             UserCommand(
                 "duplicate_graph",
@@ -684,7 +705,7 @@ class CommandsMixin:
                 "save_view",
                 "Save active view",
                 self.save_active_roi_view,
-                "View",
+                "Graph",
                 has_active,
                 "Shift+S",
             ),
@@ -692,7 +713,7 @@ class CommandsMixin:
                 "apply_view",
                 "Apply saved view to active window",
                 self.apply_saved_roi_view,
-                "View",
+                "Graph",
                 has_active,
                 "S",
             ),
@@ -700,7 +721,7 @@ class CommandsMixin:
                 "range_panel",
                 "Show contrast/range panel",
                 self.toggle_active_histogram,
-                "View",
+                "Graph",
                 has_histogram_target,
                 "R",
             ),
@@ -708,7 +729,7 @@ class CommandsMixin:
                 "square_image",
                 "Toggle square image",
                 self.toggle_active_square_image,
-                "View",
+                "Graph",
                 has_active,
                 "N",
             ),
@@ -717,14 +738,14 @@ class CommandsMixin:
                 "save_display_defaults",
                 "Grab window settings (range and Lock, colormap, 1:1, Tight)",
                 self.grab_active_display_settings,
-                "View",
+                "Graph",
                 has_active,
             ),
             UserCommand(
                 "apply_display_settings",
                 "Apply grabbed settings to active window",
                 self.apply_grabbed_display_settings,
-                "View",
+                "Graph",
                 has_active,
                 "Shift+C",
             ),
@@ -765,7 +786,7 @@ class CommandsMixin:
                 "drawing_tools",
                 "Drawing tools (text, arrows, shapes)",
                 self.toggle_drawing_tools,
-                "View",
+                "Graph",
                 None,
                 "Ctrl+T",
             ),
@@ -773,7 +794,7 @@ class CommandsMixin:
                 "info_cursor",
                 "Show info: cursor A on the image or graph",
                 self.toggle_info_cursor,
-                "View",
+                "Graph",
                 lambda: not browser_focus()
                 and self._info_cursor_window() is not None,
                 "Ctrl+I",
@@ -832,7 +853,7 @@ class CommandsMixin:
                 "linked_view",
                 "Linked view: link or unlink two image windows",
                 self.toggle_linked_view,
-                "View",
+                "Graph",
                 has_active,
                 "Shift+L",
             ),
@@ -1126,7 +1147,7 @@ class CommandsMixin:
             texts["check_updates"] = ("athina", *texts["check_updates"][1:])
         front = self._front_window()
         graph = front is not None and front is self._one_d_operations_target
-        for_graphs = {"peak_fit", "tip:calibrate", "tip:compare", "tip:axis"}
+        for_graphs = {"peak_fit", "graph_axes", "graph_legend", "tip:calibrate", "tip:compare", "tip:axis"}
         shortcuts = self._effective_command_shortcuts()
         found = []
         for command in self._commands.values():
@@ -1153,7 +1174,6 @@ class CommandsMixin:
                 command, near=graph and (command.command_id in for_graphs or command.place == "Analysis > Spectra"),
                 needs="the drift correction to end"
                 if self._alignment_running and command.place.startswith("Image")
-                and not command.place.startswith("Image > Profiles")  # (a profile does not change the image)
                 and command.needs in ("", "an image window", "a stack in front") else command.needs,
             )
             for command in found
@@ -1227,7 +1247,7 @@ class CommandsMixin:
         key comes here too (the menu bar takes it before the window in front),
         and the entry is on or greyed out as of the last time the menus were
         refreshed. So where its command does not apply, another one of the
-        same key may: ⌘I is Info Cursor in the View menu, and Show metadata
+        same key may: ⌘I is Info Cursor in the Graph menu, and Show metadata
         in the Data Browser."""
         # (The Mac's menu bar is no menu that opens, for a key.)
         if not number_boxes.take_typed():

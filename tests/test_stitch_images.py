@@ -1,4 +1,4 @@
-"""View > Stitch Images: neighbouring regions as one large map (2026-12-24).
+"""Image > Stitch Images: neighbouring regions as one large map (2026-12-24).
 
 The places, factors and values are compared with those of made-up scenes from
 which the pieces were cut."""

@@ -20,6 +20,7 @@ from pyathina.experiment import ExperimentItem
 from pyathina.measurement_marks import mark_units
 from pyathina.window_placement import place_beside
 from pyathina.qt_signals import signals_blocked
+from pyathina.stack_display import StackDisplayWindow
 
 
 class DrawingMixin:
@@ -52,6 +53,32 @@ class DrawingMixin:
         graph = self._graph_in_front() if self._graph_in_front is not None else None
         window = graph if graph is not None else self._active_stack_display_window
         return window if self._drawing_layer_of(window) is not None else None
+
+    # -------------------------------------------- Graph > Axes…, Legend
+    def _look_in_front(self):
+        """How the axes are drawn of the graph or image in front (as for Window
+        Title…, behind the Data Browser and the panels the last one); None
+        where there is none. In a figure page, and in a tool with graphs of its
+        own, a double-click says which of them is meant."""
+        window = self._window_to_title()
+        return window.viewer.look if isinstance(window, StackDisplayWindow) else getattr(window, "graph_look", None)
+
+    def open_graph_axes(self) -> None:
+        look = self._look_in_front()
+        if look is not None:
+            look.open_dialog()
+
+    def _has_legend_to_show(self) -> bool:
+        """Images and plane profiles have none, nor a graph without names."""
+        return bool(getattr(self._look_in_front(), "rows", ()))
+
+    def _legend_is_shown(self) -> bool:
+        return self._has_legend_to_show() and self._look_in_front().has_legend()
+
+    def toggle_graph_legend(self) -> None:
+        if self._has_legend_to_show():
+            look = self._look_in_front()
+            look.set_legend(not look.has_legend())
 
     def _note_drawing_window(self, window) -> None:
         """An image window or a graph came to the front."""

@@ -48,7 +48,7 @@ directions evenly round the circle (0°, 72°, 144°, 216°, 288°) are a good c
    XMCD. So make a second stack, of the brightness, with the same turns and the same size.
    Correct its shifts with **Manual drift** (in the drift panel, D) on one mark. Then click
    this stack in the Data Browser, bring the XMCD stack to the front, and press **Apply saved**
-   (:doc:`how_to_operations`). **View > Overlay** shows whether two images lie on each other.
+   (:doc:`how_to_operations`). **Graph > Overlay** shows whether two images lie on each other.
 6. A layer that was moved repeats its edge pixels: that rim shows no sample, and the map can
    be wrong there. Crop it: draw a region, then **Image > Geometry > Partition…**,
    **Every layer**.

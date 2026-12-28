@@ -106,7 +106,7 @@ Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). On 4D waves they
    * - ``RemoveLayers(w, 0, 2)``
      - remove these layers (from 0)
    * - ``RotateAxes(w, "XZY")``
-     - swap axes, as in the Rotate menu
+     - swap axes, as Image > Geometry > Rotate Axes
    * - ``Edges(w, method="sobel", size=3)``
      - edge detection: \"sobel\", \"scharr\", \"laplacian\", \"canny\"
 
@@ -567,7 +567,7 @@ Command syntax changes the wave; call syntax makes a new one: Bin w1, 2 or w2 = 
    * - ``RemoveLayers wave, 0, 2``
      - remove these layers (from 0)
    * - ``RotateAxes wave, "XZY"``
-     - swap axes, as in the Rotate menu
+     - swap axes, as Image > Geometry > Rotate Axes
    * - ``Edges wave [, "sobel"|"scharr"|"laplacian"|"canny", size]``
      - edge detection
 

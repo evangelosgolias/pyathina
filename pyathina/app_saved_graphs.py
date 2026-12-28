@@ -1,8 +1,8 @@
-"""Saved graphs: Window > Save Graph… and the save button of image windows
-keep a window under a name; Window > Saved Graphs recreates it as it was, as
+"""Saved graphs: Graph > Save Graph… and the save button of image windows
+keep a window under a name; Graph > Saved Graphs recreates it as it was, as
 Igor's window recreation macros do; Delete forgets one. The list lives in
 the experiment's metadata (:mod:`pyathina.saved_graphs`), so it is saved
-with the experiment. Window > Duplicate Graph makes the front graph again, with
+with the experiment. Graph > Duplicate Graph makes the front graph again, with
 a copy of its dataset. Also the state of an image window as an experiment's
 layout keeps it. MainWindow takes these methods from
 :class:`SavedGraphsMixin`.
@@ -312,7 +312,7 @@ class SavedGraphsMixin:
 
     # ------------------------------------------------------------ the menu
     def _create_saved_graphs_menu(self, parent_menu) -> None:
-        """Window > Saved Graphs: the saved graphs by name, each with its
+        """Graph > Saved Graphs: the saved graphs by name, each with its
         dataset, then Delete ▸ (or None)."""
         self.saved_graphs_menu = self._add_submenu(parent_menu, "Saved Graphs")
         self.saved_graphs_delete_menu = QMenu("Delete", self.saved_graphs_menu)
@@ -351,7 +351,7 @@ class SavedGraphsMixin:
 
     # ----------------------------------------------------------- duplicate
     def _graph_to_duplicate(self) -> StackDisplayWindow | SavedProfileWindow | None:
-        """The window Window > Duplicate Graph copies: the front one, if it is
+        """The window Graph > Duplicate Graph copies: the front one, if it is
         of a dataset (as for Window Title…, behind the Data Browser and the
         panels the last one)."""
         window = self._window_to_title()
@@ -410,7 +410,7 @@ class SavedGraphsMixin:
 
     # ---------------------------------------------------------------- save
     def _graph_target(self) -> StackDisplayWindow | None:
-        """The image window Window > Save Graph… saves: the active one."""
+        """The image window Graph > Save Graph… saves: the active one."""
         window = self._active_stack_display_window
         if window is None or sip.isdeleted(window):
             return None
@@ -470,7 +470,7 @@ class SavedGraphsMixin:
             return None
         # (The menus list it when they open next.)
         self._mark_experiment_dirty("saved_graphs")
-        self.notify(f"Saved graph {record['name']}: Window > Saved Graphs recreates it.")
+        self.notify(f"Saved graph {record['name']}: Graph > Saved Graphs recreates it.")
         return record
 
     # ------------------------------------------------------------ recreate
@@ -615,7 +615,7 @@ class SavedGraphsMixin:
         answer = QMessageBox.question(
             self,
             "Delete saved graph",
-            f"Delete the saved graph {name}? Its windows stay open; Window > "
+            f"Delete the saved graph {name}? Its windows stay open; Graph > "
             "Saved Graphs no longer lists it.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,

@@ -354,7 +354,7 @@ c) The maps are in the new folder oxides_OD reference fit. Double-click the two 
 Answer: {Truth.FEO:.0f} nm of FeO in the left disc and {Truth.FE2O3:.0f} nm of Fe2O3 in the right one. Where the discs overlap there is both.""",
     FOLDERS[5]: f"""A band map: band_map holds the intensity over energy and the two momenta, kx and ky.
 
-a) Double-click band_map, then View > Slice Viewer. Drag the lines in the three pictures: the cuts follow.
+a) Double-click band_map, then Graph > Slice Viewer. Drag the lines in the three pictures: the cuts follow.
 b) Draw path makes a cut along any line.
 
 Answer: a sharp band that opens downwards, with its top at {Truth.BAND_TOP:.2f} eV; the Fermi level is at 0. (A second, broad band lies deeper.)""",

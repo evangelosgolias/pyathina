@@ -1,4 +1,4 @@
-"""A figure page (View > New Figure): what it is made of, where its panels go
+"""A figure page (Graph > New Figure): what it is made of, where its panels go
 and how large each is. This module knows no windows and no Qt; lengths are
 millimetres on paper.
 

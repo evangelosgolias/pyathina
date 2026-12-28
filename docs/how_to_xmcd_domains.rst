@@ -203,7 +203,7 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    at least the value given: the angle of a weak pixel is mostly noise. A map
    with one layer serves every layer; a map with as many layers as the image
    goes layer by layer. A 4D dataset is not listed: extract the chunk you
-   want first (**Analysis > 4D Data**). For a map of **Fit XMLD Map** the other
+   want first (**Data > 4D Data**). For a map of **Fit XMLD Map** the other
    maps of the same fit come first. ``XMLD significance`` starts at 99 %
    (:ref:`xmld-maps`) and goes with the map that is counted: with a map of another
    fit in front, and for each dataset of a series, athina takes that fit's own.
@@ -352,7 +352,7 @@ wall or in noise.
    disagree, with **Match the wheel** to set ``Offset`` and ``Anticlockwise``
    as the wheel shows the angles. Pixels that are not square on the
    screen bend directions: the arrows follow the image, a wheel cannot
-   (**View > Display Settings > Square Image**).
+   (**Graph > Display Settings > Square Image**).
 
 The arrows of a stack follow its layer when the angle map is the window's
 own stack or has as many layers. With another number of layers its layer 0 is

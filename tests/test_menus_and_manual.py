@@ -1,5 +1,5 @@
-"""Every menu of the main window: the entries as the user ordered them (7 menus
-since 2026-12-27), no command lost or in two places, and every path the manual
+"""Every menu of the main window: the entries as the user ordered them (9 menus
+since 2026-12-28), no command lost or in two places, and every path the manual
 and the program name ("Image > Filters > Edges…") leads to an entry."""
 
 from __future__ import annotations
@@ -38,25 +38,31 @@ from tests.qt_cleanup import dispose
 ROOT = Path(__file__).resolve().parents[1]
 # The whole menu bar, but for File and Help and what changes with the experiment.
 ORDERED = {
-    "Edit": "Undo | Redo | - | Make and Edit Data ▸ | Scaling, Angles to k ▸ | - | Preferences...",
-    "View": "Display Settings ▸ | Contrast Panel | Info Cursor | Drawing Tools | - | Linked View | Overlay | Stitch Images | RGB Composite… | "
-            "Slice Viewer | - | New Figure | Figures ▸ | Measure ▸",
-    "Image": "Layers ▸ | Geometry ▸ | Normalise and Background ▸ | Drift Correction ▸ | Filters ▸ | Convert ▸ | Profiles ▸ | - | Make Copy | "
-             "Average Stack… | Calculate… | Interactive Calculation… | - | Repeat Processing… | Restore from Backup",
+    "Edit": "Undo | Redo | - | Preferences...",
+    "Data": "Make… | Duplicate… | Concatenate… | Split… | - | Redimension… | Rotate… | Insert Points… | Delete Points… | - | "
+            "Compose Expression… | Unwrap… | - | Change Scaling… | Convert Angles to k… | - | Rename… | Kill… | - | 4D Data ▸",
+    "Data > 4D Data": "Swap z ↔ t | Average Chunks | Sum Chunks | - | Extract Chunks… | Split Chunks to Folder | Remove Chunks… | - | t Profile | "
+                      "t–z Map | - | Combine Stacks → 4D",
+    "Image": "Layers ▸ | Geometry ▸ | Normalise and Background ▸ | Drift Correction ▸ | Filters ▸ | Convert ▸ | - | Make Copy | "
+             "Average Stack… | Calculate… | Interactive Calculation… | - | Stitch Images | RGB Composite… | - | Repeat Processing… | "
+             "Restore from Backup",
     "Image > Geometry": "Flip Stack | Rotate Axes | Rotate Image… | Rotate by FoVRot | - | Binning… | Resampling… | Partition… | Equal Lateral Dimensions…",
     "Image > Normalise and Background": "By Image | By Line | By Stack | Centre Histogram | - | Background… | Flatten… | Robust PCA Background…",
     "Image > Drift Correction": "Drift Correction Panel… | - | Drift | Auto Drift | Apply Saved Drift",
     "Image > Filters": "Filter… | Threshold… | Edges… | Second Derivative… | - | FFT | FFT Filtering…",
     "Image > Convert": "RGB → Gray | Gray → RGB | - | Extract Parts… | Remove Phase Ramp… | Combine as Complex…",
-    "Image > Profiles": "Z-profile | Line Profile | Plane Profile | XPS Profile | XPS Profiles from Saved Settings | Saved Profiles of This Image | - | "
-                        "Draw ROI ▸",
-    "Image > Profiles > Draw ROI": "Line | Rectangle | Circle | Ellipse | Polygon | - | Clear",
-    "Analysis": "Spectra ▸ | Peak Fitting… | Quantify… | Photoemission Database… | - | Spectral PCA / Clusters… | Particle Analysis… | - | "
-                "Magnetism ▸ | STXM ▸ | 4D Data ▸",
-    "Analysis > Magnetism": "XMC(L)D ▸ | XMCD Sum Rules… | Inspect Moment Maps | - | Fit XMLD Map… | Inspect XMLD Fit | Magnetization Map… | - | Domains ▸",
-    "Analysis > Magnetism > XMC(L)D": "XMC(L)D | Interactive XMC(L)D… | - | Split Stack | Random Sample | Combinations | Pair Labels",
+    "Profiles": "Z-profile | Line Profile | Plane Profile | XPS Profile | XPS Profiles from Saved Settings | Saved Profiles of This Image | - | "
+                "Draw ROI ▸",
+    "Profiles > Draw ROI": "Line | Rectangle | Circle | Ellipse | Polygon | - | Clear",
+    "Analysis": "Magnetism ▸ | Spectra ▸ | - | Peak Fitting… | Quantify… | Photoemission Database… | - | Spectral PCA / Clusters… | "
+                "Particle Analysis… | - | STXM ▸",
+    "Analysis > Magnetism": "XMC(L)D | Interactive XMC(L)D… | Split Stack | Random Sample | Combinations | Pair Labels | - | XMCD Sum Rules… | "
+                            "Inspect Moment Maps | - | Fit XMLD Map… | Inspect XMLD Fit | Magnetization Map… | - | Domains ▸",
     "Analysis > Magnetism > Domains": "Segment Domains… | Domain Polar Plot… | Angle Histogram | Arrow Map…",
-    "Window": "Close Window | Minimize | Zoom | Window Title… | - | Duplicate Graph | Save Graph… | Saved Graphs ▸ | - | Spaces | Background Tasks | - | "
+    "Graph": "Plot Y vs X… | - | Axes… | Legend | - | Contrast Panel | Display Settings ▸ | - | Info Cursor | Drawing Tools | Measure ▸ | - | "
+             "Linked View | Overlay | Slice Viewer | - | New Figure | Figures ▸ | - | Duplicate Graph | Save Graph… | Saved Graphs ▸",
+    "Graph > Display Settings": "Save View | Apply View | - | Grab Display Range | Apply Display Settings | - | Square Image",
+    "Window": "Close Window | Minimize | Zoom | Window Title… | - | Spaces | Background Tasks | - | "
               "Data Browser | Operations Panel | Panels ▸ | Scripts ▸ | - | Bring All to Front",
     "Window > Scripts": "Notebooks ▸ | My Macros… | From History… | - | Python Console | Jupyter Kernel ▸",
 }
@@ -93,9 +99,7 @@ IN_THE_PANEL = {
 }
 # Their entries change with the experiment, or with what was used.
 LISTS = {"Open Recent", "Notebooks", "Figures", "Saved Graphs", "Favorites", "Recent"}
-GONE = (
-    "Data", "Drift", "Profiles", "Magnetism", "STXM", "Scripts", "Macros", "Utilities", "Commands", "Scripting", "Operations", "Plot",
-)
+GONE = ("View", "Drift", "Magnetism", "STXM", "Scripts", "Macros", "Utilities", "Commands", "Scripting", "Operations", "Plot")
 
 
 def short(entry: Cmd | Button) -> str:
@@ -143,7 +147,7 @@ class MenuTests(MenusCase):
         menus = self.menus()
         self.assertEqual(
             [path for path in menus if " > " not in path],
-            ["File", "Edit", "View", "Image", "Analysis", "Window", "Help"],
+            ["File", "Edit", "Data", "Image", "Profiles", "Analysis", "Graph", "Window", "Help"],
         )
         for path, entries in ORDERED.items():
             with self.subTest(path):
@@ -319,7 +323,7 @@ class PathTests(MenusCase):
             end = 0
             for found in start.finditer(text):
                 if found.start() < end:
-                    continue  # "Data > t Profile" of Analysis > 4D Data > t Profile
+                    continue  # "Data > t Profile" of Data > 4D Data > t Profile
                 path, rest = found[1], text[found.start(2):]
                 # (Preferences > Plots goes on in its window.)
                 while (sign := re.match(r" ?(>|▸) ", rest)) is not None and (path in known or path in GONE):
@@ -335,7 +339,7 @@ class PathTests(MenusCase):
         self.assertEqual(wrong, [])
 
     def test_no_text_names_a_menu_that_is_gone(self) -> None:
-        gone = re.compile(r"(?<!Igor's )(?<!Igor Pro's )\b(Data|Drift|Profiles|Magnetism|STXM|Scripts|Macros|Utilities)\W* menu\b")
+        gone = re.compile(r"(?<!Igor's )(?<!Igor Pro's )\b(View|Rotate|Drift|Magnetism|STXM|Scripts|Macros|Utilities)\W* menu\b")
         self.assertEqual([f"{where}: …{text[max(0, found.start() - 30):found.end()]}" for where, text in self.texts() for found in gone.finditer(text)], [])
 
     def test_the_manual_names_the_tabs_of_preferences(self) -> None:

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import NamedTuple
 
-# By command id, or by the name of the panel's button (the menus' Button entries; waves.* are those of Edit > Make and Edit Data).
+# By command id, or by the name of the panel's button (the menus' Button entries; waves.* are those of Data).
 WORDS: dict[str, tuple[str, ...]] = {
     # ------------------------------------------------------------------ data
     "display": ("open image", "view", "plot", "show image"),
@@ -46,6 +46,9 @@ WORDS: dict[str, tuple[str, ...]] = {
     ),
     "load_matching_files": ("import files", "wildcard", "file pattern"),
     "copy_active_image": ("duplicate image",),
+    "plot_y_vs_x": ("one curve against another", "Display vs", "hysteresis loop", "XY plot", "parametric plot"),
+    "graph_axes": ("axis range", "axis title", "axis label", "ticks", "tick labels", "limits", "scale of the axis", "Modify Axis"),
+    "graph_legend": ("names of the curves", "key", "curve labels"),
     "duplicate_graph": ("copy graph", "clone", "duplicate window", "duplicate image", "same graph again"),
     "current_data_folder": ("go to folder", "change folder"),
     "equal_lateral_dimensions": ("same size", "same number of pixels", "crop to the same size", "trim"),
@@ -130,7 +133,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "btn_save_global_reference": ("reference image for the alignment",),
     "restore_drift_backup": ("undo drift", "undo processing", "original data", "revert image"),
     # ------------------------------------------------------------------ view
-    "range_panel": ("brightness", "contrast", "histogram", "image histogram", "color scale", "levels", "limits", "colormap", "LUT"),
+    "range_panel": ("brightness", "contrast", "histogram", "image histogram", "image range", "color scale", "levels", "limits", "colormap", "LUT"),
     "save_view": ("keep zoom", "copy zoom", "same region"),
     "apply_view": ("paste zoom", "same region", "same zoom"),
     "save_display_defaults": ("grab default", "copy contrast", "copy colormap", "same look"),
@@ -306,7 +309,7 @@ FIRST_FOR: dict[str, tuple[str, ...]] = {
     "browser_info": ("metadata",),
     "stxm_od": ("OD",),
     "sum_rules": ("moment", "moments"),
-    "rgb_composite": ("composite",),
+    "rgb_composite": ("composite", "RGB"),
     "new_figure": ("figure", "figures", "paper", "panels", "publication", "page layout", "layout", "panel letters"),
     "shortcut_cheatsheet": ("shortcuts", "keyboard shortcuts", "keys"),
     "window_title": ("title",),
@@ -376,11 +379,13 @@ NEEDS = {
     "btn_set_manual_anchor": _MANUAL, "btn_linear_drift": _MANUAL, "btn_save_global_reference": _MANUAL,
     "btn_drift_image": "an anchor set in manual drift", "btn_cascade_drift": "an anchor set in manual drift",
     "btn_show_global_reference": "a reference saved in manual drift", "btn_global_reference_drift": "a reference saved in manual drift",
-    "btn_mark_distance": "a distance measured on the image (View > Measure)", "btn_mark_angle": "an angle measured on the image (View > Measure)",
-    "btn_set_measurement_scale": "a distance measured on the image (View > Measure)",
+    "btn_mark_distance": "a distance measured on the image (Graph > Measure)", "btn_mark_angle": "an angle measured on the image (Graph > Measure)",
+    "btn_set_measurement_scale": "a distance measured on the image (Graph > Measure)",
     "complex_extract": "complex data in front", "complex_phase_ramp": "complex data in front",
     "repeat_processing": "a dataset with processing steps, and another image",
     "info_cursor": "an image or a graph in front", "saved_profiles_overview": "an image with saved profiles",
+    "plot_y_vs_x": "two curves selected in the Data Browser",
+    "graph_axes": "an image or a graph in front", "graph_legend": "a graph with named curves in front",
     "duplicate_graph": "an image or the graph of a saved profile in front",
     "save_graph": "an image window", "export_graphics": "an image window", "sum_rules": "two spectra or energy stacks",
     "action_undo": "something to take back in the window in front", "action_redo": "something undone in the window in front",
@@ -391,7 +396,7 @@ NEEDS = {
 
 # Where a command is that no menu has.
 PLACES = {
-    "display": "Data Browser", "metadata": "Data Browser", "scaling": "Data Browser", "measure_distance": "View > Measure",
+    "display": "Data Browser", "metadata": "Data Browser", "scaling": "Data Browser", "measure_distance": "Graph > Measure",
     "current_data_folder": "Data Browser", "browser_rename": "Data Browser", "browser_remove": "Data Browser",
     "browser_new_folder": "Data Browser", "browser_details": "Data Browser", "browser_filter": "Data Browser",
     "browser_duplicate": "Data Browser", "browser_make_stack": "Data Browser", "browser_display": "Data Browser",

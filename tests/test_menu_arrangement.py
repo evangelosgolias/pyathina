@@ -31,7 +31,7 @@ from pyathina.menu_arrangement import (
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
-SUBJECTS = ["View", "Image", "Analysis"]
+SUBJECTS = ["Data", "Image", "Profiles", "Analysis", "Graph"]
 ONE_ROW = (["File", "Edit", *SUBJECTS, "Window", "Help"], [])
 
 
@@ -118,29 +118,29 @@ class MenuArrangementTests(MainWindowTestCase):
         self.assertFalse(entry(menu, "Show Hidden Menus").isEnabled())  # none hidden
         self.assertFalse(entry(menu, "Reset Menus").isEnabled())  # as athina comes
         entry(menu, "Move Left").trigger()
-        self.assertEqual(self.rows()[0][2:-2], ["Image", "View", "Analysis"])
-        self.assertEqual(self.saved().top, ["Image", "View", "Analysis"])  # saved at once
+        self.assertEqual(self.rows()[0][2:-2], ["Image", "Data", "Profiles", "Analysis", "Graph"])
+        self.assertEqual(self.saved().top, ["Image", "Data", "Profiles", "Analysis", "Graph"])  # saved at once
         menu = self.context("Image")  # the first can't go left
         self.assertFalse(entry(menu, "Move Left").isEnabled())
         self.assertTrue(entry(menu, "Move Right").isEnabled())
 
         entry(menu, "Move to Second Row").trigger()
-        self.assertEqual(self.rows(), (["File", "Edit", "View", "Analysis", "Window", "Help"], ["Image"]))
+        self.assertEqual(self.rows(), (["File", "Edit", "Data", "Profiles", "Analysis", "Graph", "Window", "Help"], ["Image"]))
         self.assertFalse(self.window.second_menu_bar.isHidden())
         # There it offers the way back.
         entry(self.context("Image"), "Move to Top Row").trigger()
-        self.assertEqual(self.rows()[0][2:-2], ["View", "Analysis", "Image"])
+        self.assertEqual(self.rows()[0][2:-2], ["Data", "Profiles", "Analysis", "Graph", "Image"])
         self.assertTrue(self.window.second_menu_bar.isHidden())
 
-        entry(self.context("View"), "Hide View").trigger()
-        self.assertNotIn("View", self.rows()[0] + self.rows()[1])
-        self.assertEqual(self.saved().hidden, ["View"])
+        entry(self.context("Graph"), "Hide Graph").trigger()
+        self.assertNotIn("Graph", self.rows()[0] + self.rows()[1])
+        self.assertEqual(self.saved().hidden, ["Graph"])
         # The commands of a hidden menu still run (keys, Ctrl+K, panels).
         self.assertIn("overlay", self.window._commands)
         hidden = entry(self.context("Image"), "Show Hidden Menus")
         self.assertTrue(hidden.isEnabled())
-        entry(hidden.menu(), "View").trigger()
-        self.assertEqual(self.rows()[0][-3], "View")  # back, at the end of the top row
+        entry(hidden.menu(), "Graph").trigger()
+        self.assertEqual(self.rows()[0][-3], "Graph")  # back, at the end of the top row
 
         reset = entry(self.context("Image"), "Reset Menus")
         self.assertTrue(reset.isEnabled())
@@ -168,7 +168,7 @@ class MenuArrangementTests(MainWindowTestCase):
         self.window.setMinimumWidth(0)
         self.window.centralWidget().setMinimumWidth(0)
         self.window.resize(self.window.menu_bar_start(self.window.menuBar()) + sum(
-            self.window.menu_title_width(title) + 8 for title in ("File", "Edit", "View", "Image", "Window")
+            self.window.menu_title_width(title) + 8 for title in ("File", "Edit", "Data", "Image", "Window")
         ), 820)
         self.settle()
 
@@ -191,11 +191,11 @@ class MenuArrangementTests(MainWindowTestCase):
     def test_menus_shown_lower_for_room_go_back_up_after_a_change(self) -> None:
         self.narrow()
         self.assertIn("Analysis", self.rows()[1])
-        entry(self.context("View"), "Hide View").trigger()
-        self.assertEqual(self.saved(), MenuArrangement(["Image", "Analysis"], [], ["View"]))  # still the top row's
+        entry(self.context("Data"), "Hide Data").trigger()
+        self.assertEqual(self.saved(), MenuArrangement(SUBJECTS[1:], [], ["Data"]))  # still the top row's
         self.window.resize(1400, 820)
         self.settle()
-        self.assertEqual(self.rows(), (["File", "Edit", "Image", "Analysis", "Window", "Help"], []))
+        self.assertEqual(self.rows(), (["File", "Edit", *SUBJECTS[1:], "Window", "Help"], []))
 
     def test_arranging_keeps_them_in_the_top_row_too(self) -> None:
         self.narrow()
@@ -226,7 +226,7 @@ class MenuArrangementTests(MainWindowTestCase):
         self.window._change_menu_arrangement(
             lambda arrangement: (
                 arrangement.move("Analysis", TOP, 0),
-                arrangement.move("View", HIDDEN),
+                arrangement.move("Graph", HIDDEN),
             )
         )
         other = MainWindow()
@@ -235,9 +235,9 @@ class MenuArrangementTests(MainWindowTestCase):
             self.assertEqual(other.menu_arrangement, self.window.menu_arrangement)
             self.assertEqual(
                 titles(other.menuBar()),
-                ["File", "Edit", "Analysis", "Image", "Window", "Help"],
+                ["File", "Edit", "Analysis", "Data", "Image", "Profiles", "Window", "Help"],
             )
-            self.assertNotIn("View", titles(other.second_menu_bar))
+            self.assertNotIn("Graph", titles(other.second_menu_bar))
         finally:
             dispose(other)
 
@@ -250,10 +250,11 @@ class MenuArrangementTests(MainWindowTestCase):
         other = MainWindow()
         try:
             other._suppress_close_save_prompt = True
-            # Analysis has STXM now, which was not hidden.
-            self.assertEqual(other.menu_arrangement, MenuArrangement(["Analysis"], ["Image"], ["View"]))
+            # Analysis has STXM now, which was not hidden, and Graph has some
+            # of Window.
+            self.assertEqual(other.menu_arrangement, MenuArrangement(["Analysis", "Graph"], ["Data", "Profiles", "Image"]))
             shown = titles(other.menuBar()) + titles(other.second_menu_bar)
-            self.assertEqual(set(shown) | {"View"}, {menu.title() for menu in other.menu_bar_menus()})
+            self.assertEqual(set(shown), {menu.title() for menu in other.menu_bar_menus()})
         finally:
             dispose(other)
 
@@ -286,25 +287,25 @@ class MenuArrangementTests(MainWindowTestCase):
         second = self.window.second_menu_bar
         self.assertEqual(shelf_top, second.mapTo(self.window, QPoint(0, second.height())).y())
 
-        # Analysis up beside Edit: left of View's middle in the top row.
+        # Analysis up beside Edit: left of Data's middle in the top row.
         edit = self.tile_centre(arranger.top_row, "Edit")
         self.drag(arranger, "Analysis", arranger.second_row, edit + QPoint(30, 0))
-        self.assertEqual(arranger.arrangement.top, ["Analysis", "View"])
+        self.assertEqual(arranger.arrangement.top, ["Analysis", "Data", "Profiles", "Graph"])
         # Image onto the shelf.
         shelf = arranger.shelf.tiles.mapToGlobal(QPoint(arranger.shelf.tiles.start_x() + 5, 10))
         self.drag(arranger, "Image", arranger.second_row, shelf)
         self.assertEqual(arranger.arrangement.hidden, ["Image"])
-        # View down to the second row, which is empty now.
+        # Graph down to the second row, which is empty now.
         second = arranger.second_row
-        self.drag(arranger, "View", arranger.top_row, second.mapToGlobal(QPoint(20, second.height() // 2)))
-        self.assertEqual(arranger.arrangement.second, ["View"])
+        self.drag(arranger, "Graph", arranger.top_row, second.mapToGlobal(QPoint(20, second.height() // 2)))
+        self.assertEqual(arranger.arrangement.second, ["Graph"])
         # The menus don't change until Done.
-        self.assertEqual(self.rows(), (["File", "Edit", "View", "Window", "Help"], ["Image", "Analysis"]))
+        self.assertEqual(self.rows(), (["File", "Edit", "Data", "Profiles", "Graph", "Window", "Help"], ["Image", "Analysis"]))
 
         QTest.mouseClick(arranger.shelf.done_button, Qt.MouseButton.LeftButton)
         self.settle()
         self.assertIsNone(self.window.menu_arranger)
-        self.assertEqual(self.rows(), (["File", "Edit", "Analysis", "Window", "Help"], ["View"]))
+        self.assertEqual(self.rows(), (["File", "Edit", "Analysis", "Data", "Profiles", "Window", "Help"], ["Graph"]))
         self.assertEqual(self.saved().hidden, ["Image"])
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertIsNone(self.window.findChild(type(arranger.shelf), "menu_shelf"))
@@ -313,24 +314,24 @@ class MenuArrangementTests(MainWindowTestCase):
         self.window.arrange_menus()
         arranger = self.window.menu_arranger
         row = arranger.top_row
-        start = row.mapFromGlobal(self.tile_centre(row, "View"))
+        start = row.mapFromGlobal(self.tile_centre(row, "Data"))
         QTest.mousePress(row, Qt.MouseButton.LeftButton, pos=start)
         QTest.mouseMove(row, start + QPoint(12, 0))
-        # Lifted, View leaves its place and the tiles after it close up:
+        # Lifted, Data leaves its place and the tiles after it close up:
         # aim just past Image's middle as the row now shows it.
         image = next(rect for name, _kind, rect in row.tiles(gap=False) if name == "Image")
         end = image.center().toPoint() + QPoint(5, 0)
         QTest.mouseMove(row, end)
         self.assertTrue(arranger.drag.started)
         self.assertTrue(arranger.ghost.isVisible())
-        self.assertIn(("View", "gap"), arranger.entries(TOP))
+        self.assertIn(("Data", "gap"), arranger.entries(TOP))
         QTest.mouseRelease(row, Qt.MouseButton.LeftButton, pos=end)
         self.assertIsNone(arranger.drag)
         self.assertFalse(arranger.ghost.isVisible())
-        self.assertEqual(arranger.arrangement.top, ["Image", "View", "Analysis"])
+        self.assertEqual(arranger.arrangement.top, ["Image", "Data", "Profiles", "Analysis", "Graph"])
         # A click without a drag moves nothing, and opens no menu.
         QTest.mouseClick(row, Qt.MouseButton.LeftButton, pos=start)
-        self.assertEqual(arranger.arrangement.top, ["Image", "View", "Analysis"])
+        self.assertEqual(arranger.arrangement.top, ["Image", "Data", "Profiles", "Analysis", "Graph"])
         self.assertIsNone(self.app.activePopupWidget())
 
     def test_the_top_row_takes_a_menu_only_while_it_fits(self) -> None:

@@ -30,7 +30,7 @@ from pyathina.theme import set_button_role, set_label_role, tabular_digits
 CATEGORY_ORDER = (
     "Data Browser",
     "Data",
-    "View",
+    "Graph",
     "Image processing",
     "Drift correction",
     "Plot",

@@ -1,4 +1,4 @@
-"""View > Slice Viewer: a stack cut along its rows, columns and layers.
+"""Graph > Slice Viewer: a stack cut along its rows, columns and layers.
 
 Three linked views side by side (layout A, the user's pick of 2026-12-16,
 after their Igor window for band maps): the layers against x, the layers

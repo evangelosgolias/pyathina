@@ -50,10 +50,6 @@ WINDOW_MENU = (
     ("zoom_window", "Zoom"),
     ("window_title", "Window Title…"),
     None,
-    ("duplicate_graph", "Duplicate Graph"),
-    ("save_graph", "Save Graph…"),
-    "_create_saved_graphs_menu",
-    None,
     ("workplace_spaces", "Spaces"),
     ("tasks", "Background Tasks"),
     None,
@@ -237,7 +233,7 @@ class WindowMenusMixin:
     def _follow_front_window(self, watched, kind) -> None:
         """Where the menu bar is part of the Data Browser (Windows, Linux), a
         click on it brings the Data Browser to the front, and its entries were
-        for that: with an image in front, View > Slice Viewer and the Analysis
+        for that: with an image in front, Graph > Slice Viewer and the Analysis
         tools opened the dataset selected in the list, Undo took back a move,
         and Info Cursor was greyed out. They are for the window that was in
         front (:meth:`_front_window`), until something else in the Data Browser
@@ -318,7 +314,6 @@ class WindowMenusMixin:
     def _refresh_window_menu(self) -> None:
         """The open windows, by kind, below the commands."""
         self._refresh_menu_commands(self._window_menu_entries)
-        self._refresh_saved_graphs_menu()
         menu = self.window_menu
         for action in self._window_list_actions:
             menu.removeAction(action)

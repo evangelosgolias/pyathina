@@ -73,7 +73,7 @@ class MenuBarAfterTheListTests(MainWindowTestCase):
                 action.menu().close()
 
     def opens(self) -> list[str]:
-        """What View > Slice Viewer opens now."""
+        """What Graph > Slice Viewer opens now."""
         return [item.name for item in self.window._slice_viewer_items()]
 
     def test_the_selection_counts_after_a_dialog_or_another_program(self) -> None:

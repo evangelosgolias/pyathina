@@ -1,4 +1,4 @@
-"""Angles to momentum (Edit > Scaling, Angles to k > Convert Angles to k…, the user's pick 2A of
+"""Angles to momentum (Data > Convert Angles to k…, the user's pick 2A of
 2026-12-19): photoemission data measured against one or two emission angles
 (and, for kz, against the photon energy) put on axes of k in 1/Å.
 

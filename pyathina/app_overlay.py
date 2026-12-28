@@ -1,4 +1,4 @@
-"""The Overlay window's side of the Data Browser: View > Overlay opens
+"""The Overlay window's side of the Data Browser: Graph > Overlay opens
 :class:`pyathina.overlay_window.OverlayWindow` on the two images selected, or
 on the image in front, and Save Moved keeps the second one, moved, as a
 dataset of its own."""
@@ -40,7 +40,7 @@ class OverlayMixin:
         return selected or active
 
     def show_overlay(self) -> None:
-        """Two images on each other (View > Overlay). The same two again: the
+        """Two images on each other (Graph > Overlay). The same two again: the
         window they are in; others: a window of their own."""
         first, second = (*self._overlay_ids(), "", "")[:2]
         window = next((one for one in self.overlay_windows if one.item_ids() == (first, second)), None)

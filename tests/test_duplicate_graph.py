@@ -1,4 +1,4 @@
-"""Window > Duplicate Graph (⇧D): the front graph again, with a copy of its
+"""Graph > Duplicate Graph (⇧D): the front graph again, with a copy of its
 dataset as Data Browser > Duplicate makes it; and D, the drift panel for the
 automatic and the manual way."""
 
@@ -224,8 +224,8 @@ class ImageTests(DuplicateCase):
             front.show()
             front.activateWindow()
             self.app.processEvents()
-            self.window._refresh_window_menu()
-            self.assertTrue(self.window._window_menu_entries["duplicate_graph"][0].isEnabled())
+            self.window._refresh_subject_menus()
+            self.assertTrue(self.window.subject_actions["duplicate_graph"].isEnabled())
             self.assertIs(self.window._graph_to_duplicate(), display)
 
 
@@ -382,8 +382,8 @@ class NoDatasetTests(DuplicateCase):
             self.press(front)
         said.assert_called_once()
         self.assertIn(words, said.call_args.args[0])
-        self.window._refresh_window_menu()
-        self.assertFalse(self.window._window_menu_entries["duplicate_graph"][0].isEnabled())
+        self.window._refresh_subject_menus()
+        self.assertFalse(self.window.subject_actions["duplicate_graph"].isEnabled())
         self.assertEqual(len(self.window.experiment.items()), before)
 
     def test_a_live_profile_until_it_is_saved(self) -> None:

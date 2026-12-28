@@ -57,11 +57,12 @@ QUERIES = {
     "crop to ROI": P + "btn_partition_stack", "image histogram": "range_panel", "FOV": "scaling", "μm per pixel": "scaling",
     "image profile": "line_profile", "make backup": "tip:backup", "zoom in": "tip:zoom", "zoom": "tip:zoom", "auto scale": "tip:autoscale",
     "change colormap": "tip:colormap", "grey scale": P + "btn_rgb_to_grayscale", "µm per pixel": "scaling", "pixel size": P + "waves_buttons.scaling",
-    "tick marks": "tip:axis", "axis title": "tip:axis", "legend": "tip:axis",
+    "tick marks": "tip:axis", "axis title": "graph_axes", "legend": "tip:axis",
     "superscript": "tip:axis", "greek letters": "tip:axis", "font size": "tip:axis",
     "calibration": "tip:calibrate", "save": "action_save_experiment", "save as": "action_save_experiment_as", "open": "action_open_experiment",
     "import": "action_show_import", "load stack": "action_show_import", "history": "metadata", "ROI": P + "btn_draw_rectangle",
     "manual": "manual", "help": "manual", "sort by date": "tip:sort",
+    "RGB": "rgb_composite", "trace": "z_profile", "image range": "range_panel",
     "graph": "tip:axis", "graph sliders": "linked_view", "link or unlink graph sliders": "linked_view", "same layer": "linked_view",
 }
 # With a graph in front the same words are about its spectrum.
@@ -69,7 +70,8 @@ AT_A_GRAPH = {
     "smooth": SPECTRA + "operations_bar.btn_smoothing", "background": SPECTRA + "btn_background", "noise": SPECTRA + "operations_bar.btn_smoothing",
     "normalize": SPECTRA + "operations_bar.btn_normalize_average", "fit": "peak_fit", "peak fit": "peak_fit", "Fermi edge": "peak_fit",
     "crop": P + "btn_partition_stack", "average": "average", "save": "action_save_experiment", "calibrate": "tip:calibrate",
-    "savitzky golay": SPECTRA + "operations_bar.btn_smoothing",
+    "legend": "graph_legend", "axis range": "graph_axes", "axis title": "graph_axes", "limits": "graph_axes", "RGB": "rgb_composite",
+    "trace": "z_profile", "savitzky golay": SPECTRA + "operations_bar.btn_smoothing",
 }
 
 
@@ -432,7 +434,7 @@ class InAthinaTests(MainWindowTestCase):
         with patch.object(window, "_alignment_running", True):
             busy = {command.command_id: command.needs for command in window._commands_to_search()}
         self.assertEqual(busy[P + "btn_flip_stack"], "the drift correction to end")
-        # A profile waits for nothing: its commands are under Image now, too.
+        # A profile waits for nothing: its commands are in a menu of their own.
         self.assertEqual((busy["z_profile"], busy["line_profile"]), ("an image window", "an image window"))
 
     def test_an_export_works_after_its_menu_greyed_it(self) -> None:

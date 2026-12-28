@@ -1,4 +1,4 @@
-"""View > Overlay: two images on each other, and Save Moved (2026-12-24)."""
+"""Graph > Overlay: two images on each other, and Save Moved (2026-12-24)."""
 
 from __future__ import annotations
 

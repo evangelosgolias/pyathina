@@ -1,4 +1,4 @@
-"""View > Overlay: two images on each other, to see where they agree.
+"""Graph > Overlay: two images on each other, to see where they agree.
 
 The layout the user approved on 2026-12-24: the two datasets above the image,
 four ways to compare them (Fade, Wipe, Blink, Difference), one slider that

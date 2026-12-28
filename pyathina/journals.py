@@ -1,4 +1,4 @@
-"""What journals ask of a figure (View > New Figure): its widths, its greatest
+"""What journals ask of a figure (Graph > New Figure): its widths, its greatest
 height, the size of its text and how the letters (a), (b) … are written.
 
 The numbers are from the journals' own pages, read on the day in

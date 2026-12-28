@@ -1,4 +1,4 @@
-"""View > New Figure in the program: panels follow their windows, nothing the
+"""Graph > New Figure in the program: panels follow their windows, nothing the
 user made is lost, and the page shows what the windows show."""
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ class NewFigureTests(FigureTestCase):
         self.assertEqual(len(self.window.experiment.items()), count + 1)
 
     def test_menus_search_and_keys(self) -> None:
-        menu = self.window.subject_menus["View"]
+        menu = self.window.subject_menus["Graph"]
         texts = [action.text() for action in menu.actions()]
         self.assertIn("New Figure", texts)
         self.assertEqual(texts[texts.index("New Figure") + 1], "Figures")

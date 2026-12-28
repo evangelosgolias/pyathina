@@ -281,7 +281,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
     # ⌘⌫ in the window: close it and remove its dataset (the app asks).
     close_and_remove_requested = pyqtSignal(str)
     # The save button: keep this window as a saved graph (the app asks for
-    # its name; Window > Saved Graphs recreates it).
+    # its name; Graph > Saved Graphs recreates it).
     save_graph_requested = pyqtSignal(str)
     # Show as ▸ Extract to dataset… of a complex image (the app asks which
     # parts).
@@ -407,7 +407,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.btn_save_graph = QPushButton()
         self.btn_save_graph.setToolTip(
             "Save graph…: keep this window's colors, zoom and pan, display "
-            "range, layer and drawing under a name. Window > Saved Graphs "
+            "range, layer and drawing under a name. Graph > Saved Graphs "
             "recreates it."
         )
         self.btn_save_graph.setAccessibleName("Save graph")
@@ -486,7 +486,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             QSizePolicy.Policy.Preferred,
         )
         # The badge: "Active" on the window operations act on, "Active/L"
-        # when its view is also linked to another window's (View > Linked
+        # when its view is also linked to another window's (Graph > Linked
         # View), "L" on a linked window that is not the active one.
         self.lbl_active = QLabel("Active")
         self.lbl_active.setToolTip(ACTIVE_BADGE_TIP)
@@ -1681,7 +1681,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self._update_badge()
 
     def set_linked_indicator(self, partner: str | None) -> None:
-        """Show that the window's view is linked (View > Linked View) to
+        """Show that the window's view is linked (Graph > Linked View) to
         that of the window showing ``partner``, or not (None)."""
         self._badge_partner = None if partner is None else str(partner)
         self._update_badge()
@@ -1698,7 +1698,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if partner is not None:
             tips.append(
                 f"Linked view with {partner}: zoom, pan and layer follow each other "
-                "(View > Linked View)."
+                "(Graph > Linked View)."
             )
         if text:
             self.lbl_active.setText(text)

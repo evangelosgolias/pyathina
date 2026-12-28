@@ -186,7 +186,7 @@ class MenuBarOfTheDataBrowserTests(MainWindowTestCase):
     def test_tools_open_on_the_image_in_front(self) -> None:
         window = self.window
         self.assertEqual(window.workspace.selected_item_id(), self.selected.item_id)
-        self.choose("View", "Slice Viewer")
+        self.choose("Graph", "Slice Viewer")
         self.assertEqual(list(window.slice_viewer_windows), [self.front.item_id])
         window.slice_viewer_windows[self.front.item_id].close()
         self.activate(self.shown)
@@ -202,7 +202,7 @@ class MenuBarOfTheDataBrowserTests(MainWindowTestCase):
         row = window.workspace._browser_items[self.selected.item_id]
         place = tree.visualItemRect(row).center()
         QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=place)
-        self.choose("View", "Slice Viewer")
+        self.choose("Graph", "Slice Viewer")
         self.assertEqual(list(window.slice_viewer_windows), [self.selected.item_id])
         window.slice_viewer_windows[self.selected.item_id].close()
 
@@ -217,7 +217,7 @@ class MenuBarOfTheDataBrowserTests(MainWindowTestCase):
         window.edit_undo()
         self.assertEqual(self.selected.parent_id, folder.folder_id)  # it moved back
         self.activate(self.shown)
-        self.choose("View", "Info Cursor")
+        self.choose("Graph", "Info Cursor")
         self.assertTrue(info_cursor_for(self.shown).is_shown())
         # A key in the Data Browser is the Data Browser's again.
         self.activate(window)

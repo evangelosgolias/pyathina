@@ -1,4 +1,4 @@
-"""The subject menus (View, Image, Analysis) between Edit and Window: entries run
+"""The subject menus (Data, Image, Profiles, Analysis, Graph) between Edit and Window: entries run
 their command (its current shortcut shown, greyed out when it does not apply) or
 click the panel button they stand for (enabled and checked as it is); Window >
 Panels opens the panels."""
@@ -41,7 +41,7 @@ class SubjectMenuTests(MainWindowTestCase):
         return item_id, display
 
     def entries(self, title: str) -> list[str]:
-        """A menu, or a submenu ("Image > Profiles"), as the user sees it: '-' for a line, then its entries,
+        """A menu, or a submenu ("Profiles"), as the user sees it: '-' for a line, then its entries,
         with '(off)' after greyed-out ones."""
         title, _sign, sub = title.partition(" > ")
         menu = self.window.subject_menus[title]
@@ -100,7 +100,7 @@ class SubjectMenuTests(MainWindowTestCase):
             return
         self.assertEqual(
             [action.text() for action in bar.actions()],
-            ["File", "Edit", "View", "Image", "Analysis", "Window", "Help"],
+            ["File", "Edit", "Data", "Image", "Profiles", "Analysis", "Graph", "Window", "Help"],
         )
         # The second row, for menus the user moves there: at the top of the
         # Data Browser, and hidden while it is empty.
@@ -131,7 +131,7 @@ class SubjectMenuTests(MainWindowTestCase):
     def test_a_submenu_shows_its_keys_and_what_applies(self) -> None:
         self.show_image()
         self.assertEqual(
-            self.entries("Image > Profiles"),
+            self.entries("Profiles"),
             [
                 "Z-profile\tZ",
                 "Line Profile\tL",
@@ -249,7 +249,7 @@ class SubjectMenuTests(MainWindowTestCase):
         self.show_image("second")
         first_id, _display = self.show_image("first")
         action = self.action("linked_view")
-        self.entries("View")
+        self.entries("Graph")
         self.assertFalse(action.isChecked())
         with patch.object(
             QInputDialog, "getItem",
@@ -261,7 +261,7 @@ class SubjectMenuTests(MainWindowTestCase):
         action.trigger()  # unlinks
         self.assertNotIn(first_id, self.window._linked_views)
         self.assertFalse(action.isChecked())
-        self.entries("View")
+        self.entries("Graph")
         self.assertFalse(action.isChecked())
 
     def test_linked_view_tells_two_windows_of_one_image_apart(self) -> None:

@@ -14,7 +14,7 @@ then Graph0, Graph1, …
 
 This module holds the names, the list and the questions (the name, whether
 to replace a graph, and what to do with a drawing changed since). The
-windows' side, Window > Save Graph…, Window > Saved Graphs and the save button
+windows' side, Graph > Save Graph…, Graph > Saved Graphs and the save button
 of image windows, is :mod:`pyathina.app_saved_graphs`.
 """
 
@@ -203,7 +203,7 @@ class SaveGraphDialog(QDialog):
         self.lbl_problem.setMinimumHeight(2 * self.lbl_problem.fontMetrics().lineSpacing())
         set_label_role(self.lbl_problem, "warning")
         layout.addWidget(self.lbl_problem)
-        where = QLabel("Window > Saved Graphs recreates it.")
+        where = QLabel("Graph > Saved Graphs recreates it.")
         set_label_role(where, "hint")
         layout.addWidget(where)
         self.buttons = QDialogButtonBox(

@@ -81,7 +81,7 @@ class ConsolesMixin:
         When its x and y values changed on the same pixels (``change``, as
         the session recorded it; SetScale; the
         session moved the image's own drawing), what the windows hold and
-        its saved profiles' geometry move too, as after Edit > Scaling, Angles to k > Change Scaling…;
+        its saved profiles' geometry move too, as after Data > Change Scaling…;
         with other rows or columns a window's own text, shapes and marks
         have no place any more. After Undo the profiles' geometry goes back
         through all since ``scales`` (the session's scales_before) instead."""
@@ -163,7 +163,7 @@ class ConsolesMixin:
             return
         self.show_python_console()
 
-    # ---------------------------- the Make/Edit data dialogs (Edit > Make and Edit Data)
+    # ---------------------------- the Make/Edit data dialogs (Data)
     def _console_window(self) -> PythonConsoleWindow:
         """The console window, made (not shown) when needed: the Waves
         dialogs run their commands in its Igor console."""

@@ -1068,7 +1068,7 @@ class MenuTests(CommandCase):
         with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             self.window.append_selected_images()
         named = information.call_args.args[2].split("(")[1].split(")")[0]
-        self.assertEqual(named, "Analysis > 4D Data > Extract Chunks…")
+        self.assertEqual(named, "Data > 4D Data > Extract Chunks…")
         self.assertIn(named, known)
 
     def test_average_stack_is_greyed_for_a_single_image(self) -> None:

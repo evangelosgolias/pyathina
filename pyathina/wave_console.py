@@ -2537,7 +2537,7 @@ class WaveConsole(code.InteractiveConsole):
             return console._result(stack, wave)
 
         def RotateAxes(wave, order):
-            """RotateAxes(w, "XZY"): swap axes, as in the Rotate menu."""
+            """RotateAxes(w, "XZY"): swap axes, as Image > Geometry > Rotate Axes."""
             return console._result(rotate_axes(console._stack_of(wave), str(order)), wave)
 
         def Edges(wave, method="sobel", size=3, passes=1):

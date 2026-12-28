@@ -2127,7 +2127,7 @@ class WorkspaceDock(QWidget):
         current = self.data_tree.currentItem()
         return next((i for i, row in self._browser_items.items() if row is current), None)
 
-    def _selected_profile_item_ids(self) -> list[str]:
+    def selected_profile_item_ids(self) -> list[str]:
         if self._experiment is None:
             return []
         profile_ids = []
@@ -2693,7 +2693,7 @@ class WorkspaceDock(QWidget):
                 if self._experiment is not None
                 else None
             )
-            profile_ids = self._selected_profile_item_ids()
+            profile_ids = self.selected_profile_item_ids()
             append_menu = QMenu("Append to graph", menu)
             graph_targets = self._profile_graph_targets()
             if profile_ids and graph_targets:

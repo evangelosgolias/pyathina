@@ -24,7 +24,7 @@ Steps
 -----
 
 1. Select the stack in the Data Browser. It need not be displayed.
-2. Right-click it and choose **Slice viewer**, or choose **View > Slice Viewer**
+2. Right-click it and choose **Slice viewer**, or choose **Graph > Slice Viewer**
    (or **⌘K**, "slice"). Of several selected stacks, each gets its window. With
    an image window in front, the menu and ⌘K open that image; so does **Slice
    viewer** in the image's right-click menu.
@@ -73,7 +73,7 @@ Good to know
   the values. Of two layers at the value typed, the nearer one is taken.
 * The viewer follows its dataset: processing, a new name, another chunk of 4D
   data. Of complex data it shows the magnitude, and saves the complex values.
-* The axis names come from the dataset: give your own with **Edit > Scaling, Angles to k >
+* The axis names come from the dataset: give your own with **Data >
   Change Scaling…**.
 
 Profiles

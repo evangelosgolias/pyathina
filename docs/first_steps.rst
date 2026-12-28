@@ -131,7 +131,7 @@ Where the two discs overlap there is both. More: :doc:`how_to_stxm`.
 A band map
 ----------
 
-1. Double-click ``band_map``, then **View > Slice Viewer**. Drag the lines in the three
+1. Double-click ``band_map``, then **Graph > Slice Viewer**. Drag the lines in the three
    pictures: the cuts follow.
 2. **Draw path** makes a cut along any line.
 

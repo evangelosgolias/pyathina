@@ -104,7 +104,7 @@ from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox
 
-from pyathina.app_subject_menus import EDIT_ENTRIES, SubjectMenusMixin
+from pyathina.app_subject_menus import SubjectMenusMixin
 from pyathina.app_menu_arrangement import MenuArrangementMixin
 from pyathina.app_lateral_size import LateralSizeMixin
 from pyathina.app_repeat_processing import RepeatProcessingMixin
@@ -354,7 +354,7 @@ class MainWindow(
         complex_data.install_cast_guard()
         self._connect_spaces_panel()
         self._connect_workspace()
-        # Menu bar order: File, Edit, View, Image, Analysis
+        # Menu bar order: File, Edit, Data, Image, Profiles, Analysis, Graph
         # (app_subject_menus), Window, Help.
         self._create_file_menu()
         self._create_edit_menu()
@@ -738,14 +738,10 @@ class MainWindow(
         )
 
     def _create_edit_menu(self) -> None:
-        """Edit: Undo and Redo of the window in front, the menus of the data
-        (app_subject_menus), and Preferences."""
+        """Edit: Undo and Redo of the window in front, and Preferences."""
         self.edit_menu = self.menuBar().addMenu("Edit")
         # Undo and Redo of the window in front (the Data Browser: a move).
         self._create_undo_entries()
-        self.edit_menu.addSeparator()
-        self._add_subject_entries(self.edit_menu, EDIT_ENTRIES)
-        self.edit_menu.aboutToShow.connect(self._refresh_subject_menus)
         self.edit_menu.addSeparator()
         self.action_preferences = self.edit_menu.addAction("Preferences...")
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)

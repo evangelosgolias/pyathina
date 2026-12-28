@@ -161,7 +161,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         titles = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertEqual(
             titles,
-            ["File", "Edit", "View", "Image", "Analysis", "Window", "Help"],
+            ["File", "Edit", "Data", "Image", "Profiles", "Analysis", "Graph", "Window", "Help"],
         )
 
     def test_window_opens_the_operations_panel(self) -> None:
@@ -183,10 +183,6 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 "Minimize\tCtrl+M",
                 "Zoom",
                 f"Window Title…\t{WINDOW_TITLE_SHORTCUT} (off)",
-                "-",
-                "Duplicate Graph\tShift+D (off)",
-                "Save Graph… (off)",
-                "Saved Graphs",
                 "-",
                 "Spaces",
                 "Background Tasks",
@@ -488,7 +484,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
 
     def test_an_entrys_key_runs_the_command_that_applies(self) -> None:
         """The Mac's menu bar takes ⌘I before the window in front does, for
-        View > Info Cursor as long as that entry was last on. In the Data
+        Graph > Info Cursor as long as that entry was last on. In the Data
         Browser the key is Show metadata's: nothing happened there once a
         command had run on an image or graph."""
         self.window.show()

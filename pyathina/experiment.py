@@ -508,7 +508,7 @@ NOTEBOOKS_IN_MARKDOWN_METADATA_KEY = "pyathina_notebooks_in_markdown"
 
 @dataclass
 class ExperimentFigure:
-    """A figure of the experiment (View > New Figure): its name, and what is on
+    """A figure of the experiment (Graph > New Figure): its name, and what is on
     its page (:meth:`pyathina.figure_page.Page.record`). As it was when it was
     asked for: change one with :meth:`Experiment.update_figure`."""
     figure_id: str

@@ -1,4 +1,4 @@
-"""View > Slice Viewer: a stack in three linked cuts (the user, 2026-12-16)."""
+"""Graph > Slice Viewer: a stack in three linked cuts (the user, 2026-12-16)."""
 
 from __future__ import annotations
 
@@ -912,7 +912,7 @@ class SliceViewerTests(MainWindowTestCase):
 
     def test_the_menu_entry(self) -> None:
         def entry():
-            view = self.window.subject_menus["View"]
+            view = self.window.subject_menus["Graph"]
             view.aboutToShow.emit()
             return next(a for a in view.actions() if a.text() == "Slice Viewer")
 

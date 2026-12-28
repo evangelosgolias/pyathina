@@ -116,7 +116,7 @@ chunks**.
 
 **t profile**
    The mean (or sum) of the selected region on the layer shown, for every
-   chunk (below). **Analysis > 4D Data > t Profile** and **t–z Map** do
+   chunk (below). **Data > 4D Data > t Profile** and **t–z Map** do
    the same. The region takes its pixels as a Z profile does; pixels
    without a value (NaN) are left out, and a chunk with none in the region
    gives NaN.

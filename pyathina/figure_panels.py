@@ -1,5 +1,5 @@
 """What a panel of a figure page shows, at any size: an image or a graph with
-its axes, color bar, legend and scale bar (View > New Figure).
+its axes, color bar, legend and scale bar (Graph > New Figure).
 
 :class:`ImagePanel` and :class:`GraphPanel` take what a window of athina shows
 (the colors its pixels have, the part in view, the curves as they are drawn,

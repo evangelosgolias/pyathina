@@ -1,4 +1,4 @@
-"""View > Stitch Images: images of neighbouring regions as one large map.
+"""Image > Stitch Images: images of neighbouring regions as one large map.
 
 The layout the user approved on 2026-12-24: the pieces in a table on the left,
 the map on the right. Place All finds the places from what the pieces show;

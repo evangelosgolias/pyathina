@@ -1,4 +1,4 @@
-"""View > New Figure and View > Figures: pages with panels (a), (b) … for a
+"""Graph > New Figure and Graph > Figures: pages with panels (a), (b) … for a
 paper, which follow the windows they were made from (:mod:`pyathina.figure_window`).
 
 This part reads how a window looks (colors, levels, zoom, drawing, curves), as
@@ -63,7 +63,7 @@ from pyathina.stack_display import StackDisplayWindow
 from pyathina.ui_features import UserCommand, add_menu_entry
 from pyathina.window_placement import place_beside
 
-VIEW_FIGURES = "View > Figures"
+GRAPH_FIGURES = "Graph > Figures"
 # What a graph's right-click menu makes of its curves (pyqtgraph's Plot Options).
 _GRAPH_OPTIONS = (
     "logXCheck", "logYCheck", "fftCheck", "derivativeCheck", "phasemapCheck", "subtractMeanCheck",
@@ -166,7 +166,7 @@ class FiguresMixin:
 
     # ............................................................ the menu
     def _create_figures_menu(self, parent_menu) -> None:
-        """View > Figures: those kept, by name, then Delete ▸ (or None)."""
+        """Graph > Figures: those kept, by name, then Delete ▸ (or None)."""
         self.figures_menu = QMenu("Figures", parent_menu)
         self.figures_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
         parent_menu.addMenu(self.figures_menu)
@@ -195,8 +195,8 @@ class FiguresMixin:
         """The figures for Search Commands (⌘K)."""
         return [
             UserCommand(
-                f"figure:{figure.figure_id}", figure.title, lambda key=figure.figure_id: self.open_figure(key), "View",
-                place=VIEW_FIGURES, search=command_search.Entry((figure.title,), VIEW_FIGURES),
+                f"figure:{figure.figure_id}", figure.title, lambda key=figure.figure_id: self.open_figure(key), "Graph",
+                place=GRAPH_FIGURES, search=command_search.Entry((figure.title,), GRAPH_FIGURES),
             )
             for figure in self.experiment.figures()
         ]
@@ -567,7 +567,7 @@ class FiguresMixin:
         return next((item for item in self.experiment.items() if item.item_id not in before and item.profile is not None), None)
 
     def _figure_panel_of_graph(self, name: str) -> Panel | None:
-        """A panel that shows a saved graph (Window > Saved Graphs)."""
+        """A panel that shows a saved graph (Graph > Saved Graphs)."""
         record = graphs.find_graph(self.experiment.metadata, name)
         item = self.experiment.get(str(record["item_id"])) if record is not None else None
         if item is None or item.stack is None:

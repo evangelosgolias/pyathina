@@ -1,5 +1,5 @@
 """Tools for band maps in the main window (the user's picks of 2026-12-19):
-Image > Filters > Second Derivative… and Edit > Scaling, Angles to k > Convert Angles to k…."""
+Image > Filters > Second Derivative… and Data > Convert Angles to k…."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ class BandToolsMixin:
         return self._k_conversion_item() is not None
 
     def convert_angles_to_k(self) -> None:
-        """Edit > Scaling, Angles to k > Convert Angles to k…: a new dataset on axes of k."""
+        """Data > Convert Angles to k…: a new dataset on axes of k."""
         item = self._k_conversion_item()
         if item is None:
             QMessageBox.information(
