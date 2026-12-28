@@ -885,6 +885,57 @@ class SavedGraphWindowTests(MainWindowTestCase):
                         recreated = self.window.recreate_saved_graph(f"S{number}")
                     self.assertEqual(recreated.stack.data[recreated.current_index, 3, 3], 10.0)
 
+    def test_a_graph_finds_its_layer_after_swaps_and_new_scales(self) -> None:
+        # Layers and chunks exchanged at any time, before the graph was saved
+        # too, and new scales were not followed: another image came back, or
+        # "no longer in hs" was said of a layer that was there.
+        def swap(item_id):
+            self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+            self.window.swap_active_layers_and_chunks()
+
+        def scale(item_id):
+            from pyathina.app_scaling import DatasetScalingDialog
+            stack = self.window.experiment.get(item_id).full_stack
+            with (
+                patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted),
+                patch.object(DatasetScalingDialog, "scaling", return_value=(
+                    {"x": None, "y": None, "z": (0.0, 10.0 * (stack.n_images - 1)), "t": None},
+                    {axis: axis for axis in "xyzt"}, {axis: stack.axis_units(axis) for axis in "xyzt"},
+                )),
+            ):
+                self.window.set_item_scaling(item_id)
+
+        def flip(item_id):
+            self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+            self.window.flip_active_stack()
+
+        def without_first(item_id):
+            self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+            with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-0", True)):
+                self.window.remove_active_images()
+
+        for number, (before, since) in enumerate((
+            ((), (scale, flip)), ((swap,), (scale, flip)), ((swap,), (scale, without_first)),
+            ((), (without_first, scale, swap)), ((swap, scale), (swap, scale, flip)), ((), (scale, swap, scale, flip)),
+        )):
+            with self.subTest(before=[one.__name__ for one in before], since=[one.__name__ for one in since]):
+                item_id, _display = self.show_chunks(4, 5)
+                for step in before:
+                    step(item_id)
+                display = self.window.stack_display_windows[item_id]
+                self.window._set_active_window(item_id, display)
+                self.window.set_item_chunk(item_id, 2)
+                display.set_frame(1)
+                shown = float(display.stack.data[1, 3, 3])
+                self.save_graph(display, name=f"T{number}")
+                for step in since:
+                    step(item_id)
+                self.window.set_item_chunk(item_id, 0)
+                with patch("pyathina.saved_graphs.ask_drawing_choice", return_value="keep"):
+                    recreated = self.window.recreate_saved_graph(f"T{number}")
+                self.assertNotIn("no longer", self.window.statusBar().currentMessage())
+                self.assertEqual(float(recreated.stack.data[recreated.current_index, 3, 3]), shown)
+
     def test_a_graph_saved_after_a_swap_that_was_taken_back(self) -> None:
         # No swap in the history any more: layer 0 of chunk 1 was shown, which
         # is layer 1 of chunk 0 again.

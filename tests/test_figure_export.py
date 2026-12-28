@@ -456,6 +456,58 @@ class ExportGraphicsTests(MainWindowTestCase):
             item.outline_rect().width() / display.viewer.plot.vb.sceneBoundingRect().width(), on_screen, delta=1e-6
         )
 
+    def test_what_the_window_shows_across_the_images_edge_is_whole_in_a_figure(self) -> None:
+        # A figure ends at the image's edge: a bar of 2 µm that stood half
+        # over the empty space beside the image was 1 µm long, and said 2 µm.
+        from pyathina.figure_export import laid_out
+
+        display = self._display(self._checkerboard())  # 7.9 x 5.9 µm
+        layer, view = display.viewer.drawing_layer, display.viewer.plot.vb
+        view.setRange(rect=QRectF(-4.05, -3.05, 16.0, 12.0), padding=0.0)
+        self.app.processEvents()
+        edges = {"left": (0.0, 3.0), "right": (7.8, 3.0), "top": (4.0, 0.0), "bottom": (4.0, 5.85)}
+        for edge, place in edges.items():
+            for pin in ("window", "image"):
+                point = list(place) if pin == "image" else layer.from_screen(layer.to_screen(place, "image"), "window")
+                box = {"pin": pin, "points": [point], "style": {}}
+                layer.set_records([
+                    {**box, "id": "bar", "kind": "scalebar", "length": 2.0, "anchor": [0.5, 0.5]},
+                    {**box, "id": "wheel", "kind": "colorwheel", "radius": 20.0, "anchor": [0.5, 0.5], "first": -90.0, "last": 90.0},
+                    {**box, "id": "text", "kind": "text", "text": "Fe"},
+                    {"id": "mark", "kind": "distance", "pin": "image", "points": [[7.7, 1.0], [7.7, 1.4]], "style": {}},
+                    {"id": "line", "kind": "line", "pin": "image", "points": [list(place), [1.0, 1.0]], "style": {}},
+                ])
+                before = {item.object_id: item.outline_rect() for item in layer.items()}
+                with self.subTest(edge=edge, pin=pin), laid_out(display.viewer, FigureSettings()):
+                    area = view.rect().adjusted(-0.01, -0.01, 0.01, 0.01)
+                    for name in ("bar", "wheel", "text"):
+                        self.assertTrue(area.contains(layer.item(name).outline_rect()), name)
+                    left, right = layer.item("bar").handle_points()
+                    self.assertAlmostEqual((right.x() - left.x()) / view.width() * view.viewRect().width(), 2.0, places=3)
+                    self.assertTrue(area.contains(layer.item("mark").label_polygon().boundingRect()))
+                    self.assertEqual(  # a shape keeps its place
+                        layer.item("line").screen_points(),
+                        [layer.to_screen(list(place), "image"), layer.to_screen([1.0, 1.0], "image")],
+                    )
+                self.assertEqual({item.object_id: item.outline_rect() for item in layer.items()}, before)
+
+    def test_a_label_at_the_edge_is_whole_in_a_small_figure(self) -> None:
+        # Text keeps its size in points: beside a smaller image its end was cut off.
+        from pyathina.figure_export import laid_out
+
+        display = self._display(self._checkerboard(), size=(900, 700))
+        layer, view = display.viewer.drawing_layer, display.viewer.plot.vb
+        layer.set_records([
+            {"id": "text", "kind": "text", "pin": "window", "points": [[0.8, 0.5]], "text": "domain", "style": {}},
+            {"id": "free", "kind": "text", "pin": "window", "points": [[0.25, 0.25]], "text": "Fe", "style": {}},
+        ])
+        self.assertTrue(view.boundingRect().contains(layer.item("text").outline_rect()))
+        with laid_out(display.viewer, FigureSettings(width_pt=5 * CM, font_pt=8.0)):
+            area, free = view.boundingRect(), layer.item("free").outline_rect()
+            self.assertTrue(view.rect().adjusted(-0.01, -0.01, 0.01, 0.01).contains(layer.item("text").outline_rect()))
+            self.assertAlmostEqual(free.x() / area.width(), 0.25, places=6)  # with room beside it: at its place
+            self.assertAlmostEqual(free.y() / area.height(), 0.25, places=6)
+
     def test_text_size_in_points(self) -> None:
         display = self._display(self._checkerboard())
         sizes = {}

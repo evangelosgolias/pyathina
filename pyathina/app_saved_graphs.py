@@ -36,8 +36,8 @@ from pyathina.experiment import DRAWING_KEY_KINDS, with_new_ids
 from pyathina.graph_look import look_state
 from pyathina.image_operations import fitted_directions
 from pyathina.layer_places import (
-    axis_values, chunk_taken_out, layers_record, place_now, saved_axis, saved_numbering, scales_of, swapped_since,
-    swaps_of,
+    axis_values, chunk_taken_out, chunks_record, layers_record, place_now, saved_axis, scales_and_swaps, scales_of,
+    swapped_since, swaps_of,
 )
 from pyathina.lineslice import LineSliceWindow
 from pyathina.measurement_marks import mark_units, xy_units
@@ -115,14 +115,18 @@ def _on_scales_since(record: dict, drawing: list[dict], stack: ImageStack) -> tu
     undone, as open windows follow them: cropped or with a layer less by now,
     the image alone does not tell where its places are. (Graphs of 1.80.3 or
     earlier follow the changes made from then on.)"""
-    own, now, same = record.get("scales") or [], scales_of(stack), 0
+    own, since, same = record.get("scales") or [], scales_and_swaps(stack), 0
+    now = [step for step, _swaps in since]
+    # z and t of a step are the layers and chunks of the graph, unless these
+    # were exchanged an odd number of times in between.
+    chunks = record.get("chunks")
+    swaps = chunks.get("swaps", 0) if isinstance(chunks, dict) else swaps_of(stack)
     while same < min(len(own), len(now)) and own[same] == now[same]:
         same += 1
     undone = [{axis: ends[::-1] for axis, ends in step.items()} for step in reversed(own[same:])]
-    for step in [*undone, *now[same:]]:
+    for step, at in [*((step, swaps) for step in undone), *since[same:]]:
         values = {axis: [axis_values(end["axis"]) for end in ends] for axis, ends in step.items()}
-        # (Layers and chunks that changed places since are told by their units.)
-        for key, axis in (("layers", "z"), ("chunks", "t")) if not swaps_of(stack) else ():
+        for key, axis in zip(("layers", "chunks"), "zt" if (at - swaps) % 2 == 0 else "tz"):
             kept = record.get(key)
             if axis in step and isinstance(kept, dict) and kept.get("unit") == step[axis][0]["unit"]:
                 if (moved := _axis_on(kept.get("axis"), *values[axis])) is not None:
@@ -457,7 +461,7 @@ class SavedGraphsMixin:
         }
         if item.is_4d:
             record["chunk"] = int(item.current_chunk)
-            record["chunks"] = {**saved_numbering(item.full_stack, "t"), "swaps": swaps_of(item.full_stack)}
+            record["chunks"] = chunks_record(item.full_stack)
         try:
             # A name in use: the dialog asked before replacing that graph.
             graphs.add_graph(self.experiment.metadata, record, replace=True)

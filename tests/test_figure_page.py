@@ -613,6 +613,38 @@ class FileTests(unittest.TestCase):
                 self.assertAlmostEqual(len(white), length / seen * one.box.place[2] * dpi / 25.4, delta=1.6)
                 self.assertEqual(white[-1] - white[0] + 1, len(white))  # one bar
 
+    def test_a_scale_bar_across_the_images_edge_in_the_window_is_whole(self) -> None:
+        # The page ends at the image's edge: the rest of the bar was cut off.
+        window = self.window(np.zeros((50, 50)), levels=(0.0, 1.0), colors="grey")  # 5 µm wide
+        view, layer = window.viewer.plot.vb, window.viewer.drawing_layer
+        view.setRange(rect=QRectF(-3.0, -3.0, 11.0, 11.0), padding=0.0)
+        for middle in ((0.2, 2.5), (4.7, 2.5), (2.5, 4.8)):
+            place = layer.from_screen(layer.to_screen(middle, "image"), "window")
+            layer.set_records([{
+                "id": "bar", "kind": "scalebar", "pin": "window", "points": [place], "anchor": [0.5, 0.5], "length": 2.0, "style": {},
+            }])
+            one = self.laid({"a": panel_of(window)}, color_bar=False).panels[0]
+            [bar] = one.drawn.bars
+            with self.subTest(middle=middle):
+                self.assertTrue(QRectF(0.0, 0.0, one.drawn.width, one.drawn.height).adjusted(-0.01, -0.01, 0.01, 0.01).contains(bar))
+                self.assertEqual(one.drawn.notes, [])
+
+    def test_the_pages_own_scale_bar_keeps_clear_of_a_text_beside_empty_space_too(self) -> None:
+        # With empty space beside the image in the window it was looked for in
+        # another place than it stood, and covered the text in its corner.
+        window = self.window(np.zeros((50, 50)), levels=(0.0, 1.0), colors="grey")  # 5 µm wide
+        window.viewer.drawing_layer.set_records([
+            {"id": "text", "kind": "text", "pin": "image", "points": [[3.4, 4.5]], "text": "Fe domain", "style": {}},
+        ])
+        for seen in (window.viewer._image_rect(), QRectF(-3.0, -3.0, 11.0, 11.0), QRectF(0.0, 0.0, 12.0, 12.0)):
+            window.viewer.plot.vb.setRange(rect=seen, padding=0.0)
+            one = self.laid({"a": panel_of(window)}, color_bar=False).panels[0]
+            with self.subTest(seen=seen):
+                [bar] = one.drawn.bars
+                self.assertLess(bar.center().x(), 0.5 * one.drawn.width)  # the lower left corner is free
+                self.assertGreater(bar.center().y(), 0.5 * one.drawn.height)
+                self.assertEqual(one.drawn.notes, [])
+
     def test_the_color_bar_has_the_images_colors_and_its_range(self) -> None:
         window = self.window(np.random.default_rng(0).random((20, 20)), levels=(-0.1, 0.1), colors="viridis")
         laid = self.laid({"a": panel_of(window)})

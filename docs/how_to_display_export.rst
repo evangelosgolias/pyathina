@@ -135,9 +135,11 @@ figure shows the image as the window does (the area zoomed to, contrast,
 colormap, drawings and annotations, :ref:`drawing`) with its axes. The
 window is laid out again at the export size, so text keeps its size in
 points; a color wheel and the arrows of an arrow map keep their share of the
-image, as in the window, and a scale bar's label stays inside the image. What is
+image, as in the window. What is
 pinned to the window over the image keeps its place over it, also when the window
-shows empty space beside the image, which a figure leaves out.
+shows empty space beside the image, which a figure leaves out. Text, a scale bar,
+a color wheel or the label of a distance or an angle that would be cut off at the
+image's edge moves inside.
 
 .. figure:: _static/manual/export-graphics.png
    :alt: The Export graphics dialog for a close-up of an image.

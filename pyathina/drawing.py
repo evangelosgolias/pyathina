@@ -965,6 +965,7 @@ class DrawingItem(pg.GraphicsObject):
         # The part of the window's view that a figure shows, as fractions of
         # it (DrawingLayer.set_figure_part); None: all of it.
         self.figure_part: QRectF | None = None
+        self.whole_in_figure = False  # the window shows it; so does the figure
         self.setAcceptHoverEvents(True)
         self.relayout()
 
@@ -1034,6 +1035,13 @@ class DrawingItem(pg.GraphicsObject):
                 for x, y in points
             ]
         self._points = [self.layer.to_screen(point, pin) for point in points]
+        self._lay_out()
+        if self.kind in ("text", *KEY_KINDS):
+            self._move_into_figure()
+        self._update_bounds()
+
+    def _lay_out(self) -> None:
+        """Recompute the drawing from its points on screen."""
         if self.kind == "text":
             self._text_rect = self._text_box(self._font(), self._beside_text(_TEXT_PADDING))
             if self.layer.figure is not None:
@@ -1046,7 +1054,21 @@ class DrawingItem(pg.GraphicsObject):
             self._layout_mark()
         elif self.kind == PROFILE_KIND:
             self._layout_profile()
-        self._update_bounds()
+
+    def _move_into_figure(self) -> None:
+        """A figure ends at the image's edge, where the window goes on: a
+        scale bar cut off there is shorter than its label says. What stood
+        across the edge moves inside, as a whole. (rect: pyqtgraph's
+        boundingRect is half a pixel larger than the view.)"""
+        whole, area = self._outline_rect(), self.layer.view_box.rect()
+        if self.layer.figure is None:
+            wanted = self.whole_in_figure
+        else:  # (text on a page has its place already: _place_text_in_figure)
+            wanted = self.kind != "text" and whole.intersects(area)
+        shift = _moved_inside(whole, area).topLeft() - whole.topLeft()
+        if wanted and not shift.isNull():
+            self._points = [point + shift for point in self._points]
+            self._lay_out()
 
     def _small(self) -> float:
         """The size of a small letter, of the text."""
@@ -1080,7 +1102,7 @@ class DrawingItem(pg.GraphicsObject):
         pixel = self.layer.figure.pixel
         seen = QRectF(window.topLeft(), window.size() * pixel)
         self._text_rect.moveTop(seen.center().y() - 0.5 * self._text_rect.height())
-        area = QRectF(self.layer.view_box.boundingRect())
+        area = self.layer.view_box.rect()
         if seen.intersects(area):
             self._text_rect = _moved_inside(self._text_rect, area)
 
@@ -1174,17 +1196,10 @@ class DrawingItem(pg.GraphicsObject):
         # bar near the edge (text keeps its size in points, so in a figure
         # smaller than the window, say) was cut off by the edge.
         x = left + length / 2.0 - width / 2.0
-        area = QRectF(self.layer.view_box.boundingRect())
+        area = self.layer.view_box.rect()
         if area.width() > width:
             x = min(max(x, area.left()), area.right() - width)
         self._text_rect = QRectF(x, bottom - height, width, height)
-        if self.layer.figure is not None:
-            # A bar high up has no room for a larger label above it.
-            whole = self._outline_rect()
-            down = _moved_inside(whole, area).top() - whole.top()
-            if whole.intersects(area) and down:
-                self._text_rect.translate(0.0, down)
-                self._ends = tuple(QPointF(end.x(), end.y() + down) for end in self._ends)
 
     def _bar_outline(self) -> float:
         figure = self.layer.figure
@@ -1237,9 +1252,12 @@ class DrawingItem(pg.GraphicsObject):
         self._keep_mark_label_in_figure()
 
     def _keep_mark_label_in_figure(self) -> None:
-        """Larger beside the image than in the window, it stays inside it."""
-        area = QRectF(self.layer.view_box.boundingRect())
-        if self.layer.figure is None or not any(area.contains(point) for point in self._points):
+        """Larger beside the image than in the window, or over the empty space
+        beside the image there, it stays inside the figure."""
+        area = self.layer.view_box.rect()
+        if self.layer.figure is None and not self.whole_in_figure:
+            return
+        if not any(area.contains(point) for point in self._points):
             return
         box = self.label_polygon().boundingRect()
         self._label_center += _moved_inside(box, area).topLeft() - box.topLeft()
@@ -2653,14 +2671,22 @@ class DrawingLayer(QObject):
         view (fractions of it): the image, without the empty bands beside it.
         What is pinned to the window over that part keeps its place there; a
         scale bar in the image's corner stood well inside it in the figure.
-        None: the window again."""
-        view = self.view_box.boundingRect()
+        Text, scale bars, color wheels and the labels of marks that the window
+        shows are whole in the figure. None: the window again."""
+        view = QRectF(self.view_box.boundingRect())
         for item in self._items:
-            item.figure_part = None
-            if part is None or item.record["pin"] != "window":
+            item.figure_part, item.whole_in_figure = None, False
+            if part is None or not (view.width() > 0.0 and view.height() > 0.0):
                 continue
-            centre = self.from_screen(item.outline_rect().center(), "window")
-            if view.width() > 0.0 and view.height() > 0.0 and part.contains(*centre):
+            seen = item.outline_rect()
+            x, y = self.from_screen(seen.center(), "window")
+            over_image = seen.intersects(QRectF(
+                view.x() + part.x() * view.width(), view.y() + part.y() * view.height(),
+                part.width() * view.width(), part.height() * view.height(),
+            ))
+            pinned = item.record["pin"] == "window"
+            item.whole_in_figure = view.contains(seen.center()) and (pinned or over_image)
+            if pinned and part.contains(x, y):
                 item.figure_part = QRectF(part)
 
     def set_decorations_visible(self, visible: bool) -> None:

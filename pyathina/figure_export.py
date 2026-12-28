@@ -144,8 +144,8 @@ def figure_area(viewer) -> QRectF:
 
 def _shown_part(viewer) -> QRectF | None:
     """The part of the window's view that :func:`figure_area` is, as fractions
-    of the view from its top left; None when it is all of it (a window without
-    empty bands beside the image)."""
+    of the view from its top left: all of it in a window without empty bands
+    beside the image. None when there is no view."""
     vb = viewer.plot.vb
     view = vb.boundingRect()
     shown = figure_area(viewer)
@@ -159,7 +159,7 @@ def _shown_part(viewer) -> QRectF | None:
     )
     # (Less than a pixel of the window is rounding.)
     empty = max((1.0 - part.width()) * view.width(), (1.0 - part.height()) * view.height())
-    return part if empty > 1.0 else None
+    return part if empty > 1.0 else QRectF(0.0, 0.0, 1.0, 1.0)
 
 
 def _axis_items(viewer, histogram: bool) -> list:

@@ -81,13 +81,28 @@ def keep_scale_change(before: ImageStack, after: ImageStack) -> None:
         after.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [*records[:-1], {**records[-1], RESCALED_KEY: changed}]
 
 
-def scales_of(stack: ImageStack) -> list[dict]:
+def scales_and_swaps(stack: ImageStack) -> list[tuple[dict, int]]:
     """The changes of a dataset's axes that its history kept, oldest first;
-    not of steps that also moved the pixels (a square image turned)."""
-    return [
-        record[RESCALED_KEY] for record in history(stack)
-        if isinstance(record.get(RESCALED_KEY), dict) and not moves_of({IMAGE_OPERATIONS_METADATA_KEY: [record]})
-    ]
+    not of steps that also moved the pixels (a square image turned). With
+    how often its layers and chunks had been exchanged when each was made."""
+    found, swaps = [], swaps_of(stack)
+    for record in reversed(history(stack)):
+        if record.get("operation") == "swap_z_and_t":
+            swaps -= 1
+        elif isinstance(record.get(RESCALED_KEY), dict) and not moves_of({IMAGE_OPERATIONS_METADATA_KEY: [record]}):
+            found.append((record[RESCALED_KEY], swaps))
+    return found[::-1]
+
+
+def scales_of(stack: ImageStack) -> list[dict]:
+    """The changes of a dataset's axes, as :func:`scales_and_swaps` finds them."""
+    return [step for step, _swaps in scales_and_swaps(stack)]
+
+
+def chunks_record(stack: ImageStack) -> dict:
+    """What tells later where a chunk of 4D data is, and whether the layers
+    and chunks changed places since."""
+    return {**saved_numbering(stack, "t"), "swaps": swaps_of(stack)}
 
 
 def layers_record(stack: ImageStack, name: str) -> dict:
@@ -111,9 +126,9 @@ def swaps_of(stack: ImageStack) -> int:
 
 def swapped_since(layers, chunks, stack: ImageStack) -> bool:
     """Whether the layers and chunks of a dataset (``stack``: it, or its
-    chunk shown) changed places since :func:`saved_numbering` kept both:
+    chunk shown) changed places since :func:`chunks_record` was made:
     as the number of swaps says (fewer now: a swap was taken back by Restore
-    from backup), or else the units."""
+    from backup), or else, in a record of an earlier athina, the units."""
     if not isinstance(layers, dict) or not isinstance(chunks, dict):
         return False
     now = swaps_of(stack)

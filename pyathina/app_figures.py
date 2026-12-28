@@ -49,7 +49,7 @@ from pyathina.figure_window import FigureContext, FigureWindow, OpenWindow, ask_
 from pyathina.formatting import attrs_unit, in_units, same_unit
 from pyathina.graph_axis import taken, usual_title
 from pyathina.graph_look import GraphLook, end_typing_over, look_state
-from pyathina.layer_places import layers_record, saved_numbering, scales_of
+from pyathina.layer_places import chunks_record, layers_record, scales_of
 from pyathina.info_cursor import log_axes
 from pyathina.measurement_marks import xy_units
 from pyathina.models import format_axis_value
@@ -488,7 +488,7 @@ class FiguresMixin:
             "scales": scales_of(item.full_stack),
         }
         if item.is_4d:
-            found["chunks"] = saved_numbering(item.full_stack, "t")
+            found["chunks"] = chunks_record(item.full_stack)
         return found
 
     @staticmethod

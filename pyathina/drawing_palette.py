@@ -36,6 +36,7 @@ from pyathina.drawing import (
 from pyathina.graph_text import TYPE_LIKE
 from pyathina.icons import set_icon
 from pyathina.plain_text import plain_label
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.theme import set_button_role, set_label_role, set_themed_style, tokens
 
 TOOL_BUTTONS = (
@@ -239,9 +240,9 @@ class DrawingPalette(QWidget):
         self.btn_front = self._small_button("front", "Bring to front")
         self.btn_back = self._small_button("back", "Send to back")
         self.btn_duplicate = self._small_button("copy", "Duplicate")
-        self.btn_delete = self._small_button("trash", "Delete (⌫)")
-        self.btn_undo = self._small_button("undo", "Undo (⌘Z)")
-        self.btn_redo = self._small_button("redo", "Redo (⇧⌘Z)")
+        self.btn_delete = self._small_button("trash", f"Delete ({native_shortcut_text('Backspace')})")
+        self.btn_undo = self._small_button("undo", f"Undo ({native_shortcut_text('Ctrl+Z')})")
+        self.btn_redo = self._small_button("redo", f"Redo ({native_shortcut_text('Ctrl+Shift+Z')})")
         self.btn_front.clicked.connect(lambda: self._call("bring_to_front"))
         self.btn_back.clicked.connect(lambda: self._call("send_to_back"))
         self.btn_duplicate.clicked.connect(
@@ -286,11 +287,11 @@ class DrawingPalette(QWidget):
             if on_graph else "Pinned to the image: stays on the feature when zooming"
         )
         self.btn_clear_all.setToolTip(
-            "Remove everything drawn on this graph (⌘Z brings it back)"
+            f"Remove everything drawn on this graph ({native_shortcut_text('Ctrl+Z')} brings it back)"
             if on_graph else
             "Remove everything drawn on this image: shapes, text, the scale "
             "bar, color wheel and this layer's measurement marks, and hide "
-            "the saved profiles' marks (⌘Z brings it back)"
+            f"the saved profiles' marks ({native_shortcut_text('Ctrl+Z')} brings it back)"
         )
         self.btn_done.setToolTip(f"Close the tools; the mouse works the {place} again")
         for button in (self.btn_add_scale_bar, self.btn_add_color_wheel):
@@ -625,7 +626,7 @@ class DrawingPalette(QWidget):
             self.btn_duplicate.setEnabled(bool(kinds - {PROFILE_KIND}))
         # Saved profiles' marks are hidden, not deleted.
         self.btn_delete.setToolTip(
-            "Hide on image (⌫)" if kinds == {PROFILE_KIND} else "Delete (⌫)"
+            f"{'Hide on image' if kinds == {PROFILE_KIND} else 'Delete'} ({native_shortcut_text('Backspace')})"
         )
         self.btn_undo.setEnabled(enabled and self.layer.can_undo())
         self.btn_redo.setEnabled(enabled and self.layer.can_redo())

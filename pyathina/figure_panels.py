@@ -1103,7 +1103,6 @@ class ImagePanel(_WithAxes):
             # 600 dots an inch where a wheel stands (it is rendered 4 times finer).
             layer.wheel_pixels = pixel / sizes.point / 72.0 * 600.0 / 4.0
             whole = QRectF(0.0, 0.0, drawn.width, drawn.height)
-            layer.set_figure_part(self.part)
             if choices.scale == "bar" and self.has_size:
                 records = self._with_scale_bar(layer, records, panel, whole, [key] if key is not None else [])
             elif choices.scale == "bar" and not self.has_scale_bar:
@@ -1148,6 +1147,7 @@ class ImagePanel(_WithAxes):
             def laid(record: dict) -> tuple[QRectF, float]:
                 """Where the bar stands, and what it covers of the others."""
                 layer.set_records([*records, record])
+                layer.set_figure_part(self.part)
                 layer.relayout()
                 items = {item.object_id: item for item in layer.items()}
                 box = items.pop(record["id"]).outline_rect()

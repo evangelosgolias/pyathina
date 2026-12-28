@@ -569,6 +569,29 @@ class FollowingTests(FigureTestCase):
         self.assertLess(colors[1], 5)
         self.assertEqual(item.current_chunk, 0)  # the window did not move
 
+    def test_a_panel_of_chunks_and_layers_that_changed_places(self) -> None:
+        # The panel stayed at chunk 1, layer 2, which is another image after
+        # Swap z and t, and again after Restore from backup takes it back.
+        data = np.fromfunction(lambda t, z, y, x: 1000 * t + 100 * z, (3, 4, 12, 12))
+        image = self.image("4d", np.broadcast_to(data, (3, 4, 12, 12)))
+        item_id = image.item_id
+        self.window.set_item_chunk(item_id, 1)
+        image.set_frame(2)
+
+        def shown(panel) -> tuple[float, list]:
+            content = self.window._figure_content(panel)
+            stack = self.window.experiment.get(item_id).full_stack
+            return float(stack.data[content.chunk, content.layer, 3, 3]), content.notes
+
+        before = self.window._figure_panel_of(image)
+        self.assertEqual(shown(before), (1200.0, []))
+        self.window._set_active_window(item_id, image)
+        self.window.swap_active_layers_and_chunks()
+        after = self.window._figure_panel_of(image)
+        self.assertEqual([shown(before), shown(after)], [(1200.0, [])] * 2)
+        self.window.restore_experiment_backup(item_id)
+        self.assertEqual([shown(before), shown(after)], [(1200.0, [])] * 2)
+
     def test_a_panel_whose_chunk_is_gone_says_so(self) -> None:
         # With one chunk left, it was drawn in its place without a word.
         image = self.image("4d", np.stack([np.full((2, 12, 12), value) for value in (0.0, 1.0)]))
