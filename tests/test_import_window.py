@@ -70,8 +70,8 @@ class ImportWindowTests(MainWindowTestCase):
     def test_load_id_finds_the_id_at_the_end_of_a_name(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             for number, name in enumerate(("a-0123-1.tif", "b-0123.tif", "c-01234.tif", "d-0123x.tif", "e_0123.tif")):
-                tifffile.imwrite(Path(directory) / name, np.full((6, 7), number, dtype=np.float32))
-            self.window.workspace.set_root_path(Path(directory))
+                tifffile.imwrite(Path(directory).resolve() / name, np.full((6, 7), number, dtype=np.float32))
+            self.window.workspace.set_root_path(Path(directory).resolve())
             with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0123", True)):
                 self.window.load_id_stack_from_root()
             self.assertTrue(self._wait_until(lambda: "w0123" in [item.name for item in self.window.experiment.items()]))
@@ -81,11 +81,11 @@ class ImportWindowTests(MainWindowTestCase):
     def test_import_browse_uses_selected_file_without_file_dialog(self) -> None:
         workspace = self.window.workspace
         with tempfile.TemporaryDirectory() as directory:
-            experiment_file = Path(directory) / "other.h5"
+            experiment_file = Path(directory).resolve() / "other.h5"
             experiment_file.write_bytes(b"")
-            igor_file = Path(directory) / "igor.h5xp"
+            igor_file = Path(directory).resolve() / "igor.h5xp"
             igor_file.write_bytes(b"")
-            image_file = Path(directory) / "image.npy"
+            image_file = Path(directory).resolve() / "image.npy"
             np.save(image_file, np.zeros((2, 2)))
             browsed = []
             workspace.browse_paths_requested.disconnect()
@@ -189,7 +189,7 @@ class ImportWindowTests(MainWindowTestCase):
         workspace = self.window.workspace
         note = workspace.loader_help_text
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             for name in ("scan.hdr", "scan_a000.xim", "report.docx", "a.dat", "b.dat"):
                 (root / name).write_bytes(b"\0" * 16)
             workspace.set_root_path(root)
@@ -233,7 +233,7 @@ class ImportWindowTests(MainWindowTestCase):
 
         workspace = self.window.workspace
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory) / "run"
+            folder = Path(directory).resolve() / "run"
             folder.mkdir()
             for index in (1, 2):
                 _write_single_frame(
@@ -256,7 +256,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_text_spectra_load_as_datasets(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             csv = root / "xas.csv"
             csv.write_text("Energy (eV),TEY,FY\n700,1,5\n701,2,6\n702,3,7\n")
             dat = root / "edge.dat"  # a text .dat: no Elmitec header
@@ -336,7 +336,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_double_clicking_loader_folder_does_not_request_load(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             dat_folder = root / "run_01"
             dat_folder.mkdir()
             self.window.workspace.set_root_path(root)
@@ -360,7 +360,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_double_clicking_loader_file_requests_single_file_load(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             image_file = root / "frame.dat"
             image_file.write_bytes(b"test")
             self.window.workspace.set_root_path(root)
@@ -382,7 +382,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_loader_back_forward_and_up_navigate_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             child = root / "child"
             child.mkdir()
 
@@ -419,7 +419,7 @@ class ImportWindowTests(MainWindowTestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             selected = root / "selected"
             selected.mkdir()
             self.window.workspace.set_root_path(root)
@@ -448,8 +448,8 @@ class ImportWindowTests(MainWindowTestCase):
     def test_set_root_without_selected_folder_asks_for_a_folder(self) -> None:
         workspace = self.window.workspace
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "root"
-            chosen = Path(directory) / "chosen"
+            root = Path(directory).resolve() / "root"
+            chosen = Path(directory).resolve() / "chosen"
             root.mkdir()
             chosen.mkdir()
             data_file = root / "image.npy"
@@ -635,7 +635,7 @@ class ImportWindowTests(MainWindowTestCase):
     def test_online_only_file_loads_after_a_background_download(self) -> None:
         experiment = self.window.experiment
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cloud.npy"
+            path = Path(directory).resolve() / "cloud.npy"
             np.save(path, np.ones((3, 4), dtype=np.float32))
             release = self._simulate_online_only("cloud.npy")
 
@@ -658,7 +658,7 @@ class ImportWindowTests(MainWindowTestCase):
         experiment = self.window.experiment
         folder = experiment.create_folder("Drops")
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cloud.npy"
+            path = Path(directory).resolve() / "cloud.npy"
             np.save(path, np.ones((3, 4), dtype=np.float32))
             release = self._simulate_online_only("cloud.npy")
             release.set()
@@ -687,7 +687,7 @@ class ImportWindowTests(MainWindowTestCase):
             ]
 
         with tempfile.TemporaryDirectory() as directory:
-            paths = [str(Path(directory) / name) for name in ("a.npy", "xas.txt")]
+            paths = [str(Path(directory).resolve() / name) for name in ("a.npy", "xas.txt")]
             np.save(paths[0], np.ones((3, 4)))
             Path(paths[1]).write_text("700 1\n701 2\n", encoding="utf-8")
             self.window.load_workspace_paths(paths)
@@ -699,8 +699,8 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertEqual(dropped(answer), ["root/B/a.npy", "root/B/xas"])
             self.assertEqual(dropped(answer), ["root/B/a.npy_0", "root/B/xas_0"])
             # As one stack; spectra beside its images load on their own.
-            np.save(Path(directory) / "b.npy", np.ones((3, 4)))
-            paths.append(str(Path(directory) / "b.npy"))
+            np.save(Path(directory).resolve() / "b.npy", np.ones((3, 4)))
+            paths.append(str(Path(directory).resolve() / "b.npy"))
             self.window.load_workspace_stack_paths([paths[0], paths[2]])
             [name] = [
                 item.name
@@ -714,7 +714,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_open_experiment_downloads_first_and_recent_keeps_it(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cloud.h5"
+            path = Path(directory).resolve() / "cloud.h5"
             source = Experiment()
             source.add_stack(ImageStack(np.ones((1, 3, 4)), name="saved"))
             save_experiment_hdf5(source, path)
@@ -791,7 +791,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_download_for_a_replaced_experiment_is_not_loaded(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cloud.npy"
+            path = Path(directory).resolve() / "cloud.npy"
             np.save(path, np.ones((3, 4), dtype=np.float32))
             release = self._simulate_online_only("cloud.npy")
             self.window.load_workspace_paths([str(path)])
@@ -871,7 +871,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_open_recent_keeps_an_experiment_it_could_not_open_yet(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "kept.h5"
+            path = Path(directory).resolve() / "kept.h5"
             save_experiment_hdf5(Experiment(), path)
             self.window._remember_recent_experiment(path)
 
@@ -906,8 +906,8 @@ class ImportWindowTests(MainWindowTestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            first = Path(directory) / "first.npy"
-            second = Path(directory) / "second.npy"
+            first = Path(directory).resolve() / "first.npy"
+            second = Path(directory).resolve() / "second.npy"
             np.save(first, np.zeros((3, 4), dtype=np.float32))
             np.save(second, np.ones((3, 4), dtype=np.float32))
             self.window.workspace.show_import_window()
@@ -928,8 +928,8 @@ class ImportWindowTests(MainWindowTestCase):
         from tests.test_igor_io import _write_test_ibw
 
         with tempfile.TemporaryDirectory() as directory:
-            line = Path(directory) / "line.ibw"
-            image = Path(directory) / "image.ibw"
+            line = Path(directory).resolve() / "line.ibw"
+            image = Path(directory).resolve() / "image.ibw"
             image_data = np.arange(6, dtype=np.float32).reshape(2, 3)
             _write_test_ibw(
                 line,
@@ -963,7 +963,7 @@ class ImportWindowTests(MainWindowTestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "multi.h5"
+            path = Path(directory).resolve() / "multi.h5"
             with h5py.File(path, "w") as h5:
                 h5.create_dataset("first", data=np.zeros((2, 3, 4)))
                 h5.create_dataset("nested/second", data=np.ones((3, 4)))
@@ -999,7 +999,7 @@ class ImportWindowTests(MainWindowTestCase):
             "Only nested",
         )
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "multi.h5"
+            path = Path(directory).resolve() / "multi.h5"
             with h5py.File(path, "w") as h5:
                 h5.create_dataset("first", data=np.zeros((2, 3, 4)))
                 h5.create_dataset("nested/second", data=np.ones((3, 4)))
@@ -1035,7 +1035,7 @@ class ImportWindowTests(MainWindowTestCase):
             "Only first",
         )
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
+            folder = Path(directory).resolve()
             first_file = folder / "first-file.h5"
             second_file = folder / "second-file.h5"
             with h5py.File(first_file, "w") as h5:
@@ -1059,7 +1059,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_full_hdf5_import_dialog_selects_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "full.h5"
+            path = Path(directory).resolve() / "full.h5"
             with h5py.File(path, "w") as h5:
                 h5.create_dataset("first", data=np.zeros((2, 3, 4)))
 
@@ -1083,7 +1083,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_hdf5_profile_dialog_sets_active_profile(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "profile.h5"
+            path = Path(directory).resolve() / "profile.h5"
             with h5py.File(path, "w") as h5:
                 h5.create_dataset("entry/data", data=np.zeros((2, 3, 4)))
 
@@ -1123,7 +1123,7 @@ class ImportWindowTests(MainWindowTestCase):
             ],
         }
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "beamline-profile.json"
+            path = Path(directory).resolve() / "beamline-profile.json"
             path.write_text(json.dumps(profile), encoding="utf-8")
             dialog = HDF5ImportProfileDialog(parent=self.window)
             try:
@@ -1162,8 +1162,8 @@ class ImportWindowTests(MainWindowTestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            first = Path(directory) / "first.npy"
-            second = Path(directory) / "second.npy"
+            first = Path(directory).resolve() / "first.npy"
+            second = Path(directory).resolve() / "second.npy"
             np.save(first, np.zeros((3, 4), dtype=np.float32))
             np.save(second, np.ones((3, 4), dtype=np.float32))
             self.window.workspace.show_import_window()
@@ -1181,7 +1181,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_load_id_to_stack_searches_only_current_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             nested = root / "nested"
             nested.mkdir()
             later = root / "image-7206-10.npy"
@@ -1225,7 +1225,7 @@ class ImportWindowTests(MainWindowTestCase):
         self.assertEqual(workspace.btn_load_pattern_stack.text(), "Load matching")
         self.assertIn("Load matching:", workspace.loader_page.toolTip())
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             (root / "sub").mkdir()
             for name, value in (
                 ("img-0042-10.npy", 10.0),
@@ -1281,7 +1281,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_loader_folder_expansion_uses_natural_dat_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
+            folder = Path(directory).resolve()
             later = folder / "frame10.dat"
             earlier = folder / "frame2.dat"
             later.write_bytes(b"")
@@ -1296,7 +1296,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_imported_and_browsed_folders_show_their_notes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "source.h5"
+            path = Path(directory).resolve() / "source.h5"
             source = Experiment()
             sample = source.create_folder("Sample A")
             source.set_folder_note(sample.folder_id, "Fe/Ni bilayer")
@@ -1347,7 +1347,7 @@ class ImportWindowTests(MainWindowTestCase):
         dragged = [*ids[:2], stacked.item_id]  # all but c
         folder = experiment.create_folder("yesterday")
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "yesterday.h5"
+            path = Path(directory).resolve() / "yesterday.h5"
             save_experiment_hdf5(experiment, path)
             self.window.import_experiment_nodes(
                 {
@@ -1381,7 +1381,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_browse_experiment_opens_separate_source_window(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "source.h5"
+            path = Path(directory).resolve() / "source.h5"
             source = Experiment()
             source.add_stack(
                 ImageStack(np.ones((1, 3, 4)), name="browsed")
@@ -1413,7 +1413,7 @@ class ImportWindowTests(MainWindowTestCase):
         with tempfile.TemporaryDirectory() as directory, patch(
             "PyQt6.QtWidgets.QMessageBox.critical"
         ) as error:
-            paths = [Path(directory) / f"run_{number}.npy" for number in range(4)]
+            paths = [Path(directory).resolve() / f"run_{number}.npy" for number in range(4)]
             for number, path in enumerate(paths):
                 np.save(path, np.full((20, 30), number, dtype=np.float32))
             paths[2].write_bytes(paths[2].read_bytes()[:1000])
@@ -1431,7 +1431,7 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertEqual(len(self.window.experiment), 3)
             self.assertRegex(error.call_args.args[2], "^run_2.npy: ")
 
-            other = Path(directory) / "other.npy"
+            other = Path(directory).resolve() / "other.npy"
             other.write_bytes(b"no array")
             self.window.load_workspace_paths([str(other), str(paths[2])])
             first, second = error.call_args.args[2].splitlines()
@@ -1442,7 +1442,7 @@ class ImportWindowTests(MainWindowTestCase):
         # Whether it is an experiment was asked first, and the error of that
         # was an "Unexpected error".
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "scan.nxs"
+            path = Path(directory).resolve() / "scan.nxs"
             with h5py.File(path, "w", libver="latest") as h5:
                 h5["image"] = np.ones((4, 5))
             content = bytearray(path.read_bytes())
@@ -1454,7 +1454,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_a_scan_that_still_runs_is_named_in_plain_words(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "scan.h5"
+            path = Path(directory).resolve() / "scan.h5"
             with h5py.File(path, "w", libver="latest") as running:
                 running["image"] = np.ones((4, 5))
                 running.flush()
@@ -1472,7 +1472,7 @@ class ImportWindowTests(MainWindowTestCase):
             return [item.name for item in self.window.experiment.items()]
 
         with tempfile.TemporaryDirectory() as directory:
-            stopped, good = (Path(directory) / name for name in ("stopped.h5", "good.npy"))
+            stopped, good = (Path(directory).resolve() / name for name in ("stopped.h5", "good.npy"))
             with h5py.File(stopped, "w") as h5:
                 h5["data"] = np.zeros((0, 3, 4))
             np.save(good, np.ones((1, 3, 4)))
@@ -1496,11 +1496,11 @@ class ImportWindowTests(MainWindowTestCase):
         # Read as a plain HDF5 file it gave each dataset twice, as
         # "…/current/data" and "…/original/data", without its axes.
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "beamtime.h5"
+            path = Path(directory).resolve() / "beamtime.h5"
             source = Experiment()
             source.add_stack(ImageStack(np.ones((2, 3, 4)), name="xas"))
             save_experiment_hdf5(source, path)
-            np.save(Path(directory) / "other.npy", np.zeros((3, 4)))
+            np.save(Path(directory).resolve() / "other.npy", np.zeros((3, 4)))
 
             self.window.load_workspace_paths([str(path)])
 
@@ -1515,7 +1515,7 @@ class ImportWindowTests(MainWindowTestCase):
                 self.window, "_active_hdf5_import_profile", return_value={"data_path": "/x"}
             ):
                 self.window.load_workspace_paths(
-                    [str(path), str(Path(directory) / "other.npy")]
+                    [str(path), str(Path(directory).resolve() / "other.npy")]
                 )
             self.assertEqual(
                 [item.name for item in self.window.experiment.items()], ["other.npy"]
@@ -1527,7 +1527,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_browse_h5xp_and_drop_igor_wave_into_data_browser(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "igor.h5xp"
+            path = Path(directory).resolve() / "igor.h5xp"
             source_data = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
             with h5py.File(path, "w") as h5:
                 folder = h5.create_group("Igor folder")
@@ -1584,7 +1584,7 @@ class ImportWindowTests(MainWindowTestCase):
         workspace = self.window.workspace
         self.assertIn("*.pxp", workspace.file_model.nameFilters())
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "igor.pxp"
+            path = Path(directory).resolve() / "igor.pxp"
             source_data = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
             _write_test_pxp(
                 path,
@@ -1654,7 +1654,7 @@ class ImportWindowTests(MainWindowTestCase):
             return [row for i in range(item.childCount()) for row in (item.child(i), *rows(item.child(i)))]
 
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "igor.pxp"
+            path = Path(directory).resolve() / "igor.pxp"
             _write_test_pxp(path, [
                 wave(1.0, "I/I0"),
                 (_PXP_FOLDER_START, b"I"), wave(2.0, "I0"),
@@ -1688,7 +1688,7 @@ class ImportWindowTests(MainWindowTestCase):
         item = source.add_stack(ImageStack.from_chunks(chunks), name="four")
         item.chunk_index, item.all_chunks = 1, True
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "four.athina.h5"
+            path = Path(directory).resolve() / "four.athina.h5"
             save_experiment_hdf5(source, path)
             self.window.import_experiment_nodes(
                 {"source_path": str(path), "nodes": [{"type": "dataset", "id": item.item_id}]},
@@ -1700,7 +1700,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_browse_hdf5_file_and_import_selected_dataset(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "generic.h5"
+            path = Path(directory).resolve() / "generic.h5"
             source_data = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
             with h5py.File(path, "w") as h5:
                 entry = h5.create_group("entry")
@@ -1745,7 +1745,7 @@ class ImportWindowTests(MainWindowTestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "igor.h5xp"
+            path = Path(directory).resolve() / "igor.h5xp"
             outside = np.full((3, 4), 7.0, dtype=np.float32)
             source_data = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
             with h5py.File(path, "w") as h5:
@@ -1789,7 +1789,7 @@ class ImportWindowTests(MainWindowTestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "parent.h5"
+            path = Path(directory).resolve() / "parent.h5"
             source = Experiment()
             source_root_item = source.add_stack(
                 ImageStack(np.zeros((1, 3, 4)), name="scan")
@@ -1890,7 +1890,7 @@ class ImportWindowTests(MainWindowTestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "dropped.hdf5"
+            path = Path(directory).resolve() / "dropped.hdf5"
             source = Experiment()
             source.add_stack(
                 ImageStack(np.zeros((1, 3, 4)), name="not-dropped")
@@ -1956,7 +1956,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_import_experiment_remaps_copy_source_id(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "copy-source.h5"
+            path = Path(directory).resolve() / "copy-source.h5"
             source = Experiment()
             original = source.add_stack(
                 ImageStack(np.ones((1, 3, 4)), name="source")
@@ -1986,7 +1986,7 @@ class ImportWindowTests(MainWindowTestCase):
         """Save ``source``, drag its top folder in; the new items by name."""
         before = {item.item_id for item in self.window.experiment.items()}
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "other.h5"
+            path = Path(directory).resolve() / "other.h5"
             save_experiment_hdf5(source, path)
             self.window.import_experiment_nodes(
                 {
@@ -2068,7 +2068,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_dropping_source_dataset_imports_into_current_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "single-item.h5"
+            path = Path(directory).resolve() / "single-item.h5"
             source = Experiment()
             source_folder = source.create_folder("Source folder")
             source_item = source.add_stack(
