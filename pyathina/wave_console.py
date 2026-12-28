@@ -387,15 +387,18 @@ _FILLING = {np.copyto: 1, np.putmask: 2, np.place: 2}
 # numpy's functions that are no ufuncs and yet work out each point from the
 # same point alone, as arithmetic does: the result keeps the axes. (Not np.copy
 # and np.array: they are how one asks for an array.) With the places of the
-# arguments whose axes count, the first ones before the others: of np.where the
-# values' before the condition's, of np.interp not those of the curve it looks up.
+# arguments whose values the result holds, and so their unit and first their
+# axes; and of those that only lend it their axes: the condition of np.where,
+# or an image whose phase, class or mask is made. (Of np.interp not the curve
+# it looks up. The numbers that come back do not tell: a phase and a rounded
+# value are both floats.)
 _POINT_BY_POINT = {
+    **dict.fromkeys(_numpy_functions("round around fix real imag real_if_close nan_to_num"), ((0,), ())),
     **dict.fromkeys(_numpy_functions(
-        "round around fix real imag angle real_if_close isreal iscomplex isposinf isneginf nan_to_num sinc i0 "
-        "interp digitize isin"
-    ), (0,)),
-    np.searchsorted: (1,), np.isclose: (0, 1), np.clip: (0, 1, 2),
-    np.where: (1, 2, 0), np.select: (1, 2, 0), np.choose: (1, 0),
+        "angle isreal iscomplex isposinf isneginf sinc i0 interp digitize isin"
+    ), ((), (0,))),
+    np.searchsorted: ((), (1,)), np.isclose: ((), (0, 1)), np.clip: ((0, 1, 2), ()),
+    np.where: ((1, 2), (0,)), np.select: ((1, 2), (0,)), np.choose: ((1,), (0,)),
 }
 # Those that find a number type for all the arrays they are given.
 _TYPE_FOR_ALL = {np.where, np.select, np.choose, "where"}
@@ -684,10 +687,16 @@ class Wave(NDArrayOperatorsMixin):
         # (Made in the number type it was told, or an array of the user's own.)
         if function in _OF_ITS_SHAPE or kwargs.get("dtype") is not None or any(result is value for value in given):
             return result
-        points = _waves_of(given[place] for place in _POINT_BY_POINT.get(function, ()) if place < len(given))
+        held, lent = (
+            _waves_of(given[place] for place in places if place < len(given))
+            for places in _POINT_BY_POINT.get(function, ((), ()))
+        )
+        points = [*held, *lent]
         values = result._da.values if isinstance(result, Wave) else result  # (np.choose: by the wave's own method)
         if points and type(values) is np.ndarray and values.dtype.kind in "biufc":
             made = self._like(points, values)
+            if isinstance(made, Wave):  # (of a single point: a number)
+                made._give_unit(held[0] if held else None)
         else:
             made = _counts_as_waves(result, [value for value in given if isinstance(value, Wave)])
         if args and args[0] is self:
@@ -797,6 +806,13 @@ class Wave(NDArrayOperatorsMixin):
             # cos(φ) in rad was averaged as an angle, by circular means.
             if str(result._da.attrs.get("units", "") or "").strip().casefold() in ANGLE_UNITS:
                 del result._da.attrs["units"]
+        elif ufunc in (np.multiply, np.add, np.subtract) and method == "__call__" and isinstance(result, Wave):
+            # Plain numbers, a mask of 1 and 0 say, times an image or added to
+            # it: in the image's unit. (Not the product of a wave's own layers:
+            # counts times counts.)
+            with_unit = [wave for wave in templates if wave._da.attrs.get("units")]
+            if with_unit and not result._da.attrs.get("units"):
+                result._give_unit(with_unit[0])
         return result
 
     @staticmethod
@@ -811,8 +827,17 @@ class Wave(NDArrayOperatorsMixin):
             if data.shape == result.shape:
                 wave = Wave(data.copy(deep=False, data=result), name=template.name)
                 wave._layers, wave._widths = template._layers, template._widths
+                if result.dtype.kind == "b":
+                    # Yes and no are no quantity: (angle > 90) * image is in the image's unit.
+                    wave._give_unit(None)
                 return wave._made_of(*templates)
         return Wave(xr.DataArray(result))._made_of(*templates)
+
+    def _give_unit(self, other: "Wave | None") -> None:
+        """The unit of the values of ``other``; None: they are plain numbers."""
+        self._da.attrs.pop("units", None)
+        if other is not None and "units" in other._da.attrs:
+            self._da.attrs["units"] = other._da.attrs["units"]
 
     def _made_of(self, *waves) -> "Wave":
         """This wave, whose values are made of those of ``waves``: their

@@ -368,9 +368,9 @@ def _repeated(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
     if operation == "image_resampling":
         before, after = ([int(value) for value in record[key]][-3:] for key in ("source_shape", "target_shape"))
         # An axis that stayed stays for others too, however long it is.
+        # (Counted from the end: 4D data have their chunks in front.)
         size = [
-            new if new != old else _Code(f"{stack}.shape[{axis - 3 if stack in writer.four_d else axis}]")
-            for axis, (old, new) in enumerate(zip(before, after))
+            new if new != old else _Code(f"{stack}.shape[{axis}]") for axis, old, new in zip((-3, -2, -1), before, after)
         ]
         method = str(record.get("requested_interpolation", record.get("interpolation", "linear")))
         return _call("Resample", stack, *size, **({} if method == "linear" else {"method": method}))
@@ -606,7 +606,6 @@ class _Writer:
         self.unsure: list[str] = []
         self.shape: tuple[int, int] | None = None  # of the images, to know which drift was large
         self.backwards = (False, False)  # x, y: whether these axes run from high to low
-        self.four_d: set[str] = set()  # the variables that hold 4D data
         self.all_chunks = False  # whether the step at hand is made on all chunks of 4D data
         self.one_image = False  # whether the step at hand was made on a single image
         self._taken: set[str] = set()  # names in use
@@ -642,11 +641,8 @@ class _Writer:
         what it holds may still be wanted."""
         self.fits(expression)
         form = self.form_of(expression)
-        four_d = expression.partition("(")[0] != "Spectrum" and stack in self.four_d
         if stack is None or stack in self._kept:
             stack = self.new("result" if name in self._taken else name)
-            if four_d:
-                self.four_d.add(stack)
         shares = self.shares(expression)
         self.lines.append(f"{stack} = {expression}")
         self._borrowed.discard(stack)
@@ -700,7 +696,7 @@ class _Writer:
                 from pyathina.wave_console import _POINT_BY_POINT
 
                 function = getattr(np, method, None)
-                places = range(len(node.args)) if isinstance(function, np.ufunc) else _POINT_BY_POINT.get(function, ())
+                places = range(len(node.args)) if isinstance(function, np.ufunc) else sum(_POINT_BY_POINT.get(function, ()), ())
                 if places and node.args:  # as arithmetic: with the axes of what it is given
                     given = _one_by_one(node.args[place] for place in places if place < len(node.args))
                     return next((form for form in ("stack", "image", "array", "row") if form in map(self.form_of, given)), "number")
@@ -846,7 +842,10 @@ class _Writer:
             return _Origin(command_of(history[0]).partition("=")[0].strip(), files, len(files) > 1, part)
         item = self.experiment.get(str(source.get("item_id") or ""))
         files = source.get("files") if isinstance(source.get("files"), (list, tuple)) else ()
-        path = str(source.get("system_path") or "")
+        first = history[0].get("source") if history else None
+        # What a line of the console gave has no file itself: that of the
+        # dataset that the first step was made on.
+        path = str(source.get("system_path") or (first.get("system_path") if isinstance(first, Mapping) else "") or "")
         if not files and item is not None and _name_and_steps_fit(item, source, history):
             files = _files(item)
         if not files and path and Path(path).suffix:
@@ -854,7 +853,6 @@ class _Writer:
         several = len(files) > 1 or (not files and bool(path))
         if len(files) > 1:
             files = _files_before(tuple(str(file) for file in files), history)
-        first = history[0].get("source") if history else None
         called = str((first or {}).get("name") or source.get("name") or "") if isinstance(first, Mapping) or not first else ""
         raw = str((first or {}).get("item_id") or source.get("item_id") or "") if isinstance(first, Mapping) or not first else ""
         if several and not files:  # layers were taken out: those of the dataset that has them all still
@@ -974,10 +972,7 @@ class _Writer:
         single = _on_one_image(history, layers)
 
         def begun() -> _Code:
-            first = begin()
-            if steps[0][1] if steps else four_d:
-                self.four_d.add(first)
-            return taken(first, 0)
+            return taken(begin(), 0)
 
         def taken(stack: _Code, index: int) -> _Code:
             """The chunk that the step ``index`` was made on, from there on."""
@@ -986,7 +981,6 @@ class _Writer:
             if self._forms.get(stack) == "image":
                 del self._forms[stack]  # (known to be 4D: a macro gave it)
             chunk = self.let(stack, word, f"{stack}[{takes[index]}]")
-            self.four_d.discard(chunk)
             if self._forms.get(chunk) == "image":
                 del self._forms[chunk]  # a chunk is a stack
             elif self._forms.get(chunk) == "row":
@@ -1460,7 +1454,7 @@ class _Typed:
     def _put_call(self, call: ast.Call) -> ast.AST:
         command = self.writer.words.commands.get(call.func.id.casefold()) if isinstance(call.func, ast.Name) else None
         if command == "W" and call.args and isinstance(call.args[0], ast.Constant):
-            found = self._outer(re.split(r"[:/]", str(call.args[0].value))[-1])
+            found = self._one_of(_typed_as_path(str(call.args[0].value), self.sources))
             if found is None:
                 raise _CannotWrite(f"it uses {call.args[0].value}, which athina does not find in its history")
             return ast.Name(str(found), ast.Load())
@@ -1525,20 +1519,25 @@ class _Typed:
 
     def _outer(self, name: str) -> _Code | None:
         """The variable of a dataset of the experiment that the line read."""
-        for number, source in enumerate(self.sources):
-            called = str(source.get("name", ""))
-            if not _is_called(name, called):
-                continue
-            goes_on = source.get("history_goes_on") or (
-                # Until 1.62 it was not recorded which one it was.
-                self.stack is not None and "history" not in source and "steps" not in source and number == 0
-            )
-            if goes_on:
-                if self.stack is None:
-                    self.stack = self.begun()
-                return self.stack
-            return self.writer.operand(source, self.word if len(self.sources) == 1 else identifier(called))
-        return None
+        return self._one_of([source for source in self.sources if _is_called(name, str(source.get("name", "")))])
+
+    def _one_of(self, sources: list[Mapping]) -> _Code | None:
+        """The variable of the dataset that a name in the line fits."""
+        if not sources:
+            return None
+        source = sources[0]
+        called = str(source.get("name", ""))
+        if any(one.get("item_id") != source.get("item_id") for one in sources):
+            raise _CannotWrite(f"it uses several datasets called {called}, and which one is meant is not recorded")
+        goes_on = source.get("history_goes_on") or (
+            # Until 1.62 it was not recorded which one it was.
+            self.stack is not None and "history" not in source and "steps" not in source and source is self.sources[0]
+        )
+        if goes_on:
+            if self.stack is None:
+                self.stack = self.begun()
+            return self.stack
+        return self.writer.operand(source, self.word if len(self.sources) == 1 else identifier(called))
 
     # ............................................................ files
     def _file(self, node: ast.AST) -> str:
@@ -1635,6 +1634,26 @@ def _is_called(name: str, dataset: str) -> bool:
     from pyathina.wave_console import wave_alias
 
     return name.casefold() in (dataset.casefold(), wave_alias(dataset).casefold())
+
+
+def _typed_as_path(text: str, sources: list[Mapping]) -> list[Mapping]:
+    """The datasets that ``W("root:sub:name")`` can mean: a name may have : or
+    / in it (scan.h5:/entry/data), and two folders a dataset of one name."""
+    from pyathina.wave_console import wave_alias
+
+    def ends(path: str) -> str:
+        return "/" + re.sub(r"[:/]+", "/", path).strip("/").casefold()
+
+    def places(source: Mapping) -> list[str]:
+        name = str(source.get("name", ""))
+        path = str(source.get("data_browser_path") or name)
+        return [ends(path), ends(path.removesuffix(name) + wave_alias(name))]
+
+    # (Which folder "..:sub:name" began in is not recorded: sub:name.)
+    typed = ends(re.sub(r"^(.*[:/])?\.\.?[:/]", "", text))
+    return [one for one in sources if _is_called(text, str(one.get("name", "")))] or [
+        one for one in sources if any(place.endswith(typed) for place in places(one))
+    ]
 
 
 def _assigned_to(statement: ast.stmt) -> str:

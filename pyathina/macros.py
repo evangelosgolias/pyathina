@@ -648,9 +648,9 @@ _FILE_ANNOTATIONS = {
 
 def natural_order(paths) -> list[str]:
     """Files as a person sorts them: run_2 before run_10."""
-    from pyathina.io import _natural_path_key
+    from pyathina.io import in_name_order
 
-    return [str(path) for path in sorted((Path(path) for path in paths), key=_natural_path_key)]
+    return [str(path) for path in in_name_order(paths)]
 
 
 def call_text(name: str, arguments: Sequence[Argument], values: Mapping[str, object]) -> str:

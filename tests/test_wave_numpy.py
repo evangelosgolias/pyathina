@@ -363,6 +363,41 @@ class FunctionsTests(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(np.where(w != 3, w, 0)), np.where(values != 3, values, 0))
         self.assertIsInstance(np.where(w != 3), tuple)
 
+    def test_the_unit_stays_only_where_the_values_do(self) -> None:
+        # A phase was labelled in volts, a mask made of angles in degrees.
+        axes = {"y": [5.0, 0.0, -5.0], "x": [1.0, 3.0]}
+        def made_of(values, unit):
+            return Wave(xr.DataArray(values, dims=("y", "x"), coords=axes, attrs={"units": unit}))
+        turns, counts = made_of(np.arange(6.0).reshape(3, 2) * 60.0, "deg"), made_of(np.arange(6.0).reshape(3, 2), "counts")
+        field = made_of(np.exp(1j * counts.values), "V")
+        mask = np.where(turns > 90, 1.0, 0.0)
+        for name, made, unit in (
+            ("angle", np.angle(field), None), ("interp", np.interp(counts, [0, 9], [0, 5]), None),
+            ("digitize", np.digitize(turns, [90, 180]), None), ("searchsorted", np.searchsorted([1, 2], counts), None),
+            ("isclose", np.isclose(counts, 3), None), ("isin", np.isin(counts, [3]), None), ("where", mask, None),
+            ("select", np.select([turns > 90], [1.0], 0.0), None), ("choose", np.choose(turns > 90, [0, 1]), None),
+            ("where of values", np.where(turns > 90, counts, 0.0), "counts"), ("real", np.real(field), "V"),
+            ("where the other way", np.where(counts > 3, 0.0, turns), "deg"), ("round", np.round(turns), "deg"),
+            ("select of values", np.select([turns > 90], [counts], 0.0), "counts"),
+            ("values without a unit", np.where(counts > 3, np.sort(turns), 0.0), None),
+            ("mask times image", mask * counts, "counts"), ("image times mask", counts * mask, "counts"),
+            # Yes and no are no quantity either: a comparison was labelled in degrees, and the image under it.
+            ("comparison", turns > 90, None), ("isnan", np.isnan(counts), None), ("both", (turns > 90) & (counts > 1), None),
+            ("comparison times image", (turns > 90) * counts, "counts"), ("as numbers", (turns > 90) * 1.0 * counts, "counts"),
+            ("image times comparison", counts * (turns > 90), "counts"),
+            ("numbers added", mask + counts, "counts"), ("numbers less an image", mask - counts, "counts"),
+            ("numbers by an image", mask / (counts + 1.0), None), ("of plain numbers", mask * mask, None),
+        ):
+            with self.subTest(name):
+                self.assertEqual((made.attrs.get("units"), made.dims), (unit, ("y", "x")))
+                np.testing.assert_array_equal(made.coords["y"], axes["y"])
+        self.assertEqual([wave.attrs["units"] for wave in (turns, counts, field)], ["deg", "counts", "V"])
+        # The product of a wave's own values is not counts times a mask.
+        self.assertNotIn("units", np.multiply.reduce(counts, axis=0).attrs)
+        # A single point is a number, as before: it has no unit to take.
+        point = Wave(xr.DataArray(3.0, attrs={"units": "V"}))
+        self.assertEqual((np.where(True, point, 0.0), bool(np.isin(point, [3.0]))), (3.0, True))
+
     def test_all_functions_that_work_point_by_point_keep_the_axes(self) -> None:
         # All of numpy's that take one array: each point is worked out from
         # itself alone when points in another order give the same in that order.

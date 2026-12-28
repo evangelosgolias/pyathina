@@ -358,6 +358,68 @@ class ButtonTests(_Buttons):
         panel.spin_auto_roi_count.setValue(5)
 
     # ............................................................ one after the other
+    def test_a_line_after_a_step_by_a_button(self) -> None:
+        """What a line gives has no file: the raw data are still those of the
+        file that the first step was made on."""
+        other = self.load("other", frames()[::-1] * 0.5)
+        self.window.flip_active_stack()
+        item = self.load("w", frames())
+        self.window.flip_active_stack()  # (in place, without a backup)
+        self.console.push(f"r1 = Average(W({item.name!r}))")
+        self.console.push(f"r2 = W({item.name!r}) - W({other.name!r})")
+        self.assertEqual(self.boxes, [])
+        r1, r2 = (self.console.find_wave(name) for name in ("r1", "r2"))
+        made = self.assert_does_the_same(r1, "stack = Load(file)", "stack = Reverse(stack)", "stack = Average(stack)")
+        self.assertEqual([(one.kind, one.files) for one in made.given], [("file", (str(self.folder / "w.tif"),))])
+        made = self.assert_does_the_same(r2, "stack = Load(file)", "stack = Reverse(stack)")
+        self.assertEqual([one.kind for one in made.given], ["file", "file"])
+
+    def test_resampling_after_a_line_keeps_the_layers_of_4d_data(self) -> None:
+        """The macro took the number of chunks for that of the layers."""
+        values = frames()[:, :64, :64]
+        self.load("w", np.stack([values, values[::-1] * 1.1]))
+        self.console.push("r1 = W('w.tif') * 2")
+        item = self.show(self.console.find_wave("r1"))
+        item.all_chunks = True
+        with self.dialog("ResamplingDialog", target_shape=(5, 40, 64), interpolation_method="linear"):
+            made = self.made_by(self.window.resample_active_image)
+        self.assertEqual(made.full_stack.data.shape, (2, 5, 40, 64))
+        self.assert_does_the_same(made, "result = Resample(result, result.shape[-3], 40, result.shape[-1])")
+
+    def test_the_dataset_that_a_path_in_a_line_means(self) -> None:
+        """Two folders with a dataset of one name gave w - w, and a dataset out
+        of an HDF5 file, whose name has : and / in it, was not found."""
+        for folder, values in (("plus", frames()), ("minus", frames()[::-1] * 0.3)):
+            (self.folder / folder).mkdir()
+            tifffile.imwrite(self.folder / folder / "w.tif", values.astype(np.float32))
+            made = self.experiment.create_folder(folder, parent_id=self.experiment.root_folder_id)
+            self.experiment.set_current_folder(made.folder_id)
+            self.window.add_stack_to_experiment(load_stack_auto(self.folder / folder / "w.tif"))
+        self.console.push("near = w_tif / W('root:plus:w.tif')")  # (in minus)
+        near = self.console.find_wave("near")
+        for path in ("..:plus:w.tif", "::plus:w_tif", "./../plus/w.tif"):
+            self.console.push(f"up = W('{path}') * 2")
+            self.assert_does_the_same(self.console.find_wave("up"))
+        self.experiment.set_current_folder(self.experiment.root_folder_id)
+        for name, line in (
+            ("d", "W('root:plus:w.tif') - W('root:minus:w.tif')"), ("e", "W('minus/w_tif') / W(':plus:w_tif')"),
+            ("f", "W('plus:w.tif') - W('root:plus:w.tif') / 2"),
+        ):
+            with self.subTest(line=line):
+                self.console.push(f"{name} = {line}")
+                made = self.assert_does_the_same(self.console.find_wave(name))
+                self.assertEqual(len(made.given), 1 if name == "f" else 2)
+        with self.assertRaisesRegex(NothingToWrite, "several datasets called w.tif"):  # no guess
+            written(self.experiment, near, self.words())
+        path = self.folder / "two.h5"
+        with h5py.File(path, "w") as h5:
+            h5["entry/a"], h5["entry/b"] = (frames() * factor for factor in (1.0, 0.4))
+        for part in ("entry/a", "entry/b"):
+            self.show(self.experiment.get(self.window.add_stack_to_experiment(load_stack_auto(path, dataset_path=part))))
+            self.window.flip_active_stack()
+        self.console.push("g = W('two.h5:/entry/a') - W('root:two.h5:/entry/b')")
+        self.assert_does_the_same(self.console.find_wave("g"), "stack = Load(file, '/entry/a')", "stack = Reverse(stack)")
+
     def test_steps_with_a_window_of_their_own(self) -> None:
         item = self.load("w", frames())
         window = self.window
@@ -365,7 +427,7 @@ class ButtonTests(_Buttons):
             (self.dialog("BinningDialog", factors=(1, 2, 2)), window.bin_active_image, "stack = Bin(stack, 2)"),
             (self.dialog("BinningDialog", factors=(2, 3, 2)), window.bin_active_image, "stack = Bin(stack, 2, y=3, z=2)"),
             (self.dialog("ResamplingDialog", target_shape=(5, 60, 64), interpolation_method="cubic"), window.resample_active_image,
-             "stack = Resample(stack, stack.shape[0], 60, 64, method='cubic')"),
+             "stack = Resample(stack, stack.shape[-3], 60, 64, method='cubic')"),
             (self.dialog("BackgroundRemovalDialog", background_method="surface", polynomial_order=2, apply_all_layers=True, use_roi=False),
              window.remove_active_background, "stack = Background(stack, 2)"),
             (self.dialog("BackgroundRemovalDialog", background_method="x_profile", polynomial_order=1, apply_all_layers=True, use_roi=False),

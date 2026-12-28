@@ -213,7 +213,8 @@ class ButtonTests(history._Buttons):
                     self.console.push(line.format(f"{name}_tif"))
                     self.show(item)
                     self.window.set_item_chunk(item.item_id, 1)
-                    self.assert_does_the_same(self.made_by(self.window.average_active_stack), "result = result[1]")
+                    variable = "stack" if smoothed else "result"  # (a second one, where the line was the first step)
+                    self.assert_does_the_same(self.made_by(self.window.average_active_stack), f"{variable} = {variable}[1]")
 
     def test_xmcd_within_one_chunk(self) -> None:
         item = self.load("ts", np.stack([frames()[:4], frames(seed=9)[:4]]))
