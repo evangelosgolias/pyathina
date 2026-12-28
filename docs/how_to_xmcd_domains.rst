@@ -220,7 +220,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    ``SetScale d 0, 0, "deg", map`` too, or the angles are still read as radians.
 
 ``Bin width`` and ``Symmetry``
-   Bins of 1–30° (5° by default). With ``180°``, θ and θ + 180° count as one
+   Bins of 1–30° (5° by default). A typed width is shown as the one used: a whole
+   number of bins goes round. With ``180°``, θ and θ + 180° count as one
    axis, as XMLD sees them; ``90°`` folds four ways; ``360°`` keeps every
    direction apart. The rose repeats the folded bins around the circle.
 
@@ -236,7 +237,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
 
 ``Series``
    One rose per layer, labelled with its z value (1.6 nm, 5 nm, …), or one
-   per dataset selected in the Data Browser (4D datasets left out): side by
+   per dataset selected in the Data Browser, of the layer its window shows (the
+   first one without a window; 4D datasets left out): side by
    side, on one scale, in a column, a row or a grid. An axis has the color it
    has on the window's image, on every rose. A dataset whose units
    are degrees or radians is read in them, any other in the window's
@@ -331,9 +333,9 @@ wall or in noise.
 
 ``Angle``
    0° points right and angles grow anticlockwise, as the image shows them
-   and as the angle histogram counts them. ``Offset`` is added to every
-   angle; untick ``Anticlockwise`` for angles that grow clockwise. The arrows
-   show the values of the map. An XMLD angle map in the lab needs neither: its
+   and as the angle histogram counts them. ``Offset`` is where 0°
+   points on the image; untick ``Anticlockwise`` for angles that grow clockwise
+   from there. The arrows show the values of the map. An XMLD angle map in the lab needs neither: its
    angles are the directions on the image (:ref:`xmld-map`). When its image was
    not turned to the lab, new arrows start with the offset it needs, −FoVRot,
    and the status says when another one is set, with **Set them** to put it
@@ -369,7 +371,7 @@ and the experiment's layout keep them.
    pixels, 1 where it has an arrow, and the direction drawn (degrees).
    **angle** is the mean angle of the map, in the map's own frame;
    **direction drawn** is that of the arrow on the image, anticlockwise from
-   the right: the angle with **Offset** added, and counted the other way where
+   the right: **Offset** plus the angle, or **Offset** minus the angle where
    **Anticlockwise** is off. Empty where there is no arrow.
 
 ``Copy to drawing layer``

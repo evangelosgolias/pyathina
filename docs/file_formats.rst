@@ -337,6 +337,8 @@ ignored. The dataset's metadata says so
 (``source_color_mode``, such as ``RGB`` or ``palette``, and
 ``color_conversion``). A gray picture saved in color, with equal channels,
 keeps its values exactly; a PNG, JPEG or GIF one has no such metadata.
+Three or four images that a Python script saved in one TIFF file with
+``tifffile`` are layers, though the file calls them red, green and blue.
 
 Igor axis conversion
 --------------------

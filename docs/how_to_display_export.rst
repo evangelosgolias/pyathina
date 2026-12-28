@@ -57,8 +57,10 @@ Application preferences
 -----------------------
 
 Open **Edit > Preferences...** (the application Preferences menu on macOS).
-The pane groups persistent defaults into six tabs:
+The pane groups persistent defaults into seven tabs:
 
+* **General:** check for updates when athina starts, and which versions, stable
+  or experimental (:doc:`standalone_app`).
 * **Display:** colormap, contrast range, automatic contrast updates, histogram
   visibility and aspect ratio. These affect newly opened image windows.
 * **Plots:** how new graphs look and how profile windows start
@@ -68,8 +70,7 @@ The pane groups persistent defaults into six tabs:
 * **Workspace:** show the Operations Panel on startup, restore saved
   experiment windows when opening a project, the tabs of the Operations
   window (STXM and the 1D and 4D data processing panels are out unless
-  chosen; a tab left out opens on its own from **Window > Panels**), and check
-  for updates when athina starts (:doc:`standalone_app`).
+  chosen; a tab left out opens on its own from **Window > Panels**).
 * **Scan List:** how often :doc:`the scan list <scan_list>` looks for new scans,
   and what the files of your scans are called (:ref:`scan-names`).
 * **Saving:** autosave (:doc:`basics/saving`).
@@ -205,9 +206,14 @@ processing:
   and athina says so after the export);
 * TIFF keeps numerical values, coordinates, and metadata, and athina reads
   them back when the file is loaded again;
-* the other formats show the image as its window does, also when x or y is
-  stored from high to low, and receive a JSON sidecar with metadata, its
-  coordinates in the picture's order (TIFF keeps the stored order);
+* the other formats write a gray picture, black at the smallest value and white
+  at the largest (of a stack, over all its layers). A map of directions, such as
+  that of the magnetization, gets the colors in which its window opens instead.
+  The picture lies as in the window,
+  also when x or y is stored from high to low. For the colors and the display
+  range of the window use :ref:`Export > Graphics… <export-graphics>`. A JSON
+  sidecar holds the metadata, its coordinates in the picture's order (TIFF
+  keeps the stored order);
 * a file that is there is replaced only after a question, and never one that
   data of the experiment were loaded from: for data from ``scan.tiff`` athina
   suggests ``scan_export.tiff``;
@@ -222,8 +228,9 @@ RGB and grayscale conversion
 RGB/RGBA TIFF, PNG, JPEG and GIF images loaded into athina are converted to
 a scalar luminance image for normal PEEM-style processing. The conversion uses standard Rec.709
 luma weights so color channels become a false-scale grayscale intensity image.
-Scalar three-layer TIFF stacks are still treated as stacks, not RGB, when the
-file layout is not a color image.
+Three or four images that a Python script saved in one TIFF file are a stack,
+also where ``tifffile`` (or ``scikit-image``) marked them as RGB. If the layers
+of a stack are the red, green and blue of a picture, use **RGB → Gray**:
 
 **Image > Convert** has explicit conversions:
 
@@ -241,7 +248,9 @@ Linked views
 
 The Explore Images panel can link two display windows with matching X/Y units.
 After ``Linked view`` is enabled, panning or zooming either image applies the
-same calibrated view range to the other. Holding Shift while moving over an
+same calibrated view range to the other. The layers go together too, by their
+number: layer 5 of one stack with layer 5 of the other, whatever their energies
+are. Holding Shift while moving over an
 image shows a hollow marker at the corresponding physical position in the
 linked window. The badge at the right end of the toolbar shows the link:
 **Active/L** on the active window of the pair, **L** on the other.

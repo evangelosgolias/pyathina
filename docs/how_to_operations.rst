@@ -536,8 +536,8 @@ Processing operations
    the image since the backup stays, unless the pixels moved in between (a
    rotation, a crop, binning): then the drawing of the backup's time comes
    back, in a second window that draws apart too.
-   After Set Dataset Scaling, the saved profiles, the area, the line and
-   Measure stay on their pixels, on the backup's axes again. After Remove
+   After Set Dataset Scaling, what is drawn, the saved profiles, the area, the
+   line and Measure stay on their pixels, on the backup's axes again. After Remove
    chunks or Swap z ↔ t, the chunk and layer shown before them are shown.
 
 ``Average stack``
@@ -566,7 +566,10 @@ Processing operations
    −179° average to 180°. The period is 180° for an XMLD angle map (axes:
    +89° and −89° average to 90°) and a whole turn for other angles
    (directions). A bin whose angles cancel exactly has no mean: NaN. The
-   dialog says when this applies. An energy per pixel in the metadata (``EPP``)
+   dialog says when this applies. In a map of numbers, of domains or
+   particles, the mean of two numbers is that of another domain: bin the
+   image, then make its map. The status bar says so. An energy per pixel in
+   the metadata (``EPP``)
    goes with the pixels, here and in **Resampling**: twice as much after 2 × 2.
    With other factors for x than for y it becomes ``EPP x`` and ``EPP y``.
    Pixels and layers that fill no whole bin are left out: those at the highest
@@ -582,7 +585,8 @@ Processing operations
    takes the nearest pixel's value whatever interpolation is chosen (the
    dialog shows it): interpolated angles are wrong across the wrap. So does a
    map of numbers, of particles (**Particle analysis**), domains
-   (**Segment**) or overlap classes (**RGB composite**).
+   (**Segment**), clusters (**Spectral PCA**) or overlap classes (**RGB
+   composite**), and a stack made of such maps.
 
 ``Normalise by image``
    Divides an image or stack by a selected image reference, which stays
@@ -849,8 +853,9 @@ Explore
    visible image windows.
 
 ``Linked view``
-   Links two calibrated image windows so panning or zooming either window
-   updates the other.
+   Links two calibrated image windows so panning, zooming or changing the
+   layer in either window updates the other. Layers go together by their
+   number.
 
 ``Overlay``
    Two images on each other: fade, wipe, blink or their difference; the second

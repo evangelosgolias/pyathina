@@ -131,7 +131,9 @@ not compare: perimeter, circularity and eccentricity stay empty.
 Available segmentation stages include global or adaptive
 thresholds, rolling-ball background correction, Gaussian smoothing,
 morphology cleanup, border exclusion, and distance-transform watershed
-separation for touching objects. A **Manual** threshold counts itself in, as in
+separation for touching objects. (All that hangs together with a particle at the
+edge is left out with it, before the separation: a stripe as a whole, but also
+whole particles that touch one at the edge.) A **Manual** threshold counts itself in, as in
 **Threshold** and **Segment**: bright particles are the pixels at it and above,
 dark ones those at it and below. Pixels that touch at a side or at a corner
 belong to one particle, before the watershed separation cuts it where it is

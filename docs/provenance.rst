@@ -113,7 +113,8 @@ datasets rather than replacing their source. Principal Component Pursuit
 decomposes the input matrix into a low-rank background and sparse foreground
 using an inexact augmented Lagrange method. Metadata records the matrix
 construction, regularization, tolerance, iteration limit, convergence error,
-recovered rank, sparse fraction, SVD solver, optional rank cap, smoothing, and
+recovered rank, sparse fraction (the share of the foreground's values that are not 0,
+noise included), SVD solver, optional rank cap, smoothing, and
 single-image patch geometry.
 
 The experimental status means that the stored provenance is especially

@@ -63,7 +63,9 @@ Every stack tool works on 4D data:
 * A second dataset (the reference of **Normalise by image** or **by stack**,
   w1 or w2 of **XMC(L)D** and **Calculate**) gives each chunk its chunk of
   the same number, if it is 4D with as many chunks. Otherwise the chunk it
-  shows, or all of a 3D dataset, serves every chunk.
+  shows, or all of a 3D dataset, serves every chunk. So do the angle map and the
+  weight of an **Arrow map** and the two maps of a **Domain Polar Plot** for the
+  chunk shown.
 * What all chunks share is changed in every chunk, whatever the switch says:
   **Remove**, **Flip stack**, **Rotate axes**, **Rotate by FoVRot** and
   **Overwrite** in **Rotate image…**. Rotate by FoVRot refuses chunks that

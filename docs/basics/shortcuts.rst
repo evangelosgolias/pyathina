@@ -97,7 +97,7 @@ Default keys
    * - **N**
      - Square image
      - **⇧L**
-     - Link graph sliders
+     - Linked view: link two image windows
    * - **⇧C**
      - Apply grabbed settings (**Grab default**)
      - **⇧D**

@@ -120,7 +120,7 @@ between them, see their difference and move one onto the other
 into one large map (:ref:`stitch-images`).
 
 In the **Explore** tab, **Linked view** couples two calibrated windows with
-matching X/Y units: pan or zoom either one. Giving one of them other units
+matching X/Y units: pan, zoom or change the layer of either one. Giving one of them other units
 (**Set dataset scaling**) unlinks them. **Save view / Apply view** (**⇧S** /
 **S**) reuses a view; **Grab default / Apply settings** (**⇧C**) gives another
 window the display range with its **Lock**, the colormap, **1:1** and
