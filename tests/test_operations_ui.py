@@ -696,7 +696,7 @@ class OperationsUITests(MainWindowTestCase):
             ImageStack(np.full((1, 4, 5), 5.0), name="calc-first")
         )
         second_id = self.window.add_stack_to_experiment(
-            ImageStack(np.full((1, 4, 5), np.e), name="calc-second")
+            ImageStack(np.full((1, 4, 5), 10.0), name="calc-second")
         )
         self.window.processing.set_active_target(None, None)
         self.assertTrue(
@@ -754,7 +754,7 @@ class OperationsUITests(MainWindowTestCase):
             ImageStack(np.full((1, 3, 4), 5.0), name="calcw-first")
         )
         second_id = self.window.add_stack_to_experiment(
-            ImageStack(np.full((1, 3, 4), np.e), name="calcw-second")
+            ImageStack(np.full((1, 3, 4), 10.0), name="calcw-second")
         )
         tree = self.window.workspace.data_tree
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])

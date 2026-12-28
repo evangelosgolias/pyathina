@@ -115,10 +115,9 @@ def _warp_image_with_affine(
 IMAGE_CALCULATION_FUNCTIONS = {
     "abs": np.abs,
     "sqrt": np.sqrt,
-    # log is the natural logarithm, as in Python (Igor: base 10, and ln).
+    # As in Igor. (Python's log is the natural one.)
     "ln": np.log,
-    "log": np.log,
-    "log10": np.log10,
+    "log": np.log10,
     "exp": np.exp,
     "sin": np.sin,
     "cos": np.cos,
@@ -2754,7 +2753,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self.edit_expression.setPlaceholderText("Example: w1-2*log(w2)")
         self.edit_expression.setToolTip(
             "Use w1 and w2 with arithmetic and functions such as ln, log "
-            "(natural, as ln), log10, sqrt, exp, abs, minimum, maximum, and "
+            "(base 10), sqrt, exp, abs, minimum, maximum, and "
             "where, as where(w2 > 0.1, w1/w2, nan). A power is ^ or **."
         )
         expression_row.addWidget(self.edit_expression, stretch=1)

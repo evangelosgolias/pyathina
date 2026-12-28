@@ -57,8 +57,7 @@ About one correction in five brings a new fault. Read your own diff as a strange
   says otherwise. Do not guess what Igor does: look it up at docs.wavemetrics.com, or ask.
 - **Numbers from literature** (binding energies, cross sections, constants) come from primary sources, with the source in the code.
 - Drift is measured and applied in pixels. Units and axes play no role in it.
-- `log` is the logarithm of base 10 and `ln` the natural one, as in Igor. (The formula boxes of the windows still read `log` as the
-  natural one. The owner wants that changed: known, no need to report it.)
+- `log` is the logarithm of base 10 and `ln` the natural one in every formula, as in Igor. Only `np.log` is NumPy's.
 
 ## What needs the owner's word first
 

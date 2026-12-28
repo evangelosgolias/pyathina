@@ -75,16 +75,18 @@ class PowerChainTests(unittest.TestCase):
         np.testing.assert_array_equal(evaluate_profile_expression("w1^2 + 1", w1), [5.0, 10.0])
         np.testing.assert_array_equal(evaluate_profile_expression("-w1^2", w1), [-4.0, -9.0])
 
-    def test_ln_is_the_natural_logarithm_and_so_is_log(self) -> None:
-        # ln was unknown. log is the natural logarithm in the formulas (as
-        # in Python; in Igor and athina's console it is base 10).
-        w1, w2 = np.array([np.e**2]), np.array([100.0])
-        np.testing.assert_allclose(evaluate_image_expression("ln(w1)", w1, w2), [2.0])
-        np.testing.assert_allclose(evaluate_image_expression("log(w1)", w1, w2), [2.0])
-        np.testing.assert_allclose(evaluate_image_expression("log10(w2)", w1, w2), [2.0])
-        np.testing.assert_allclose(evaluate_profile_expression("ln(w1) + log(w1) + log10(w2)", w1, w2), [6.0])
-        model, _names = compile_fit_function("K0*ln(x) + K0*Log(x)")
-        np.testing.assert_allclose(model(np.array([np.e]), np.array([3.0])), [6.0])
+    def test_log_is_base_10_and_ln_natural_as_in_igor(self) -> None:
+        # (log was the natural one in these three, and base 10 in the Igor
+        # console: the user, 2026-12-28.)
+        w1, w2 = np.array([np.e**2]), np.array([1000.0])
+        for evaluate in (evaluate_image_expression, evaluate_profile_expression):
+            np.testing.assert_allclose(evaluate("ln(w1)", w1, w2), [2.0])
+            np.testing.assert_allclose(evaluate("log(w2)", w1, w2), [3.0])
+            with self.assertRaises(ValueError):  # one name for it
+                evaluate("log10(w2)", w1, w2)
+        model, _names = compile_fit_function("K0*ln(x) + K0*Log(10*x)")
+        np.testing.assert_allclose(model(np.array([1.0]), np.array([3.0])), [3.0])
+        np.testing.assert_allclose(model(np.array([10.0]), np.array([1.0])), [np.log(10.0) + 2.0])
 
     def test_the_message_says_how_each_reads_it(self) -> None:
         self.assertIn("(a^b)^c", POWER_CHAIN_MESSAGE)

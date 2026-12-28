@@ -153,7 +153,7 @@ Each does what its button does. In one line: avg = Average(Drift(Load(file))), w
    * - ``MagnetizationMap(xmcd, directions=None, grazing=16, along=True, worst=20, leave_out=(), anyway=False)``
      - the direction and size of the magnetization in every pixel, from one stack of finished XMCD images that lie on each other, a layer for each direction of the light (three at least). directions: where the light goes on each image in degrees, 0 to the right, 90 up; without them those of the z axis. grazing: the angle of the light to the surface; along=False: the XMCD is positive where the magnetization points against the light; leave\_out=[4]: without the fourth layer. It prints three answers and stops when one is doubtful, unless anyway=True; the maps go into a new folder
    * - ``Formula("where(w2 > 0.1, w1, nan)", w1, w2)``
-     - the formula of Image Calculation, layer by layer (its log is the natural logarithm)
+     - the formula of Image Calculation, layer by layer (log has base 10, ln is the natural logarithm)
    * - ``Spectrum(w, x, y, width, height, statistic="mean")``
      - the mean, or \"sum\", of a rectangle (pixels) in every layer; Spectrum(w): of the whole image
    * - ``Keep(w, "name")``

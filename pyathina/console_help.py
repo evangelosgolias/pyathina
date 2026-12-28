@@ -545,7 +545,7 @@ _PYTHON_SECTIONS = (
                   "leave_out=[4]: without the fourth layer. It prints three answers and stops when one is doubtful, unless "
                   "anyway=True; the maps go into a new folder"),
             Entry("Formula", 'Formula("where(w2 > 0.1, w1, nan)", w1, w2)',
-                  "the formula of Image Calculation, layer by layer (its log is the natural logarithm)"),
+                  "the formula of Image Calculation, layer by layer (log has base 10, ln is the natural logarithm)"),
             Entry("Spectrum", 'Spectrum(w, x, y, width, height, statistic="mean")',
                   'the mean, or "sum", of a rectangle (pixels) in every layer; Spectrum(w): of the whole image'),
             Entry("Keep", 'Keep(w, "name")', "keep w as a dataset under this name. Needed in a function of yours: a name you give there (a = …) is gone at its end"),

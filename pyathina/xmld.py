@@ -60,9 +60,9 @@ _FUNCTIONS = {
     "cos": np.cos,
     "tan": np.tan,
     "exp": np.exp,
-    # log is the natural logarithm, as in Python (Igor: base 10, and ln).
+    # As in Igor. (Python's log is the natural one.)
     "ln": np.log,
-    "log": np.log,
+    "log": np.log10,
     "sqrt": np.sqrt,
     "abs": np.abs,
 }

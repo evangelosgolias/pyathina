@@ -910,7 +910,7 @@ def commands(console) -> list[Callable]:
         )
 
     def Formula(text, w1, w2=None):
-        """Formula("where(w2 > 0.1, w1, nan)", w1, w2): what Image Calculation makes of its formula, layer by layer (log is the natural logarithm)."""
+        """Formula("where(w2 > 0.1, w1, nan)", w1, w2): what Image Calculation makes of its formula, layer by layer (log has base 10, ln is the natural logarithm)."""
         an_image(w1, "Formula")
         second = w1 if w2 is None else w2
         an_image(second, "Formula")

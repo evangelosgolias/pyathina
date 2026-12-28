@@ -659,9 +659,8 @@ Processing operations
 
 ``Calculate``
    Calculates a new dataset from two selected datasets using an expression such
-   as ``w1 + 2*log(w2)``. ``ln`` and ``log`` are the natural logarithm and
-   ``log10`` the one of base 10 (in Igor, and in athina's console, ``log``
-   is base 10). A power is written ``^`` or ``**``. A power of a
+   as ``w1 + 2*log(w2)``. ``log`` is the logarithm of base 10 and ``ln``
+   the natural one, as in Igor. A power is written ``^`` or ``**``. A power of a
    power needs brackets, ``(w1^2)^3`` or ``w1^(2^3)``: Igor reads ``w1^2^3``
    as the first and Python as the second, so athina takes neither.
    ``where(w2 > 0.1, w1, nan)`` leaves out the pixels where ``w2`` is small.

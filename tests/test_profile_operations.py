@@ -49,7 +49,7 @@ class ProfileOperationTests(unittest.TestCase):
 
     def test_expression_combines_profiles_and_functions(self) -> None:
         w1 = np.array([1.0, 2.0, 3.0])
-        w2 = np.exp(np.array([0.0, 1.0, 2.0]))
+        w2 = np.array([1.0, 10.0, 100.0])
         result = evaluate_profile_expression("w1 + 2*log(w2)", w1, w2)
         np.testing.assert_allclose(result, [1.0, 4.0, 7.0])
 

@@ -100,7 +100,7 @@ class XMCDTests(unittest.TestCase):
 
     def test_image_expression_calculation_supports_math_functions(self) -> None:
         w1 = ImageStack(np.full((1, 2, 2), 5.0), name="w1")
-        w2 = ImageStack(np.full((1, 2, 2), np.e), name="w2")
+        w2 = ImageStack(np.full((1, 2, 2), 10.0), name="w2")
 
         result = calculate_image_expression_stack(
             w1,
@@ -288,7 +288,7 @@ class XMCDTests(unittest.TestCase):
     def test_interactive_image_calculation_updates_formula_and_drift(self) -> None:
         w1 = ImageStack(np.full((1, 5, 6), 5.0), name="w1")
         w2_data = np.ones((1, 5, 6), dtype=np.float64)
-        w2_data[0, 2, 2] = np.e
+        w2_data[0, 2, 2] = 10.0
         w2 = ImageStack(w2_data, name="w2")
 
         window = InteractiveImageCalculationWindow(

@@ -199,7 +199,7 @@ class FormulaTests(unittest.TestCase):
             (LARGEST, lambda k: k[0] + k[1] * np.cos(2 * (x - k[2]))),
             ("k0 + K1*Cos(X - K2)^4 + K3*x", lambda k: k[0] + k[1] * np.cos(x - k[2]) ** 4 + k[3] * x),
             ("K0*exp(-((x - K1)/K2)^2) + pi*K3 - LOG(abs(K4))",
-             lambda k: k[0] * np.exp(-(((x - k[1]) / k[2]) ** 2)) + np.pi * k[3] - np.log(abs(k[4]))),
+             lambda k: k[0] * np.exp(-(((x - k[1]) / k[2]) ** 2)) + np.pi * k[3] - np.log10(abs(k[4]))),
             ("K0 - 2", lambda k: np.float64(k[0] - 2)),
         ):
             model, names = compile_fit_function(formula)

@@ -48,10 +48,9 @@ _FUNCTIONS = {
     "abs": np.abs,
     "cos": np.cos,
     "exp": np.exp,
-    # log is the natural logarithm, as in Python (Igor: base 10, and ln).
+    # As in Igor. (Python's log is the natural one.)
     "ln": np.log,
-    "log": np.log,
-    "log10": np.log10,
+    "log": np.log10,
     "maximum": lambda *curves: reduce(np.maximum, curves),
     "minimum": lambda *curves: reduce(np.minimum, curves),
     "sin": np.sin,
@@ -1070,7 +1069,7 @@ class FormulaDialog(QDialog):
         layout = QFormLayout(self)
         hint = QLabel(
             "Available functions: "
-            "ln, log (natural, as ln), log10, exp, sqrt, abs, sin, cos, tan, "
+            "ln, log (base 10), exp, sqrt, abs, sin, cos, tan, "
             "minimum, maximum."
         )
         hint.setWordWrap(True)
