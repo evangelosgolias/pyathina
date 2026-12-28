@@ -421,6 +421,7 @@ class WorkspaceDock(QWidget):
     make_transient_stack_requested = pyqtSignal(list)
     xps_from_saved_settings_requested = pyqtSignal(list)
     append_profiles_to_graph_requested = pyqtSignal(list, object)
+    plot_y_vs_x_requested = pyqtSignal(str, str)  # the two curves
     message_requested = pyqtSignal(str)  # for the status bar
     root_changed = pyqtSignal(str)
     selection_changed = pyqtSignal(list)
@@ -2719,6 +2720,13 @@ class WorkspaceDock(QWidget):
                 )
                 placeholder.setEnabled(False)
                 append_menu.addAction(placeholder)
+            versus_menu = QMenu("Plot Y vs X", menu)
+            if len(profile_ids) == 2:
+                for y_id, x_id in (profile_ids, profile_ids[::-1]):
+                    y_name, x_name = (self._experiment.get(item_id).name for item_id in (y_id, x_id))
+                    versus_menu.addAction(menu_text(f"{y_name} vs {x_name}")).triggered.connect(
+                        on_these_rows(lambda y=y_id, x=x_id: self.plot_y_vs_x_requested.emit(y, x))
+                    )
             is_image = (
                 selected_item is not None and selected_item.is_image
             )
@@ -2803,6 +2811,11 @@ class WorkspaceDock(QWidget):
                         "Append to graph",
                         submenu=append_menu,
                         enabled=bool(profile_ids),
+                    ),
+                    DataBrowserMenuAction(
+                        "Plot Y vs X",
+                        submenu=versus_menu,
+                        enabled=len(profile_ids) == 2,
                     ),
                     DataBrowserMenuAction(
                         "Copy full path",

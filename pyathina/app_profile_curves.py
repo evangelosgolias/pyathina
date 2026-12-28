@@ -44,6 +44,7 @@ from pyathina.profile_sampling import (
     xps_display_axis,
 )
 from pyathina.xpsprofile import XPSProfileWindow
+from pyathina.xy_curves import curve_name, curve_over
 
 # The live profiles' log, not one of this file's own.
 logger = logging.getLogger("pyathina.app_profiles")
@@ -102,6 +103,25 @@ class ProfileCurvesMixin:
         )
         labels = self.experiment.list_names(items, [label for label, _window in targets])
         return [(label, window) for label, (_label, window) in zip(labels, targets)]
+
+    def plot_y_vs_x(self, y_id: str, x_id: str) -> None:
+        """A curve of the values of one dataset over those of another (Data
+        Browser), saved beside the first and shown."""
+        y, x = (self.experiment.get(item_id) for item_id in (y_id, x_id))
+        if y is None or x is None:
+            return
+        try:
+            curve, note = curve_over(y, x)
+        except ValueError as error:
+            QMessageBox.information(self, "Plot Y vs X", f"{error}.")
+            return
+        saved = self.experiment.add_profile(
+            curve, name=curve_name(y.name, x.name), kind="Y vs X", parent_id=y.parent_id
+        )
+        self._refresh_browser(select_id=saved.item_id)
+        self._mark_experiment_dirty("plot_y_vs_x")
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(f"Plotted {y.name} vs {x.name} as {saved.name}{f': {note}' if note else ''}.")
 
     def append_profiles_to_graph(self, item_ids, graph_window) -> None:
         if graph_window is None or not callable(

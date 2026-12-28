@@ -63,6 +63,34 @@ others:
 
 Each result is a new saved profile; the original stays as it is.
 
+.. _plot-y-vs-x:
+
+Plot one curve against another
+------------------------------
+
+Select two curves of the same number of points in the Data Browser, right-click and
+choose **Plot Y vs X**: it offers both ways round, ``signal vs field`` and
+``field vs signal``. The values of the second one become the x axis, also in
+uneven steps or going back and forth, as in a field loop. The result is a curve
+of its own, ``signal_vs_field``: fits, exports, saved graphs and figures take it
+as any other. It does not change when you change the two curves later: plot them
+again. Points without an x are left out, and the status bar says how many.
+
+In the console's Igor mode ``Display signal vs field`` does the same, and
+``Interpolate2`` puts a curve on other x values::
+
+   Display signal vs field
+   Interpolate2/T=1/N=500 field, signal             // straight lines: signal_L
+   Interpolate2/T=2/N=500/Y=smooth field, signal    // cubic spline: smooth
+   Interpolate2/T=1/I=3/Y=other field, signal       // at the x of the wave other
+
+``Interpolate2`` puts the points in order itself, leaves out those without a
+value, and counts points at one x with their mean. There is no value (NaN)
+outside of the data.
+
+A text file with columns needs none of this: its first column is x
+(:ref:`text-spectra`).
+
 Plane profiles
 --------------
 

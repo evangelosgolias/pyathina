@@ -48,6 +48,7 @@ from pyathina.igor_runtime import (
 )
 from pyathina.igor_syntax import STAR, Dollar, Str, parse_statement
 from pyathina.models import is_uneven
+from pyathina.xy_curves import curve_name, curve_over, interpolated, is_y_vs_x
 
 OPERATIONS: dict = {}
 SUMMARIES: dict[str, str] = {}
@@ -2801,7 +2802,7 @@ def op_setrandomseed(runtime, cursor, name) -> None:
 # Common Igor operations athina does not provide: a clear message instead
 # of a syntax error.
 UNSUPPORTED = (
-    "Resample Interpolate2 Interpolate3D Loess CurveFit FuncFit FuncFitMD Convolve Correlate "
+    "Resample Interpolate3D Loess CurveFit FuncFit FuncFitMD Convolve Correlate "
     "FilterFIR FilterIIR Hanning WindowFunction ImageInterpolate ImageRotate ImageRegistration "
     "ImageThreshold ImageAnalyzeParticles ImageEdgeDetection ImageMorphology ImageGenerateROIMask "
     "ImageLineProfile ImageSave ImageLoad LoadWave Save SaveExperiment LoadData HDF5LoadData "
@@ -2881,17 +2882,20 @@ def op_fastop(runtime, cursor, name) -> None:
 
 def _display(runtime, cursor, name) -> None:
     cursor.flags()
-    items = []
+    items, partly = [], False
     while not cursor.at_end():
         if cursor.accept_word("vs"):
-            cursor.wave()
-            runtime.write(f"  note: athina plots each wave against its own scaling ('vs' ignored)")
+            x = cursor.wave()
+            if partly or cursor.tok.is_op("["):
+                raise IgorError(f"{name}: athina plots whole waves vs another, no parts of them")
+            items = [_y_vs_x(runtime, y, x, name) for y in items]
             continue
         if cursor.accept_word("as"):
             cursor.string()
             continue
         items.append(cursor.wave())
         while cursor.tok.is_op("["):
+            partly = True
             # Subrange display (w[][0]): athina shows the whole wave.
             cursor.parser.advance()
             cursor.parser.spans("]")
@@ -2906,7 +2910,96 @@ def _display(runtime, cursor, name) -> None:
             raise IgorError(f"{name}: {error}") from error
 
 
-@operation("Display", summary="Display wave, … (opens a viewer per wave)", any_flags=True)
+def _y_vs_x(runtime, y, x, name: str):
+    """The curve of ``y`` over the values of ``x``, a wave of its own (a graph
+    of athina shows waves over their own axis): ``y_vs_x``, made again when it
+    is there."""
+    if runtime.session.display_requested is None:
+        raise IgorError(f"{name}: Display needs the athina window.")
+    try:
+        curve, note = curve_over(y, x)
+    except ValueError as error:
+        raise IgorError(f"{name}: {error}") from error
+    folder, wanted, number = runtime.current_folder(), curve_name(y.name, x.name), 0
+    called = wanted
+    while (there := runtime.find_wave(called, folder, alias=False)) is not None and not is_y_vs_x(there.metadata):
+        number += 1
+        called = f"{wanted}_{number}"
+    made = runtime.create_wave(folder, called, curve)
+    runtime.write(f"  made {made.name}{f': {note}' if note else ''}")
+    return made
+
+
+@operation("Interpolate2", summary="Interpolate2 [/T=1|2 /N=points /E=1|2 /I[=0|3] /X=xDest /Y=yDest] [xWave,] yWave")
+def op_interpolate2(runtime, cursor, name) -> None:
+    flags = cursor.flags()
+    if flags.number("T") == 3:
+        raise IgorError(f"{name}: athina has straight lines (/T=1) and the cubic spline (/T=2), no smoothing spline")
+    spline = flags.choice("T", (1, 2), 2) == 2
+    natural = flags.choice("E", (1, 2), 1) == 2
+    where = 1 if "I" in flags and flags.raw("I") is None else flags.number("I", 0)
+    if where not in (0, 3):
+        raise IgorError(f"{name}: athina has /I=0 (even steps) and /I=3 (the x of the destination)")
+    from_dest = where == 3
+    first = cursor.wave()
+    second = cursor.wave() if cursor.accept(",") else None
+    cursor.end()
+    source = second or first
+    y = runtime.read(source)
+    data = y._own()
+    pair = {source.name: data} if second is None else {first.name: runtime.read(first)._own(), source.name: data}
+    for called, wave in pair.items():
+        if wave.ndim != 1 or np.iscomplexobj(wave.values):
+            raise IgorError(f"{name}: '{called}' is not a 1D wave of real numbers")
+    if second is None:
+        xs, x_attrs = data.coords[data.dims[0]].values, dict(data.coords[data.dims[0]].attrs)
+    else:
+        given = pair[first.name]
+        if given.size != data.size:
+            raise IgorError(f"{name}: '{first.name}' has {given.size} points and '{source.name}' {data.size}")
+        xs, x_attrs = given.values, {"long_name": first.name, "units": str(given.attrs.get("units", "") or "")}
+    y_node, x_node = flags.name_node("Y"), flags.name_node("X")
+    folder, y_name = cursor.target(y_node) if y_node is not None else (
+        runtime.current_folder(), f"{source.name}_{'CS' if spline else 'L'}"
+    )
+    x_folder, x_name = cursor.target(x_node) if x_node is not None else (None, None)
+    there = runtime.find_wave(y_name, folder, alias=False)
+    if from_dest:
+        dest = runtime.find_wave(x_name, x_folder, alias=False) if x_name else there
+        if dest is None:
+            raise IgorError(f"{name}: /I=3 takes the x of '{x_name or y_name}', which is not there")
+        dest_data = runtime.read(dest)._own()
+        if dest_data.ndim != 1 or x_name and np.iscomplexobj(dest_data.values):
+            raise IgorError(f"{name}: '{dest.name}' is not a 1D wave of real numbers")
+        at = np.asarray(dest_data.values if x_name else dest_data.coords[dest_data.dims[0]].values, dtype=np.float64)
+    else:
+        count = flags.whole("N", max(200, data.size))
+        if count < 2:
+            raise IgorError(f"{name}: /N is two points or more")
+        check_wave_size(count)
+        good = np.isfinite(np.asarray(xs, dtype=np.float64)) & np.isfinite(data.values.astype(np.float64))
+        ends = np.asarray(xs, dtype=np.float64)[good]
+        at = np.linspace(ends.min(), ends.max(), count) if ends.size else np.zeros(count)
+    try:
+        values = interpolated(xs, data.values, at, spline=spline, natural=natural)
+    except ValueError as error:
+        raise IgorError(f"{name}: {error}") from error
+    single = there is not None and runtime.read(there).dtype == np.float32
+    result = runtime.new_data((at.size,), np.float32 if single else np.float64, values=values)
+    result.attrs.update({key: data.attrs[key] for key in ("units", "long_name") if key in data.attrs})
+    if x_name:
+        if not from_dest:
+            x_result = runtime.new_data((at.size,), np.float64, values=at)
+            x_result.attrs.update({"units": x_attrs.get("units", "")})
+            runtime.create_wave(x_folder, x_name, x_result)
+    else:
+        result = result.assign_coords({result.dims[0]: (result.dims[0], at, x_attrs)})
+    runtime.create_wave(folder, y_name, result)
+    if outside := int(np.count_nonzero(np.isnan(values) & np.isfinite(at))):
+        runtime.write(f"  note: {outside} of {at.size} points lie outside the data and have no value (NaN)")
+
+
+@operation("Display", summary="Display wave, … [vs xWave] (opens a viewer per wave)", any_flags=True)
 def op_display(runtime, cursor, name) -> None:
     _display(runtime, cursor, name)
 

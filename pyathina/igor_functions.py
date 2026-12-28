@@ -12,6 +12,7 @@ number of them.
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 import time as _time
@@ -669,9 +670,9 @@ def _interp(call, x, xwave, ywave):
     return np.interp(np.asarray(x, dtype=np.float64), xs, ys)
 
 
-def _interp_nd(wave, positions, ndims: int):
-    from scipy.ndimage import map_coordinates
-
+def interp_nd(wave, positions, ndims: int):
+    """Between the points of a wave of ``ndims`` dimensions, each with its share;
+    NaN outside, and where one without a value has a share."""
     dims = dims_of(wave)
     if dims.ndims != ndims:
         raise IgorError(f"Interp{ndims}D needs a {ndims}D wave ('{wave.name}' has {dims.ndims} dimensions)")
@@ -684,26 +685,33 @@ def _interp_nd(wave, positions, ndims: int):
     fractional = [np.asarray(dims.to_index(dim, value), dtype=np.float64) for dim, value in enumerate(positions)]
     grid = np.broadcast_arrays(*fractional)
     shape = grid[0].shape
-    numpy_coords = [None] * len(grid)
-    for dim, axis in enumerate(axes_order[: len(grid)]):
-        numpy_coords[axis] = grid[dim].ravel()
     inside = np.ones(shape, dtype=bool)
+    sides = [None] * len(grid)  # by numpy's axes: the two points beside each place, and their shares
     for dim, part in enumerate(grid):
-        inside &= (part >= -1e-9) & (part <= dims.sizes[dim] - 1 + 1e-9)
-    result = map_coordinates(values, np.stack(numpy_coords), order=1, mode="nearest").reshape(shape)
+        last = dims.sizes[dim] - 1
+        inside &= (part >= -1e-9) & (part <= last + 1e-9)
+        part = np.clip(np.nan_to_num(part), 0, max(last, 0))
+        before = np.minimum(np.floor(part).astype(np.intp), max(last - 1, 0))
+        share = part - before
+        sides[axes_order[dim]] = ((before, 1.0 - share), (np.minimum(before + 1, last), share))
+    result = np.zeros(shape)
+    for corner in itertools.product(*sides):
+        weight = np.prod([share for _index, share in corner], axis=0)
+        # (On a pixel its neighbours have none: one of them without a value does not count.)
+        result += np.where(weight > 0, weight * values[tuple(index for index, _share in corner)], 0.0)
     return np.where(inside, result, np.nan)
 
 
 @igor("Interp2D", "w,n,n")
 def _interp2d(call, wave, x, y):
     """Interp2D(srcWaveName, x, y): bilinear interpolation (NaN outside)"""
-    return _interp_nd(wave, (x, y), 2)
+    return interp_nd(wave, (x, y), 2)
 
 
 @igor("Interp3D", "w,n,n,n")
 def _interp3d(call, wave, x, y, z):
     """Interp3D(srcWave, x, y, z): trilinear interpolation (NaN outside)"""
-    return _interp_nd(wave, (x, y, z), 3)
+    return interp_nd(wave, (x, y, z), 3)
 
 
 @igor("BinarySearch", "w,n")

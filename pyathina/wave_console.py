@@ -2585,6 +2585,28 @@ class WaveConsole(code.InteractiveConsole):
             for wave in waves_args(waves):
                 console.session.display(console._item_of(wave))
 
+        def between_pixels(wave, *places):
+            """As the Igor console's Interp2D and Interp3D, for one place or arrays of them."""
+            from pyathina.igor_functions import interp_nd
+            from pyathina.igor_runtime import IgorError
+
+            wave = wave if isinstance(wave, Wave) else W(wave)
+            if np.iscomplexobj(wave.values):
+                raise TypeError("real values only: take w.real, w.imag or np.abs(w) first")
+            try:
+                found = interp_nd(wave, [np.asarray(place, dtype=np.float64) for place in places], len(places))
+            except IgorError as error:
+                raise ValueError(str(error)) from None
+            return found if found.ndim else float(found)
+
+        def Interp2D(w, x, y):
+            """Interp2D(img, x, y): between the pixels of an image (bilinear, NaN outside); x and y in its units, numbers or arrays."""
+            return between_pixels(w, x, y)
+
+        def Interp3D(w, x, y, z):
+            """Interp3D(stack, x, y, z): between the pixels and layers of a stack (trilinear, NaN outside)."""
+            return between_pixels(w, x, y, z)
+
         def W(name):
             """W("liberal name") or W("root:folder:name"): any wave by name or path."""
             if isinstance(name, Wave):
@@ -2747,7 +2769,7 @@ class WaveConsole(code.InteractiveConsole):
             Duplicate, Make, between(KillWaves), between(Rename), Display, WaveList,
             between(SetDataFolder), GetDataFolder, between(NewDataFolder), between(Undo), Commands, Print,
         ]
-        others = [W, mean, WaveMax, WaveMin, numpnts]
+        others = [W, mean, WaveMax, WaveMin, numpnts, Interp2D, Interp3D]
         for function in [*transforms, *actions, *others]:
             self._helpers[function.__name__.casefold()] = function
             self._helper_names.add(function.__name__)
