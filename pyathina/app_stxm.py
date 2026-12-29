@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina import complex_data
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack, ev_in
@@ -42,6 +43,11 @@ class STXMMixin:
             raise ValueError("Pick the I₀ dataset in the STXM tab.")
         if reference.item_id == target.item_id:
             raise ValueError("The I₀ dataset is the target itself.")
+        if complex_data.is_complex(reference.profile if reference.stack is None else reference.stack.data):
+            raise ValueError(
+                f"{reference.name} holds complex values. I₀ is an intensity: for a ptychography object, the "
+                "magnitude squared |z|². Make it with Extract to dataset… in the Show as box, then pick that dataset."
+            )
         if reference.profile is not None:
             profile = reference.profile
             axis = profile.dims[0]

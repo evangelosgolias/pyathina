@@ -98,13 +98,11 @@ def build_domain_polar_profile(
         raise ValueError("The selected datasets contain no finite pixel pairs.")
     angle_values = angle_values[finite]
     angle_unit_key = str(angle_unit).lower()
-    rounding = 0.0
+    # A little below a border is on it, as in the angle histogram (count_angles).
+    single = given.dtype.kind == "f" and given.dtype.itemsize <= 4
+    rounding = 720.0 * float(np.finfo(np.float32 if single else np.float64).eps)
     if angle_unit_key in {"radian", "radians", "rad"}:
         angle_values = np.rad2deg(angle_values)
-        # A little below a border is on it, as in the angle histogram
-        # (count_angles): 90° in radians is no round number.
-        single = given.dtype.kind == "f" and given.dtype.itemsize <= 4
-        rounding = 720.0 * float(np.finfo(np.float32 if single else np.float64).eps)
     elif angle_unit_key not in {"degree", "degrees", "deg"}:
         raise ValueError(f"Unsupported angle unit: {angle_unit}")
     angle_values = np.mod(angle_values, float(periodicity))
@@ -115,8 +113,7 @@ def build_domain_polar_profile(
     edges = np.linspace(0.0, float(periodicity), bins + 1)
     indices = np.searchsorted(edges, angle_values, side="right") - 1
     indices = np.clip(indices, 0, bins - 1)
-    if rounding:
-        indices = np.where(edges[indices + 1] - angle_values <= rounding, (indices + 1) % bins, indices)
+    indices = np.where(edges[indices + 1] - angle_values <= rounding, (indices + 1) % bins, indices)
     counts = np.bincount(indices, minlength=bins).astype(np.int64)
     profile = np.full(bins, np.nan, dtype=float)
     statistic_key = str(statistic).lower()

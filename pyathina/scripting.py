@@ -15,6 +15,7 @@ import xarray as xr
 
 from pyathina import __version__
 from pyathina.analysis import hide_copied_mark, history_in, moves_undone, pixels_moved, stored_analysis_metadata
+from pyathina.complex_data import same_values
 from pyathina.console_lines import AFTER_COMMAND
 from pyathina.experiment import (
     BACKUP_SUFFIX,
@@ -33,7 +34,7 @@ from pyathina.image_operations import (
     SCRIPT_OPERATION_METADATA_KEY,
     append_operation_name,
     apply_image_filter,
-    average_stack,
+    average_layers,
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
@@ -44,6 +45,8 @@ from pyathina.image_operations import (
     reverse_stack,
     rotate_axes,
     select_stack_layers,
+    true_or_false,
+    whole_number,
 )
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
@@ -100,31 +103,10 @@ _ONE_OR_THE_OTHER = {
 }
 
 
-def _true_or_false(value: Any) -> bool:
-    """Whether ``value`` is True or False, or an array of them: numpy's and
-    xarray's too (``energy > 706`` of an axis is xarray's, and none of its
-    points is a ``bool``)."""
-    return isinstance(value, (bool, np.bool_)) or getattr(getattr(value, "dtype", None), "kind", "") == "b"
-
-
-def whole_number(value: Any, what: str) -> int:
-    """``value`` as a whole number, as pixels and layers are counted. 1.9 was
-    cut down to 1 without a word, and images binned by 1.9 were not binned."""
-    if _true_or_false(value):
-        raise ValueError(f"{what} must be a whole number, not {bool(value)}.")
-    if isinstance(value, (str, int)):
-        return int(value)
-    number = float(value)
-    # (0.3 / 0.1 is 2.9999999999999996: a whole number but for the last digits.)
-    if not np.isfinite(number) or abs(number - round(number)) > 1e-6:
-        raise ValueError(f"{what} must be a whole number, not {number:g}.")
-    return round(number)
-
-
 def layer_numbers(values: Iterable[Any]) -> list[int]:
     """The numbers of layers. True and False for each (``energy > 706``) were
     read as layers 1 and 0."""
-    masked = _true_or_false(values)
+    masked = true_or_false(values)
     if not masked and hasattr(values, "as_dataset") and getattr(getattr(values, "dtype", None), "kind", "") not in ("i", "u"):
         # A wave of the console: a mask kept as one is 0.0 and 1.0, which
         # were the layers 0 and 1. (Whole numbers are those of flatnonzero,
@@ -135,7 +117,7 @@ def layer_numbers(values: Iterable[Any]) -> list[int]:
                 "np.flatnonzero(mask) gives those where a mask is 1."
             )
     found = [] if masked else list(values)
-    if masked or any(_true_or_false(value) for value in found):
+    if masked or any(true_or_false(value) for value in found):
         raise ValueError(
             "Layers are given by their numbers, not by True and False: "
             "np.flatnonzero(mask) gives the numbers where a mask is True."
@@ -299,7 +281,7 @@ def image_axes_change(before: ImageStack | None, after: ImageStack | None):
         for equal, a, b in zip(same, old, new)
     ]
     if any(turned) and before.data.shape == after.data.shape:
-        if not np.array_equal(before.data, after.data, equal_nan=True):
+        if not same_values(before.data, after.data):
             # Reversed, not rescaled: on those axes nothing moves.
             new = tuple(a if was_turned else b for was_turned, a, b in zip(turned, old, new))
             if all(np.array_equal(a, b, equal_nan=True) for a, b in zip(old, new)):
@@ -710,7 +692,7 @@ class PyAthinaSession:
             ]
             turned = any(old.size > 1 and np.array_equal(old[::-1], new) for old, new in axes)
             # (Rescaled only, the values stay in their rows.)
-            moved = turned and not np.array_equal(before.data, stack.data, equal_nan=True)
+            moved = turned and not same_values(before.data, stack.data)
         if moved:
             forget_saved_drift(attrs)
 
@@ -1012,9 +994,7 @@ class PyAthinaSession:
         # (SetScale): the windows show the images mirrored along them.
         turned = reversed_axes(replaced.full_stack, stack) if replaced is not None else []
         before = replaced.full_stack.data if turned else None
-        stayed = turned and before.shape == stack.data.shape and np.array_equal(
-            before, stack.data, equal_nan=before.dtype.kind in "fc"
-        )
+        stayed = turned and same_values(before, stack.data)
         record["reversed_axes"] = turned if stayed else []
         wheels_follow(lay, stack)
         # w = other in Python takes the other image's drawing along, and its
@@ -1081,7 +1061,7 @@ class PyAthinaSession:
         key = _operation_key(operation)
         values = dict(parameters)
         if key == "average":
-            return average_stack(stack)
+            return average_layers(stack)
         if key == "bin":
             factors = values.pop("factors", None)
             if factors is None:

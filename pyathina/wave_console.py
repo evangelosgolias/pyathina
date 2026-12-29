@@ -43,6 +43,7 @@ import pandas as pd
 import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
+from pyathina import complex_data
 from pyathina.analysis import moves_undone
 from pyathina.drift import DRIFT_KEYS, without_drift_of_others
 from pyathina.console_lines import BY_COMMAND
@@ -61,7 +62,8 @@ from pyathina.image_operations import (
     ANGLE_UNITS,
     IMAGE_OPERATIONS_METADATA_KEY,
     apply_image_filter,
-    average_stack,
+    EmptyLayers,
+    average_layers,
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
@@ -303,7 +305,7 @@ def _same_values(one: np.ndarray, other: np.ndarray) -> bool:
     bits = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}.get(one.dtype.itemsize)
     if one.dtype == other.dtype and bits is not None and np.array_equal(one.view(bits), other.view(bits)):
         return True
-    return bool(np.array_equal(one, other, equal_nan=True))
+    return complex_data.same_values(one, other)
 
 
 def _same_axes_and_attributes(stored: xr.DataArray, changed: xr.DataArray) -> bool:
@@ -2497,8 +2499,8 @@ class WaveConsole(code.InteractiveConsole):
             stack = apply_image_filter(
                 console._stack_of(wave),
                 method=str(method),
-                size=int(size),
-                passes=int(passes),
+                size=size,
+                passes=passes,
                 sigma=float(sigma),
                 progress=console._layer_progress,
             )
@@ -2519,7 +2521,7 @@ class WaveConsole(code.InteractiveConsole):
             """Crop(w, x, y, width, height) in pixels."""
             stack = crop_stack_to_roi(
                 console._stack_of(wave),
-                (int(x), int(y), int(width), int(height)),
+                tuple(whole_number(value, "Each number of Crop") for value in (x, y, width, height)),
                 source_name=wave.name,
             )
             return console._result(stack, wave)
@@ -2528,15 +2530,19 @@ class WaveConsole(code.InteractiveConsole):
             """Resample(w, z, y, x, method="linear") to a new shape."""
             stack = resample_stack(
                 console._stack_of(wave),
-                (int(z), int(y), int(x)),
+                tuple(whole_number(value, "Each size of Resample") for value in (z, y, x)),
                 method=str(method),
                 source_name=wave.name,
             )
             return console._result(stack, wave)
 
         def Average(wave):
-            """Average(w): mean of all layers (one image)."""
-            return console._result(average_stack(console._stack_of(wave)), wave)
+            """Average(w): mean of all layers with values (one image)."""
+            empty = EmptyLayers()
+            averaged = average_layers(console._stack_of(wave), empty)
+            if note := empty.note():
+                print(f"Average: {note.removeprefix('; ')}.")
+            return console._result(averaged, wave)
 
         def Reverse(wave):
             """Reverse(w): reverse the layer order."""
@@ -2573,8 +2579,8 @@ class WaveConsole(code.InteractiveConsole):
             stack = detect_image_edges(
                 console._stack_of(wave),
                 method=str(method),
-                size=int(size),
-                passes=int(passes),
+                size=size,
+                passes=passes,
             )
             return console._result(stack, wave)
 
@@ -2585,7 +2591,7 @@ class WaveConsole(code.InteractiveConsole):
 
         def Make(name, shape, value=0.0):
             """Make("w", 100), Make("img", (z, y, x)) or Make("hs", (t, z, y, x)): new wave filled with value."""
-            dims = (int(shape),) if np.isscalar(shape) else tuple(int(s) for s in shape)
+            dims = tuple(whole_number(size, "A size of Make") for size in ([shape] if np.isscalar(shape) else shape))
             return console._store(str(name), np.full(dims, value, dtype=np.float64))
 
         def KillWaves(*waves):

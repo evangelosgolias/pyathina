@@ -366,6 +366,13 @@ def _odd_window(value: int, *, minimum: int = 3, max_length: int | None = None) 
     return window
 
 
+def _cancel(weights: np.ndarray, kernel: np.ndarray) -> bool:
+    """Whether these weights of a kernel sum to zero, beside the size of the
+    whole kernel: a mean is the same with all of it a billion times smaller,
+    but its far tails alone make none (they filled a wide gap)."""
+    return abs(float(np.sum(weights))) <= 1e-8 * float(np.sum(np.abs(kernel)))
+
+
 def _centered_kernel_filter(values, kernel) -> np.ndarray:
     y = np.asarray(values, dtype=np.float64)
     kernel_values = np.asarray(kernel, dtype=np.float64)
@@ -377,7 +384,7 @@ def _centered_kernel_filter(values, kernel) -> np.ndarray:
         raise ValueError("The smoothing kernel contains non-finite values.")
     if kernel_values.size % 2 == 0:
         raise ValueError("The smoothing kernel must have an odd number of values.")
-    if np.isclose(np.sum(kernel_values), 0.0):
+    if _cancel(kernel_values, kernel_values):
         raise ValueError("The smoothing kernel sum must not be zero.")
     if y.size == 0:
         return y.copy()
@@ -392,10 +399,9 @@ def _centered_kernel_filter(values, kernel) -> np.ndarray:
         finite = np.isfinite(samples)
         if not np.any(finite):
             continue
-        weight_sum = float(np.sum(weights[finite]))
-        if np.isclose(weight_sum, 0.0):
+        if _cancel(weights[finite], kernel_values):
             continue
-        result[index] = float(np.sum(samples[finite] * weights[finite]) / weight_sum)
+        result[index] = float(np.sum(samples[finite] * weights[finite]) / np.sum(weights[finite]))
     return result
 
 
@@ -474,7 +480,7 @@ def _parse_coefficients(text: str) -> np.ndarray:
         raise ValueError("Custom coefficients must have an odd count.")
     if not np.all(np.isfinite(values)):
         raise ValueError("Custom coefficients contain non-finite values.")
-    if np.isclose(np.sum(values), 0.0):
+    if _cancel(values, values):
         raise ValueError("Custom coefficients must not sum to zero.")
     return values
 
@@ -586,7 +592,8 @@ def aligned_profile_values(
     if not energies and there_and_back(profile_x):
         half_step = 0.5 * np.nanmean(np.abs(np.diff(profile_x)))
         if profile_x.shape == x.shape and np.nanmax(np.abs(profile_x - x)) <= half_step:
-            return profile_y.copy()
+            # (Without its field, a value is of no known point.)
+            return np.where(np.isfinite(profile_x), profile_y, np.nan)
         raise ValueError(
             "Its x values go up and down again (a field loop), and are not those of the "
             "main line: which of its branches belongs to a point cannot be told."

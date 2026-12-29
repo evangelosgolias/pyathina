@@ -33,7 +33,7 @@ from pyathina.experiment import (
     format_size,
     named_pictures,
 )
-from pyathina import ondemand
+from pyathina import complex_data, ondemand
 from pyathina.file_checks import write_protected
 from pyathina.formatting import python_scalar, storable
 from pyathina.hdf5_parallel import compressed_nbytes, read_array, write_compressed
@@ -330,9 +330,11 @@ def _same_data(first: ImageStack, second: ImageStack) -> bool:
     right = np.asarray(second.data)
     if left.shape != right.shape or left.dtype != right.dtype:
         return False
-    if left is right or np.shares_memory(left, right):
+    # The same memory read the same way. (Memory they only share says nothing:
+    # a reversed view has other values.)
+    if left.strides == right.strides and left.ctypes.data == right.ctypes.data:
         return True
-    return bool(np.array_equal(left, right, equal_nan=True))
+    return complex_data.same_values(left, right)
 
 
 def _payload_nbytes(item: ExperimentItem) -> int:

@@ -658,6 +658,7 @@ seconds, ``(t - t[0]) / np.timedelta64(1, "s")``. Masked points of a numpy
 masked array become NaN. ``session.replace("root/source", data)`` gives a dataset
 other values. Pixels, factors and layers are whole numbers, others are refused;
 ``indices=np.flatnonzero(energy > 706)`` takes the layers where a condition holds.
+``average`` leaves out layers without any value, as **Average stack** does.
 
 Available surfaces
 ------------------
@@ -725,4 +726,4 @@ Headless alignment
    ``--roi X Y W H`` gives one region, in pixels. ``--dtype uint16`` keeps the
    stack in 16-bit whole numbers; a type that cannot hold the values of the file
    (negative ones, or more than 65535) is refused, and so is a ``--cval`` for the
-   border that it cannot hold. ``--help`` lists every option.
+   border that it cannot hold; fractions that it drops are told. ``--help`` lists every option.

@@ -377,6 +377,7 @@ class SumRulesMixin:
         window.set_spectra(
             x1, y1, y2,
             w2_x=x2,
+            paired=spectra["paired"],
             x_label=spectra["x_label"],
             names=spectra["names"],
             region_text=spectra["region_text"],
@@ -470,14 +471,21 @@ class SumRulesMixin:
                 "data_browser_path": self.experiment.item_path(item.item_id),
                 "kind": "stack" if self._sum_rule_stack(item) else "profile",
             }
+        paired = None
+        if len(stacks) == 2 and stacks[0].stack.data.shape[1:] == stacks[1].stack.data.shape[1:]:
+            paired = mm.paired_means(curves, [item.stack.along(stacks[0].stack).data for item in stacks], mask)
         if stacks:
             record["region"] = {"mode": region, "geometry": deepcopy(geometry)}
+            if paired is not None and paired[2]:
+                record["region"]["pixels_with_a_value_in_one_stack_only"] = paired[2]
+                region_text += f", {paired[2]} left out where only w1 or w2 has a value"
             pixels = (
                 int(np.count_nonzero(mask)) if mask is not None
                 else int(np.prod(stacks[0].stack.data.shape[1:]))
             )
         return {
             "curves": curves,
+            "paired": None if paired is None else paired[:2],
             "pixels": pixels,
             "names": (items[0].name, items[1].name),
             "x_label": labels[0],
@@ -646,7 +654,7 @@ class SumRulesMixin:
             parent=window,
         )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
-        options = dialog.options()
+        options = dialog.options() if accepted else None
         dialog.deleteLater()
         if not accepted:
             return
@@ -758,6 +766,8 @@ class SumRulesMixin:
                 f"{' …' if len(layers) > 5 else ''} of {item.name} (no values)"
                 for item, layers in zip((first, second), maps.empty_layers) if layers
             )
+            if maps.unpaired:
+                empty += f"; {maps.unpaired} camera pixels left out at the energies where only w1 or w2 has a value"
             against = (
                 f"; r is negative in {maps.against_the_step} of them, their moments mean nothing "
                 "(a falling background?)"

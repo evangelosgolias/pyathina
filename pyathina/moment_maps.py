@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -82,6 +82,9 @@ class MomentMaps:
     uneven: tuple[float, float, int] = (0.0, 0.0, 0)
     # The layers of w1 and of w2 without any value, which were left out.
     empty_layers: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
+    # The camera pixels left out of w1 and w2 at the energies where only one
+    # of the two has a value (binned maps; see :func:`paired_images`).
+    unpaired: int = 0
 
     @property
     def uneven_light(self) -> float:
@@ -122,12 +125,32 @@ def bin_stack(stack, binning: int) -> np.ndarray:
         raise ValueError(f"The images are smaller than {b} × {b} pixels.")
     # float32 data stays float32: the binned stacks are half the size.
     binned = np.empty((layers, rows_b, columns_b), dtype=np.result_type(data.dtype, np.float32))
+    for layer in range(layers):  # a layer at a time: no copy of the stack
+        binned[layer] = _block_means(data[layer, : rows_b * b, : columns_b * b], b)
+    return binned
+
+
+def _block_means(image: np.ndarray, b: int) -> np.ndarray:
+    """The mean of each block of b × b pixels, those without a value left out."""
+    rows, columns = image.shape
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN blocks
-        for layer in range(layers):  # a layer at a time: no copy of the stack
-            blocks = data[layer, : rows_b * b, : columns_b * b].reshape(rows_b, b, columns_b, b)
-            binned[layer] = np.nanmean(blocks, axis=(1, 3), dtype=np.float64)
-    return binned
+        return np.nanmean(image.reshape(rows // b, b, columns // b, b), axis=(1, 3), dtype=np.float64)
+
+
+def whole_blocks(stack1, stack2, binning: int) -> tuple[np.ndarray, np.ndarray]:
+    """Both stacks without the edge rows and columns that fill no block of
+    ``binning`` × ``binning`` pixels. ValueError where nothing is left."""
+    stacks = [np.asarray(stack) for stack in (stack1, stack2)]
+    if any(stack.ndim != 3 for stack in stacks):
+        raise ValueError("A stack of images (energies × rows × columns) is needed.")
+    if stacks[0].shape[1:] != stacks[1].shape[1:]:
+        raise ValueError("w1 and w2 must have images of the same size.")
+    b = max(int(binning), 1)
+    rows, columns = (count // b * b for count in stacks[0].shape[1:])
+    if rows == 0 or columns == 0:
+        raise ValueError(f"The images are smaller than {b} × {b} pixels.")
+    return stacks[0][:, :rows, :columns], stacks[1][:, :rows, :columns]
 
 
 def layers_filled(stack: np.ndarray) -> np.ndarray:
@@ -150,6 +173,20 @@ class PairedLayers:
     resample: np.ndarray | None
     # The layers of w1 and of w2 without any value, which are left out.
     empty: tuple[tuple[int, ...], tuple[int, ...]]
+    # The images are those of :func:`paired_images`: w2 is at ``x`` already.
+    at_x: bool = False
+
+
+def _refuse_repeated(x, layers, whose: str) -> None:
+    """ValueError when an energy of ``x`` (ascending) comes from two layers."""
+    repeated = np.flatnonzero(np.diff(x) <= 0)
+    if repeated.size:
+        first, second = sorted(int(layer) for layer in layers[repeated[0] : repeated[0] + 2])
+        raise ValueError(
+            f"{whose} the energy {x[repeated[0]]:g} twice (layers {first} and "
+            f"{second}): moment maps need each energy once. Remove one of those "
+            "layers first."
+        )
 
 
 def paired_layers(x, x2, filled1, filled2) -> PairedLayers:
@@ -169,14 +206,8 @@ def paired_layers(x, x2, filled1, filled2) -> PairedLayers:
     layers1 = np.argsort(x, kind="stable")
     layers1 = layers1[filled1[layers1]]
     x = x[layers1]
-    repeated = np.flatnonzero(np.diff(x) <= 0)
-    if repeated.size and x.size >= 8 and np.all(np.isfinite(x)):
-        first, second = sorted(int(layer) for layer in layers1[repeated[0] : repeated[0] + 2])
-        raise ValueError(
-            f"The stacks have the energy {x[repeated[0]]:g} twice (layers {first} and "
-            f"{second}): moment maps need each energy once. Remove one of those "
-            "layers first."
-        )
+    if x.size >= 8 and np.all(np.isfinite(x)):
+        _refuse_repeated(x, layers1, "The stacks have" if x2 is None else "w1 has")
     if x.size < 8 or not np.all(np.diff(x) > 0):
         raise ValueError("The stacks need at least eight different energies.")
     layers2, own = layers1, x
@@ -188,6 +219,9 @@ def paired_layers(x, x2, filled1, filled2) -> PairedLayers:
         own = x2[layers2]
         if own.size < 2:
             raise ValueError("w2 has too few points.")
+        # (The nearest energy was the first of the two, in the spectrum of the
+        # window the last: opposite signs, where the light had changed.)
+        _refuse_repeated(own, layers2, "w2 has")
         if own.size != x.size or not np.allclose(own, x, rtol=0.0, atol=1e-9):
             # The energies of w1 that w2 covers (as sum_rules.common_grid).
             overlap = (x >= own[0] - 1e-9) & (x <= own[-1] + 1e-9)
@@ -202,6 +236,96 @@ def paired_layers(x, x2, filled1, filled2) -> PairedLayers:
             else:
                 resample = _resampling(own, x)
     return PairedLayers(x, layers1, layers2, own, resample, empty)
+
+
+def paired_images(stack1, stack2, layers: PairedLayers, binning: int) -> tuple:
+    """The images of w1 and w2 (:func:`whole_blocks`) after the binning, the pairs of layers in them,
+    and how many camera pixels were left out. A bin is the mean of the pixels
+    that have a value in w1 and in w2 at that energy: with the rim that the
+    drift correction left empty in one of them, the two means were of
+    different places, and uneven light passed for dichroism."""
+    b = max(int(binning), 1)
+    if b == 1:  # a pixel without a value in one of them comes out empty
+        return stack1, stack2, layers, 0
+    stacks = stack1, stack2
+    rows, columns = (count // b for count in stack1.shape[1:])
+    # float32 data stays float32: the binned stacks are half the size.
+    binned = [
+        np.empty((layers.x.size, rows, columns), dtype=np.result_type(stack.dtype, np.float32)) for stack in stacks
+    ]
+    unpaired = np.zeros(stacks[0].shape[1:], dtype=bool)
+    for index, (layer1, layer2) in enumerate(_pairs(layers)):
+        one, two = stacks[0][layer1], _mixed(stacks[1], *layer2)
+        only = np.isnan(one) != np.isnan(two)
+        if np.any(only):
+            unpaired |= only
+            one, two = (np.where(only, np.nan, image) for image in (one, two))
+        for images, image in zip(binned, (one, two)):
+            images[index] = _block_means(image, b)
+    order = np.arange(layers.x.size)
+    return *binned, replace(layers, first=order, second=order, at_x=True), int(np.count_nonzero(unpaired))
+
+
+def _pairs(layers: PairedLayers):
+    """For each energy: the layer of w1, and the layers of w2 with their weights."""
+    for index, layer in enumerate(layers.first):
+        if layers.resample is None:
+            yield layer, (layers.second[index : index + 1], np.ones(1))
+        else:
+            used = np.flatnonzero(layers.resample[index])
+            yield layer, (layers.second[used], layers.resample[index, used])
+
+
+def _mixed(images, layers, weights) -> np.ndarray:
+    """The image between ``layers``, whose ``weights`` add up to 1 (one alone:
+    as it is). From the differences: a pixel that never changes keeps exactly
+    its value, by which it is known (dead, saturated: no moments)."""
+    first = images[layers[0]]
+    if len(layers) == 1:
+        return first
+    first = first.astype(np.float64)
+    with np.errstate(invalid="ignore"):  # (∞ − ∞ is no value)
+        return first + sum(weight * (images[layer] - first) for layer, weight in zip(layers[1:], weights[1:]))
+
+
+def paired_means(curves, stacks, mask=None) -> tuple[np.ndarray, np.ndarray, int] | None:
+    """The spectra of w1 and w2 at the energies of w1, each the mean of the
+    pixels (of ``mask``, or all) that have a value in both at that energy, and
+    how many pixels were left out for it; NaN where w2 has no energy. None
+    when no pixel is without a value: their own means are these then. ``curves``: (energies, mean of each layer) of the two."""
+    if all(np.asarray(stack).dtype.kind not in "fc" for stack in stacks):
+        return None
+    mask = np.ones(stacks[0].shape[1:], dtype=bool) if mask is None else np.asarray(mask, dtype=bool)
+    box = tuple(slice(int(on[0]), int(on[-1]) + 1) for on in (np.flatnonzero(mask.any(axis=1 - k)) for k in (0, 1)))
+    stacks, mask = [stack[(slice(None), *box)] for stack in stacks], mask[box]
+    used = [np.isfinite(x) & np.isfinite(y) for x, y in curves]
+    if not any(
+        np.isnan(np.sum(stack[layer][mask], dtype=np.float64))
+        for stack, layers in zip(stacks, used) for layer in np.flatnonzero(layers)
+    ):
+        return None
+    (x1, _y1), (x2, _y2) = curves
+    if sr.same_energies(x1, x2):
+        weights = np.diag((used[0] & used[1]).astype(np.float64))
+    else:  # as sum_rules.common_grid interpolates; a repeated energy: the mean of its layers
+        own, layer_of, times = np.unique(x2[used[1]], return_inverse=True, return_counts=True)
+        weights = np.zeros((x1.size, x2.size))
+        if own.size > 1:
+            weights[:, used[1]] = (_resampling(own, np.where(used[0], x1, np.inf)) / times)[:, layer_of]
+    means, unpaired = np.full((2, x1.size), np.nan), np.zeros(mask.shape, dtype=bool)
+    for index, row in enumerate(weights):
+        layers = np.flatnonzero(row)
+        if not layers.size or not np.all(np.isfinite(row)):
+            continue
+        one, two = stacks[0][index], _mixed(stacks[1], layers, row[layers])
+        has1, has2 = mask & ~np.isnan(one), mask & ~np.isnan(two)
+        unpaired |= has1 != has2
+        both = has1 & has2
+        if np.any(both):
+            means[:, index] = [np.mean(image[both], dtype=np.float64) for image in (one, two)]
+    # (Also with none left out: where w2 lies between two layers with unlike
+    # rims, the mean of each has other pixels than w1.)
+    return *means, int(np.count_nonzero(unpaired))
 
 
 def pixel_spectra(flat1, flat2, layers: tuple, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
@@ -333,21 +457,19 @@ def pixel_moments(
     (InterruptedError). ``match_once``: w2 is matched to w1 with one scale and
     one offset, from the mean of all pixels, not in each pixel."""
     x = np.asarray(x, dtype=np.float64)
-    first = bin_stack(stack1, binning)
-    second = bin_stack(stack2, binning)
-    if first.shape[1:] != second.shape[1:]:
-        raise ValueError("w1 and w2 must have images of the same size.")
-    if first.shape[0] != x.size:
+    stack1, stack2 = whole_blocks(stack1, stack2, binning)
+    if stack1.shape[0] != x.size:
         raise ValueError("w1 needs one energy per layer.")
     if len(settings.steps.edges) != 2:
         raise ValueError("The sum rules need two edges (L₃ and L₂, or M₅ and M₄).")
-    if x2 is None and second.shape[0] != x.size:
+    if x2 is None and stack2.shape[0] != x.size:
         raise ValueError("w1 and w2 must have the same energies.")
-    if x2 is not None and second.shape[0] != np.size(x2):
+    if x2 is not None and stack2.shape[0] != np.size(x2):
         raise ValueError("w2 needs one energy per layer.")
-    used_layers = paired_layers(x, x2, layers_filled(first), layers_filled(second))
+    used_layers = paired_layers(x, x2, layers_filled(stack1), layers_filled(stack2))
+    first, second, used_layers, unpaired = paired_images(stack1, stack2, used_layers, binning)
     x, layers1, layers2 = used_layers.x, used_layers.first, used_layers.second
-    resample = used_layers.resample
+    resample = None if used_layers.at_x else used_layers.resample
     steps = xe.ordered(settings.steps, 0.0)
     if steps.points() != settings.steps.points():
         raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
@@ -508,6 +630,7 @@ def pixel_moments(
         matched=matched,
         uneven=uneven,
         empty_layers=used_layers.empty,
+        unpaired=unpaired,
     )
 
 
@@ -536,5 +659,6 @@ def maps_record(maps: MomentMaps, settings: sr.SumRuleSettings, sources: dict) -
             {"layers_without_values": {"w1": list(maps.empty_layers[0]), "w2": list(maps.empty_layers[1])}}
             if any(maps.empty_layers) else {}
         ),
+        **({"pixels_with_a_value_in_one_stack_only": int(maps.unpaired)} if maps.unpaired else {}),
         **{key: str(value) for key, value in sources.items()},
     }

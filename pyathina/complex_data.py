@@ -37,6 +37,16 @@ except ImportError:  # pragma: no cover - older NumPy
     ComplexWarning = np.ComplexWarning  # type: ignore[attr-defined]
 
 
+def same_values(one: np.ndarray, other: np.ndarray) -> bool:
+    """Whether two arrays are equal, NaN where NaN is. Of complex values each
+    part for itself: NumPy takes NaN + 5j and NaN + 7j for the same."""
+    if np.iscomplexobj(one) or np.iscomplexobj(other):
+        return all(
+            np.array_equal(part(one), part(other), equal_nan=True) for part in (np.real, np.imag)
+        )
+    return bool(np.array_equal(one, other, equal_nan=True))
+
+
 # What an image window can show of complex values (Igor's imCmplxMode, and
 # the colour image), in the order of its Show as box. The first is the
 # default, as in Igor.

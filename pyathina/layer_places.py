@@ -13,6 +13,7 @@ from hashlib import blake2b
 import numpy as np
 
 from pyathina.analysis import moves_of
+from pyathina.complex_data import same_values
 from pyathina.console_lines import command_of, points_stay
 from pyathina.image_operations import (
     CHUNKS_METADATA_KEY, IMAGE_OPERATIONS_METADATA_KEY, _default_layer_labels, layer_images, layers_known,
@@ -75,7 +76,7 @@ def keep_scale_change(before: ImageStack, after: ImageStack) -> None:
         slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
         if old["unit"] != new["unit"] or not np.all(np.abs(np.sort(now) - np.sort(then)) <= slack) or (
             # (Up to the first layer that differs: a flipped stack was compared whole, for 3 s.)
-            all(np.array_equal(one, other, equal_nan=True) for one, other in zip(before.data, after.data))
+            all(same_values(one, other) for one, other in zip(before.data, after.data))
         ):
             changed[str(axis)] = [old, new]
     if changed:

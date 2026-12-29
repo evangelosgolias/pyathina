@@ -364,6 +364,8 @@ class _Prepared:
             self.layers = layers.first[inside], layers.second[inside], None
         else:
             self.layers = layers.first[inside], layers.second, layers.resample[inside]
+        # (Binned images are interpolated already, their noise is not less for it.)
+        self.read = (layers.first[inside], layers.second[inside], None) if layers.at_x else self.layers
         self.settings, self.growth = settings, float(reference.growth)
         self.rounding = None if layers.resample is None else _rounding(x, layers.x2)
         self.split = float(np.clip(reference.split, steps.pre, steps.post))
@@ -597,7 +599,7 @@ class _Prepared:
     def spectra(self, flat1, flat2, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
         """w1 and w2 (energies × pixels) of a block of pixels of two stacks
         (layers × pixels), as :meth:`fit` takes them."""
-        w1, w2 = mm.pixel_spectra(flat1, flat2, self.layers, start, stop)
+        w1, w2 = mm.pixel_spectra(flat1, flat2, self.read, start, stop)
         return w1 if self.rounding is None else self.rounding @ w1, w2
 
     def fit(self, w1, w2) -> dict:
@@ -743,14 +745,13 @@ def fit_moments(
     :func:`moment_maps.pixel_moments`. A pixel without a value at any energy
     comes out empty."""
     x = np.asarray(x, dtype=np.float64)
-    first, second = (mm.bin_stack(stack, binning) for stack in (stack1, stack2))
-    if first.shape[1:] != second.shape[1:]:
-        raise ValueError("w1 and w2 must have images of the same size.")
-    if first.shape[0] != x.size:
+    stack1, stack2 = mm.whole_blocks(stack1, stack2, binning)
+    if stack1.shape[0] != x.size:
         raise ValueError("w1 needs one energy per layer.")
-    if second.shape[0] != (x.size if x2 is None else np.size(x2)):
+    if stack2.shape[0] != (x.size if x2 is None else np.size(x2)):
         raise ValueError("w1 and w2 must have the same energies." if x2 is None else "w2 needs one energy per layer.")
-    layers = mm.paired_layers(x, x2, mm.layers_filled(first), mm.layers_filled(second))
+    layers = mm.paired_layers(x, x2, mm.layers_filled(stack1), mm.layers_filled(stack2))
+    first, second, layers, unpaired = mm.paired_images(stack1, stack2, layers, binning)
     prepared = _Prepared(reference, layers)
     rows, columns = first.shape[1:]
     pixels = rows * columns
@@ -803,6 +804,7 @@ def fit_moments(
         split=prepared.split,
         leave_out=float(leave_out),
         empty_layers=layers.empty,
+        unpaired=unpaired,
         errors={key: image(numbers) for key, numbers in errors.items()},
         strengths=image(strengths),
         other_shape=image(other_shape & kept),
@@ -876,8 +878,7 @@ def fit_pixel(
     for stack in (stack1, stack2):
         if not (0 <= row < stack.shape[1] // b and 0 <= column < stack.shape[2] // b):
             raise ValueError("The pixel lies outside the images of w1 or w2.")
-        piece = np.asarray(stack[:, row * b : (row + 1) * b, column * b : (column + 1) * b])
-        pieces.append(mm.bin_stack(piece, b).reshape(-1, 1))
+        pieces.append(np.asarray(stack[:, row * b : (row + 1) * b, column * b : (column + 1) * b]))
     x = np.asarray(x, dtype=np.float64)
     if pieces[0].shape[0] != x.size or pieces[1].shape[0] != (x.size if x2 is None else np.size(x2)):
         raise ValueError("w1 and w2 need one energy per layer.")
@@ -885,8 +886,9 @@ def fit_pixel(
         ~np.isin(np.arange(piece.shape[0]), np.asarray(empty, dtype=int))
         for piece, empty in zip(pieces, empty_layers)
     ]
-    prepared = _Prepared(reference, mm.paired_layers(x, x2, *filled))
-    w1, w2 = prepared.spectra(*pieces, 0, 1)
+    *binned, layers, _unpaired = mm.paired_images(*pieces, mm.paired_layers(x, x2, *filled), b)
+    prepared = _Prepared(reference, layers)
+    w1, w2 = prepared.spectra(*(images.reshape(-1, 1) for images in binned), 0, 1)
     found = prepared.fit(w1, w2)
     jump = float(found["values"]["jump"][0])
     if not np.isfinite(jump):

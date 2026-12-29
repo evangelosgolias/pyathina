@@ -252,7 +252,10 @@ In the dialog:
 
 ``Binning``
    The mean of b × b pixels first: less noise, fewer
-   pixels (the size the maps will have is shown).
+   pixels (the size the maps will have is shown). A pixel that has a value at
+   an energy in only one of w1 and w2, as at the border after a drift
+   correction, is left out of both there, and the message at the end counts
+   them; so it is in the spectra of a region. Maps need images of 2 × 2 pixels or more.
 ``Match w2`` (only for the integrals)
    When **Match w2 to w1** is ticked in the window. *In each pixel* is right
    also where the light of the two helicities differs over the image, but it

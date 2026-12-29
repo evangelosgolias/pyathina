@@ -132,6 +132,20 @@ def split_chunks(stack: ImageStack) -> list[ImageStack]:
     return results
 
 
+def _same_places(own, others) -> bool:
+    """Whether two axes of one length have the same values: to a thousandth of
+    a step, or to what single precision keeps of them. (To a part of the
+    values, 700.005 eV was 700 eV, five steps of a fine scan.)"""
+    own, others = (np.asarray(values, dtype=np.float64) for values in (own, others))
+    steps = np.abs(np.diff(others))
+    step = float(np.min(steps[steps > 0.0], initial=np.inf))
+    slack = max(
+        1e-3 * step if np.isfinite(step) else 0.0,
+        float(np.finfo(np.float32).eps * np.nanmax(np.abs(others), initial=0.0)),
+    )
+    return bool(np.allclose(own, others, rtol=0.0, atol=slack, equal_nan=True))
+
+
 def combine_stacks(
     stacks: Sequence[ImageStack],
     *,
@@ -186,11 +200,7 @@ def combine_stacks(
         axis
         for axis in AXES_3D
         if any(
-            not np.allclose(
-                stack.data_array.coords[axis].values,
-                first.data_array.coords[axis].values,
-                equal_nan=True,
-            )
+            not _same_places(stack.data_array.coords[axis].values, first.data_array.coords[axis].values)
             for stack in stacks[1:]
         )
     ]

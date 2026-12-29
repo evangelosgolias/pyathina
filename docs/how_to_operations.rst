@@ -545,7 +545,8 @@ Processing operations
 ``Average stack``
    Averages all layers into one image. Maps of angles take circular means,
    as in **Binning**. Layers without any value are left out, and the status
-   bar names them.
+   bar names them; so do ``Average`` of the console and of a macro.
+   A pixel without a value in one of the other layers has none in the average.
 
 ``Flip stack``
    Reverses layer order. In 4D data that of every chunk, as the chunks share

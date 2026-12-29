@@ -32,7 +32,7 @@ from pyathina.image_operations import (
     LeftOut,
     angle_period,
     apply_image_filter,
-    average_stack,
+    average_layers,
     bin_stack,
     by_number_note,
     centre_stack_histograms,
@@ -253,7 +253,7 @@ class ImageOperationsMixin:
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: average_stack(empty.left_out(stack)),
+                lambda stack: average_layers(stack, empty),
                 all_chunks=True,
                 source_goes=True,
             )
@@ -396,7 +396,7 @@ class ImageOperationsMixin:
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: average_stack(empty.left_out(stack)),
+                lambda stack: average_layers(stack, empty),
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Average stack", str(exc))

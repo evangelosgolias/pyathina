@@ -36,7 +36,8 @@ Getting 4D data
   become chunks in the order you selected them (⌘-click one by one; a Shift
   range of three or more, or ⌘A, gives the list's order). They need the same
   axis units (layers without z values, only numbered, go with any) and take
-  the first stack's axes; the status bar says when those of another stack differ. A stack whose
+  the first stack's axes; the status bar says when those of another stack differ
+  (by more than a thousandth of a step). A stack whose
   energies run in the opposite direction to the first one's is turned round,
   so that a layer is one energy in every chunk.
 * **The console.** ``Make/N=(rows, columns, layers, chunks)`` or

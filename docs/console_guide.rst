@@ -98,7 +98,7 @@ Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). On 4D waves they
    * - ``Resample(w, z, y, x, method="linear")``
      - resample to a new shape
    * - ``Average(w)``
-     - the mean of all layers
+     - the mean of all layers that have values
    * - ``Reverse(w)``
      - reverse the layer order
    * - ``SelectLayers(w, 0, 2, 5)``
@@ -561,7 +561,7 @@ Command syntax changes the wave; call syntax makes a new one: Bin w1, 2 or w2 = 
    * - ``Crop wave, x, y, width, height``
      - keep a rectangle (pixels)
    * - ``Average wave``
-     - the mean of all layers
+     - the mean of all layers that have values
    * - ``SelectLayers wave, 0, 2, 5``
      - keep these layers (from 0)
    * - ``RemoveLayers wave, 0, 2``

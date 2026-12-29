@@ -810,13 +810,14 @@ class SumRulesWindow(QMainWindow):
         region_text: str = "",
         sources: dict | None = None,
         w2_x=None,
+        paired=None,
     ) -> None:
         """Show two spectra (w2 on the x of w1 when it has its own,
-        ``w2_x``). The points stay where they are while they fit the new
+        ``w2_x``; ``paired``: see :func:`sum_rules.common_grid`). The points stay where they are while they fit the new
         spectra; else they are found again."""
         try:
             w2_x = x if w2_x is None else w2_x
-            xs, first, second = sr.common_grid(x, w1, w2_x, w2)
+            xs, first, second = sr.common_grid(x, w1, w2_x, w2, paired)
         except ValueError as exc:
             self.clear_spectra(str(exc))
             return
@@ -924,7 +925,7 @@ class SumRulesWindow(QMainWindow):
                 spectra = self.member_spectra(item_id)
                 pixels = spectra.get("pixels")
                 (x1, y1), (x2, y2) = spectra["curves"]
-                xs, first, second = sr.common_grid(x1, y1, x2, y2)
+                xs, first, second = sr.common_grid(x1, y1, x2, y2, spectra.get("paired"))
                 result = sr.analyse(xs, first, second, settings)
                 said = " ".join(sr.remarks(
                     xs, first, second, settings, result, self._ev_per_unit(), w2_measured=sr.as_measured(xs, x2, y2)

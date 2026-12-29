@@ -219,7 +219,15 @@ def atomic_percent(
     counted = [row for row in rows if row.population.include and row.amount is not None]
     total = sum(row.amount for row in counted)
     elements: dict[str, float] = {}
-    if total > 0:
+    below = [row.population.name for row in counted if row.amount < 0]
+    if below:
+        # (One of -40 beside one of 100 gave 167 % and -67 %.)
+        warnings.append(
+            f"The area of {_named(below)} is below 0, which is no amount of atoms: no atomic % is given. Start "
+            f"{'its height' if len(below) == 1 else 'their heights'} above 0 and fit again, or leave "
+            f"{'the line' if len(below) == 1 else 'the lines'} out."
+        )
+    if total > 0 and not below:
         amounts: dict[str, float] = {}
         for row in counted:
             # The fraction first, so that an element alone is exactly 100 %

@@ -72,7 +72,8 @@ Good to know
 * **Field loops** (up and down again) have two values at each field: two loops
   run over the same fields are put together point by point (w1 / w2 and the
   other formulas), also when the fields were read back and differ a little;
-  with a loop over other fields the formula is refused. **Loess** smooths a loop
+  with a loop over other fields the formula is refused, and a point whose field is
+  missing has no value. **Loess** smooths a loop
   along its path, so that its branches stay apart. A spectrum has no branches:
   over energies, all points count together, however often they were scanned.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,

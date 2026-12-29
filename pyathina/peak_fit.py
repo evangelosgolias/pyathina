@@ -1101,6 +1101,17 @@ def line_fwhm(model: FitModel, component: Component, *, partner: bool = False) -
     return None
 
 
+def area_total(areas):
+    """What the areas of the lines are shares of: their sum, NaN where one is
+    not known or where some are above 0 and some below. A line started below 0
+    describes a dip, which is no part of a whole: beside one of -40 another of
+    100 had 167 %."""
+    areas = [np.asarray(area, dtype=np.float64) for area in areas]
+    total = np.sum(areas, axis=0)
+    signs = np.any([area > 0 for area in areas], axis=0) & np.any([area < 0 for area in areas], axis=0)
+    return np.where(signs | (total == 0), np.nan, total)
+
+
 def component_table(model: FitModel, *, samples: int = 4001) -> list[dict]:
     """One row per line (doublet partners have their own): position, height,
     FWHM, area in the fit range and its share of all peak areas."""
@@ -1146,10 +1157,11 @@ def component_table(model: FitModel, *, samples: int = 4001) -> list[dict]:
                     "area": None,
                 }
             )
-    total = sum(row["area"] for row in rows if row["area"] is not None)
+    areas = [row["area"] for row in rows if row["area"] is not None]
+    total = float(area_total(areas)) if areas else np.nan
     for row in rows:
         row["area_percent"] = (
-            100.0 * row["area"] / total if row["area"] is not None and total else None
+            100.0 * row["area"] / total if row["area"] is not None and np.isfinite(total) else None
         )
     return rows
 

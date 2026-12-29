@@ -33,6 +33,22 @@ PIXEL_ROUNDING = 1e-6
 NO_DIRECTION = 3e-7
 
 
+def holds_each(values: np.ndarray, dtype) -> bool:
+    """Whether ``dtype``, of floating point, holds each of these values."""
+
+    def held(part: np.ndarray) -> bool:
+        there = part.astype(dtype)
+        if part.dtype.kind not in "iu":
+            return np.array_equal(part, there, equal_nan=part.dtype.kind == "f")
+        # Turned back into integers: NumPy compares both as floating point,
+        # where 2**53 + 1 is 2**53. (The largest can round to one beyond them.)
+        beyond = float(np.iinfo(part.dtype).max) + 1.0
+        return bool((there < beyond).all()) and np.array_equal(part, there.astype(part.dtype))
+
+    with np.errstate(over="ignore"):
+        return all(held(part) for part in values)
+
+
 def physical_memory() -> int | None:
     """The computer's memory in bytes, or None where it cannot be read."""
     import psutil  # only where it is needed: athina starts sooner

@@ -7,6 +7,59 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Corrections only, from two more independent reviews.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **XMCD Sum Rules and moment maps** of two stacks: a pixel with a value in only one of w1 and w2 at an energy, as a drift
+  correction leaves them at the border, counted in one mean only. In uneven light that made a dichroism, and moments, of nothing.
+  Such a pixel is left out of both at that energy, in the spectra of a region and in binned maps, and athina says how many.
+* **Moment maps** took one image where w2 has two at the same energy, and left out the other. They refuse it now, as they did for w1.
+  The spectra take the mean of the two.
+* **Fit Maps**: where a pixel has no values on a line, the line got the height it started from, and every area % followed it. Both stay
+  empty now, also where only the far tail of the line has values. So do all maps of a pixel with too few points for a fit: the lines
+  with a fixed height were filled in.
+* **Fit Maps** offered stacks in meV or keV for a fit in eV and took their numbers for eV, and dropped the imaginary part of complex
+  stacks. The energies are converted, and complex stacks are not offered.
+* **Area % and atomic %** with a line below 0: shares above 100 % or below 0. There is no percentage now, in **Fit Maps**, in the
+  table of **Peak Fitting** and in **Quantify**, which says which line it is.
+* **Average** of the console, of macros and of scripts gave no value at all when one layer was empty. The layer is left out, as **Average
+  Stack** always did, also in the macro of **From History**.
+* **Average** on a graph took a spectrum scanned up and down in energy for a field loop, and paired energies that lay beside each other.
+* **Formula** with two field loops used a value whose field is missing for the field of the other loop.
+* **Angle Histogram and Domain Polar Plot**, angles in degrees and a bin width like 7.2° or 1.2°: angles that are one axis (7.2° and
+  187.2°) went into two bins.
+* **Stitch Images** with maps of angles: where opposite directions cancel, the map had the direction of a rounding error. It has no
+  value there now.
+* **Convert Angles to k** kept the saved drift correction: **Apply saved** then moved other data by pixels of angles.
+* ``Crop`` and ``Resample`` of the console, the layer of ``crop``, ``filter`` and ``edges`` in scripts: 1.9 became 1, and True layer
+  1. They must be whole numbers, as for ``Bin`` and ``SelectLayers``.
+* **Calculate OD** with a complex dataset as I₀ used its real part. It is refused.
+* **Edit Data**: 1e400 was stored as infinity, and 1e-400 as 0. Neither is taken now.
+
+These could lose data:
+
+* **Headless alignment** (``pyathina.batch_align``) with an output name in ``.NPY`` wrote ``.NPY.npy``: that could be the input, or the
+  file of the shifts. Every result goes exactly where it was asked to.
+* **Save** of an experiment: when data read on demand were replaced by the same data turned round, the original was saved turned
+  round, too. Changes of complex values whose other part is missing (NaN) were not seen, and got lost.
+* Whole numbers above 2\ :sup:`53` (9 × 10¹⁵): athina's own TIFF files changed some by one count when they were opened again. In **Edit
+  Data**, a fraction typed into one cell did that to other cells; athina asks first now.
+
+The rest:
+
+* **Smooth** with custom coefficients depended on their size: with all of them multiplied by one number, a point at an end was missing, or they
+  were refused.
+* **Combine into 4D** did not say that the energies differ when a fine scan was shifted by some steps.
+* **Moment maps** of images with one row or one column ended in an error. The dialog says that they need 2 × 2 pixels.
+* **Headless alignment** did not say that it drops fractions very close to a whole number.
+
 1.81.3 — 28 December 2026
 -------------------------
 

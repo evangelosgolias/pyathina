@@ -410,7 +410,8 @@ the table shows. Maps of angles are always taken as measured.
 
 In Soft blend and Mean, places with parts of a pixel are interpolated as
 **Preferences** say; type whole numbers to avoid it. Angles take the nearest
-pixel, with a sharp seam or the **Mean of directions**. Pixels outside all
+pixel, with a sharp seam or the **Mean of directions**; opposite directions
+cancel, and have none (NaN). Pixels outside all
 pieces have no value (NaN). When all pieces have the same dark surroundings, a
 round field of view, **Leave out the dark rim** appears, ticked.
 

@@ -113,6 +113,9 @@ class MomentMapsDialog(QDialog):
             int(settings.value(SETTINGS_PREFIX + "binning", DEFAULT_BINNING))
         )
         self.cmb_binning.setCurrentIndex(max(index, 0))
+        if not self.cmb_binning.count():
+            self.cmb_binning.addItem("none: maps need 2 × 2 pixels or more", None)
+            self.cmb_binning.setEnabled(False)
         self.cmb_binning.setToolTip(
             "The mean of b × b pixels: less noise, fewer pixels"
         )
@@ -229,7 +232,8 @@ class MomentMapsDialog(QDialog):
 
     def _update_ok(self) -> None:
         self.btn_make.setEnabled(
-            any(box.isChecked() for box in self.map_boxes.values())
+            self.cmb_binning.currentData() is not None
+            and any(box.isChecked() for box in self.map_boxes.values())
             and bool(self.edit_folder.text().strip())
         )
 
@@ -253,7 +257,7 @@ class MomentMapsDialog(QDialog):
                 maps.extend(keys)
         fitted = bool(self.cmb_each_pixel.currentData())
         return MomentMapOptions(
-            binning=int(self.cmb_binning.currentData() or 1),
+            binning=int(self.cmb_binning.currentData()),
             leave_out=self.spin_leave_out.value() / 100.0,
             maps=tuple(maps),
             folder=self.edit_folder.text().strip(),

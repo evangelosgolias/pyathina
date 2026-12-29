@@ -304,12 +304,15 @@ under **Free in each pixel** may change there, and what is fixed in the window
 
 ``Stack``
    The image stacks with at least three energies in the fit range (of the
-   same kind: no stack on binding energies for a fit on kinetic ones); the
+   same kind: no stack on binding energies for a fit on kinetic ones). Energies in
+   another unit, meV or keV, are converted to that of the fit; complex values are not offered. The
    stack of the window's Z profile comes first. The energies must determine
    what is free: at least as many as there are free values, and some on every
    line, with free positions or widths two or more. (One energy on a line gives
    its height at a known place, but not both.) Otherwise no maps are made, and
-   the message says why.
+   the message says why. Where only some pixels have no values on a line, or only on its far tail
+   (its height would be more than ten times as unsure as with all energies), that
+   line and every area % stay empty there, and the message counts these pixels.
 ``Binning``
    The mean of b × b pixels: less noise, fewer spectra to fit (the finest
    binning with at most 16 384 spectra to start with).
@@ -332,8 +335,9 @@ under **Free in each pixel** may change there, and what is fixed in the window
 ``Maps``
    The area of each line (a doublet's two lines together, over the fit
    range), its share of the area of all peaks (%), its position (with free
-   positions) and the fit quality (the residual standard error). Areas are
-   never below 0, so the mean of a state over a region without it is a little
+   positions) and the fit quality (the residual standard error). There is no %
+   where one line is above 0 and another below. The area of a line that is
+   above 0 in the window is never below 0, so the mean of a state over a region without it is a little
    above 0: bin first, or look at the median. A position that ran to the end
    of its ± window is no measurement: that pixel stays empty in the position
    map.
@@ -455,7 +459,8 @@ two lines of a doublet were fitted as a component each (Fe 2p3/2 and Fe 2p1/2:
 either gives all the atoms), or when one level is in several fits (two
 samples, or a spectrum fitted in a second window): a line under the table
 points out all three. It also names the fits that did not converge, open or
-saved, as long as a line of them is counted: their areas can be far off. A line without σ (a satellite, a component named
+saved, as long as a line of them is counted: their areas can be far off. With a
+counted area below 0 there is no atomic %, and the window says which line it is. A line without σ (a satellite, a component named
 "Peak 1") is not counted until you type one. **Copy table** and **Export…**
 give the table and the totals. The transmission of the analyser and the mean
 free path of the electrons are not included: type a σ that includes them when

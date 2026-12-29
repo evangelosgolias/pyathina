@@ -429,7 +429,7 @@ class ChunkRunWindowTests(MainWindowTestCase):
         # be lost with the stack it deletes.
         changed = self.changed()
         acted = during(lambda: self.window.experiment.update_stack(self.item_id, changed, whole=True))
-        with patch.object(app_image_operations, "average_stack", waiting(acted, app_image_operations.average_stack)), \
+        with patch.object(app_image_operations, "average_layers", waiting(acted, app_image_operations.average_layers)), \
                 patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
                 patch.object(QMessageBox, "warning") as warning:
             self.window.average_and_delete_active_stack()

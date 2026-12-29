@@ -1638,7 +1638,11 @@ class SliceViewerWindow(QMainWindow):
             return
         longer, shorter = (points, before) if len(points) > len(before) else (before, points)
         # The place where the two lists part.
-        at = next((i for i, place in enumerate(shorter) if not np.allclose(place, longer[i])), len(shorter))
+        # (To the rounding of each axis: 1e-8 m can be the whole path, beside 700 eV.)
+        near = 1e-9 * np.max(np.abs(longer), axis=0)
+        at = next(
+            (i for i, place in enumerate(shorter) if np.any(np.abs(np.subtract(place, longer[i])) > near)), len(shorter)
+        )
         names = list(self.path_names)
         if at <= len(names):
             if len(points) > len(before):

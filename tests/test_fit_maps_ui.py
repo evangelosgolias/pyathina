@@ -19,6 +19,8 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import fit_maps as fm
@@ -214,6 +216,33 @@ class AppTests(MainWindowTestCase):
             component.fwhm_g.value = 1.3
         fit.range_region.setRegion((5.0, 20.0))
         fit.run_fit()
+
+    def test_the_stacks_offered_are_in_the_unit_of_the_fit(self) -> None:
+        # 5 to 20 meV were offered for a fit from 5 to 20 eV, and complex
+        # values, whose imaginary part was dropped.
+        self.run_fit()
+
+        def add(name: str, unit: str, scale: float, data=self.data) -> str:
+            array = xr.DataArray(
+                data, dims=("z", "y", "x"),
+                coords={"z": ("z", scale * X, {"units": unit, "long_name": "Binding energy"})},
+            )
+            return self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name=name))
+
+        same = add("same", "meV", 1000.0)
+        others = [add("low", "meV", 1.0), add("high", "keV", 1.0), add("complex", "eV", 1.0, self.data * (1 + 1j))]
+        offered = []
+
+        def look() -> None:
+            dialog = self.app.activeModalWidget()
+            offered.extend(dialog.cmb_stack.itemData(index) for index in range(dialog.cmb_stack.count()))
+            dialog.reject()
+
+        QTimer.singleShot(0, look)
+        QTest.mouseClick(self.fit.btn_fit_maps, Qt.MouseButton.LeftButton)
+        self.assertIn(self.item_id, offered)
+        self.assertIn(same, offered)
+        self.assertFalse(set(others) & set(offered))
 
     def make_maps(self, choice: FitMapsChoice) -> list:
         before = {folder.folder_id for folder in self.window.experiment.folders("root")}

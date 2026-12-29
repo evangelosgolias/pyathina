@@ -364,6 +364,9 @@ def _average_again(curve) -> None:
 def _draw_average(plot) -> None:
     if not plot.avgCurves or not plot.ctrl.averageGroup.isChecked():
         return
+    # (profile_operations needs this module's graphs.)
+    from pyathina.profile_operations import over_energies
+
     line = plot.avgCurves[()][1]
     if line not in plot.items:  # (the graph is being emptied)
         return
@@ -371,7 +374,9 @@ def _draw_average(plot) -> None:
     data = [(curve, x, y) for curve, x, y in data if x is not None and len(y)]
     try:
         period = _common_period(plot, [curve for curve, _x, _y in data])
-        line.setData(*_mean_curve([(x, y) for _curve, x, y in data], period), stepMode=data[0][0].opts["stepMode"])
+        energies = over_energies(plot.getAxis("bottom").labelText)
+        mean = _mean_curve([(x, y) for _curve, x, y in data], period, energies=energies)
+        line.setData(*mean, stepMode=data[0][0].opts["stepMode"])
     except (ValueError, IndexError):  # no curve, or none that can be told apart
         line.setData([], [])
 
@@ -384,18 +389,19 @@ def _common_period(plot, curves) -> float | None:
     return periods.pop() if len(periods) == 1 else None
 
 
-def _mean_curve(curves, period: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+def _mean_curve(curves, period: float | None = None, *, energies: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """The mean of curves at the x of the first, or of the first field loop:
     between the points of the others, and missing where one of them has no
     value. ValueError with two loops over unlike fields (which branch?).
-    ``period``: that of angles, whose mean is a circular one."""
-    # (profile_operations needs this module's graphs.)
+    ``energies``: a spectrum scanned up and down is no loop. ``period``: that
+    of angles, whose mean is a circular one."""
     from pyathina.profile_operations import aligned_profile_values, mean_of_curves, there_and_back
 
     x = np.asarray(curves[0][0])
     if any(not np.array_equal(own_x, x, equal_nan=True) for own_x, _y in curves):
-        x = next((np.asarray(own_x) for own_x, _y in curves if there_and_back(own_x)), x)
-        curves = [(x, aligned_profile_values(x, own_x, y, period=period)) for own_x, y in curves]
+        if not energies:
+            x = next((np.asarray(own_x) for own_x, _y in curves if there_and_back(own_x)), x)
+        curves = [(x, aligned_profile_values(x, own_x, y, energies=energies, period=period)) for own_x, y in curves]
     return x, mean_of_curves(np.array([y for _x, y in curves]), period)
 
 

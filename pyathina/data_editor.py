@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QStyledItemDelegate,
     QTableView,
@@ -89,7 +90,13 @@ def _parse_number(text) -> int | float:
     if text.casefold() in {"nan", ""}:
         return float("nan")
     if not _INTEGER_TEXT.fullmatch(text):
-        return float(text)
+        number = float(text)
+        # 1e400 is read as infinity, and 1e-400 as 0: neither was typed.
+        if math.isinf(number) and "inf" not in text.casefold():
+            raise OverflowError(text)
+        if number == 0.0 and re.search("[1-9]", re.split("[eE]", text)[0]):
+            raise OverflowError(text)
+        return number
     number = int(text)
     float(number)  # an OverflowError here, not at Apply: no data can hold it
     return number
@@ -183,8 +190,13 @@ class _ValuesModel(QAbstractTableModel):
             return False
         try:
             number = _parse_number(value)
-        except (OverflowError, ValueError):
+        except OverflowError:
+            self.editor.refusal = "Not changed: that number is too large or too small to be stored"
             return False
+        except ValueError:
+            self.editor.refusal = "Not changed: that is no number"
+            return False
+        self.editor.refusal = ""
         if self.editor.set_value(self.cell(index), number):
             self.dataChanged.emit(index, index)
             self.edited.emit()
@@ -249,6 +261,7 @@ class DataEditorWindow(QMainWindow):
         self._apply_callback = apply_callback
         self.layer = 0
         self.changed_cells = 0
+        self.refusal = ""  # why the last value typed was not taken
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -288,6 +301,7 @@ class DataEditorWindow(QMainWindow):
         bottom = QHBoxLayout()
         self.lbl_changes = QLabel("No changes")
         set_label_role(self.lbl_changes, "hint")
+        self.lbl_changes.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_revert = ToolButton(
             "Revert", "restore", tooltip="Discard the changes not applied yet"
         )
@@ -463,9 +477,8 @@ class DataEditorWindow(QMainWindow):
     def _update_state(self) -> None:
         count = len(self._edits)
         self.changed_cells = count
-        self.lbl_changes.setText(
-            f"{count} value(s) changed, not applied yet" if count else "No changes"
-        )
+        changes = f"{count} value(s) changed, not applied yet" if count else "No changes"
+        self.lbl_changes.setText(f"{self.refusal}. {changes}" if self.refusal else changes)
         self.btn_apply.setEnabled(bool(count))
         self.btn_revert.setEnabled(bool(count))
         title = f"Edit data – {self.name}"
@@ -481,6 +494,7 @@ class DataEditorWindow(QMainWindow):
     def revert(self) -> None:
         self.commit_pending_edit()
         self._edits.clear()
+        self.refusal = ""
         self.model.refresh()
         self._update_state()
         self.reverted.emit(self)
@@ -495,6 +509,7 @@ class DataEditorWindow(QMainWindow):
                     editor, QAbstractItemDelegate.EndEditHint.RevertModelCache
                 )
         self._edits.clear()
+        self.refusal = ""
         self._update_state()
 
     def apply(self) -> bool:
@@ -507,6 +522,7 @@ class DataEditorWindow(QMainWindow):
         # The dataset now holds these values; nothing is pending.
         self._source = values
         self._edits.clear()
+        self.refusal = ""
         self.model.refresh()
         self._update_state()
         return True

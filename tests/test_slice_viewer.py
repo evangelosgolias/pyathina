@@ -612,6 +612,19 @@ class SliceViewerTests(MainWindowTestCase):
         viewer.draw_line("z", (KX[1], KY[2]), (KX[9], KY[2]))
         self.assertEqual((viewer.path_names, viewer._path_labels), ([], []))
 
+    def test_names_stay_with_their_points_on_a_path_of_metres(self) -> None:
+        # Beside energies of hundreds of eV: the points 0.5 µm apart were one.
+        viewer = self.view(ImageStack.from_xarray(xr.DataArray(
+            np.ones((3, 5, 11)), dims=("z", "y", "x"),
+            coords={"z": np.arange(3.0), "y": 700.0 + np.arange(5.0), "x": 1e-6 * np.arange(11.0)},
+        )))
+        self.place(viewer)
+        viewer.draw_path("z", [(0.0, 700.0), (1e-6, 700.0), (2e-6, 700.0)])
+        viewer.panel.edit_names.setText("G K M")
+        roi = viewer.line_roi
+        roi.segmentClicked(roi.segments[0], pos=roi.segments[0].mapFromParent(QPointF(5e-7, 700.0)))
+        self.assertEqual(viewer.panel.edit_names.text().split(), ["G", "?", "K", "M"])
+
     def test_points_left_and_clicked_twice(self) -> None:
         viewer = self.view(band_map())
         self.place(viewer)

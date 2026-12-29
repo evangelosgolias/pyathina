@@ -834,7 +834,7 @@ class ChosenAtTheStartTests(BackgroundCase):
         line.position.value, line.height.value, line.fwhm_g.value = 4.0, 1.0, 2.0
         model = pf.FitModel(components=[line], background="none")
         model.fit_range = (0.0, 8.0)
-        source = SimpleNamespace(source_name="peaks", dataset_id=peaks)
+        source = SimpleNamespace(source_name="peaks", dataset_id=peaks, named_unit=lambda: "")
         with patch.object(window, "_fit_map_energies", return_value=np.arange(9.0)):
             window._run_fit_maps(source, model, FitMapsChoice(peaks, fm.FitMapOptions(), ("area",), "maps"))
         self.finish(gate)
@@ -1157,7 +1157,7 @@ class BoxesByThemselvesTests(BackgroundCase):
         def fit_maps() -> None:
             stack = window.add_stack_to_experiment(ImageStack(np.ones((9, 3, 4)), name="peaks"))
             model = pf.FitModel(components=[pf.Component(name="C1", shape="gaussian")], background="none")
-            source = SimpleNamespace(source_name="peaks", dataset_id=stack)
+            source = SimpleNamespace(source_name="peaks", dataset_id=stack, named_unit=lambda: "")
             with patch.object(window, "_fit_map_energies", return_value=np.arange(9.0)), patch.object(
                 fm, "fit_maps", side_effect=missing
             ):

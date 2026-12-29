@@ -167,7 +167,8 @@ See and change the numbers of a dataset in a table.
 2. **Values** — rows are y, columns are x; each title shows the index and,
    in brackets, the calibrated position. Double-click a cell and type a
    number, or ``NaN``: the cell shows the exact stored value, and leaving
-   it unchanged changes nothing. Changed cells are **bold**. Profiles show
+   it unchanged changes nothing. A number too large or too small to be stored
+   (``1e400``) is not taken, and the line at the bottom says so. Changed cells are **bold**. Profiles show
    one column of values.
 3. **Apply** writes the changes to the dataset (⌘↵, also while you are
    still typing in a cell), with an entry in **History**; open windows
@@ -175,7 +176,9 @@ See and change the numbers of a dataset in a table.
 
 Good to know: whole-number data (for example ``uint16`` counts) become
 floating point if you type a fraction, a negative or too large a number, so
-nothing is cut off (the header then shows ``uint16 → float64``). Only the
+nothing is cut off (the header then shows ``uint16 → float64``). Above 2⁵³
+(9 × 10¹⁵) ``float64`` does not have every whole number: athina asks before other
+values change by some counts. Only the
 changed cells are kept until you apply, so large stacks open quickly.
 Closing the table, quitting or opening another experiment with unapplied
 changes asks first; removing the dataset closes its table. If another tool

@@ -164,6 +164,12 @@ def parse_remove_selection(
     return parse_layer_selection(value, n_images)
 
 
+def average_layers(stack: ImageStack, empty: EmptyLayers | None = None) -> ImageStack:
+    """:func:`average_stack` of the layers that have values, for every route of
+    Average stack. ``empty`` keeps those left out, to tell of them."""
+    return average_stack((empty or EmptyLayers()).left_out(stack))
+
+
 def average_stack(stack: ImageStack) -> ImageStack:
     """Average all z layers into one image while retaining source metadata;
     for a map of angles the circular mean (see angle_period)."""
@@ -2704,7 +2710,7 @@ def _operation_layer_indices(
 ) -> list[int]:
     if apply_all_layers:
         return list(range(stack.n_images))
-    index = int(current_index)
+    index = whole_number(current_index, "A layer's number")
     if index < 0 or index >= stack.n_images:
         raise ValueError("The current image is outside the stack.")
     return [index]
@@ -3014,15 +3020,36 @@ def _background_fit_mask(
     return mask
 
 
+def true_or_false(value: Any) -> bool:
+    """Whether ``value`` is True or False, or an array of them: numpy's and
+    xarray's too (``energy > 706`` of an axis is xarray's, and none of its
+    points is a ``bool``)."""
+    return isinstance(value, (bool, np.bool_)) or getattr(getattr(value, "dtype", None), "kind", "") == "b"
+
+
+def whole_number(value: Any, what: str) -> int:
+    """``value`` as a whole number, as pixels and layers are counted. 1.9 was
+    cut down to 1 without a word, and images binned by 1.9 were not binned."""
+    if true_or_false(value):
+        raise ValueError(f"{what} must be a whole number, not {bool(value)}.")
+    if isinstance(value, (str, int)):
+        return int(value)
+    number = float(value)
+    # (0.3 / 0.1 is 2.9999999999999996: a whole number but for the last digits.)
+    if not np.isfinite(number) or abs(number - round(number)) > 1e-6:
+        raise ValueError(f"{what} must be a whole number, not {number:g}.")
+    return round(number)
+
+
 def _validated_odd_size(value: int, label: str) -> int:
-    size = int(value)
+    size = whole_number(value, label)
     if size < 1 or size % 2 == 0:
         raise ValueError(f"{label} must be a positive odd number.")
     return size
 
 
 def _validated_passes(value: int) -> int:
-    passes = int(value)
+    passes = whole_number(value, "Number of passes")
     if passes < 1:
         raise ValueError("Number of passes must be at least 1.")
     return passes
@@ -3484,7 +3511,7 @@ def crop_stack_to_roi(
 ) -> ImageStack:
     """Crop a complete stack to pixel ROI bounds: to what of the region lies
     on the image."""
-    x0, y0, width, height = (int(value) for value in roi_pixel)
+    x0, y0, width, height = (whole_number(value, "Each number of the ROI") for value in roi_pixel)
     rows, columns = stack.shape2d
     # A start left of or above the image would count from its other side.
     x0, x1 = max(x0, 0), min(x0 + width, columns)
@@ -3496,7 +3523,7 @@ def crop_stack_to_roi(
     if frame_index is None:
         indices = list(range(stack.n_images))
     else:
-        index = int(frame_index)
+        index = whole_number(frame_index, "A layer's number")
         if index < 0 or index >= stack.n_images:
             raise ValueError("The current image is outside the stack.")
         indices = [index]
@@ -3889,8 +3916,8 @@ def _validated_axis_values(
 ) -> tuple[int, int, int]:
     if len(values) != 3:
         raise ValueError(f"{label} requires z, y, and x values.")
-    result = tuple(int(value) for value in values)
     axes = ("z", "y", "x")
+    result = tuple(whole_number(value, f"{label} for {axis}") for value, axis in zip(values, axes))
     for index, value in enumerate(result):
         if value < 1:
             raise ValueError(f"{label} for {axes[index]} must be at least 1.")

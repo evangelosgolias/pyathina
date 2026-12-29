@@ -44,7 +44,7 @@ from scipy import ndimage
 
 from pyathina import complex_data
 from pyathina.experiment import forget_scale_bars
-from pyathina.image_operations import LAYER_METADATA_KEYS, RADIAN_UNITS, forget_layer_values
+from pyathina.image_operations import LAYER_METADATA_KEYS, RADIAN_UNITS, forget_layer_values, forget_saved_drift
 from pyathina.models import ImageStack
 from pyathina.resampling import _GAP_WEIGHT
 
@@ -290,6 +290,8 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
         for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
         forget_layer_values(attrs, stack.n_images)
+    # Shifts in the pixels of angles are none in those of k.
+    forget_saved_drift(attrs)
     converted = xr.DataArray(result, dims=da.dims, coords=new_coords, attrs=attrs, name=da.name)
     return ImageStack.from_xarray(converted, name=stack.name, source_path=stack.source_path)
 

@@ -89,8 +89,11 @@ class CountingTests(unittest.TestCase):
         self.assertEqual(count_angles(np.radians([89.999]), unit="radians", bin_width=5).counts[17], 1)
 
     def test_values_at_the_top_of_a_period_land_in_the_last_bin(self) -> None:
-        histogram = count_angles([np.nextafter(180.0, 0.0), -1e-12], period=180, bin_width=10)
+        histogram = count_angles([179.999, -1e-12], period=180, bin_width=10)
         self.assertEqual(histogram.counts[-1], 2)
+        # The number next to 180 is 180 but for rounding: the axis of 0.
+        histogram = count_angles([np.nextafter(180.0, 0.0), 0.0, 180.0], period=180, bin_width=10)
+        self.assertEqual(histogram.counts[0], 3)
 
     def test_bad_settings_are_refused(self) -> None:
         with self.assertRaises(ValueError):

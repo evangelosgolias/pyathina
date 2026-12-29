@@ -172,28 +172,39 @@ def not_missing(x, x2) -> np.ndarray:
     return beside | (steps[gap] <= 1.5 * usual[gap])
 
 
-def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def same_energies(x1, x2) -> bool:
+    """Whether two spectra have the same energies, layer by layer."""
+    # (allclose's own tolerance takes 7 meV at 700 eV for the same energy.)
+    return np.shape(x1) == np.shape(x2) and np.allclose(x1, x2, rtol=0.0, atol=1e-9, equal_nan=True)
+
+
+def common_grid(x1, y1, x2, y2, paired=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Both spectra on the x of the first (sorted, finite) where the two
     overlap, without the energies missing in the second (:func:`not_missing`).
-    The second is interpolated where it was measured beside the first."""
+    The second is interpolated where it was measured beside the first; an energy
+    it has twice counts as the mean of its values, as in the formulas of the
+    profiles. ``paired``: the values of both at ``x1`` over the same pixels
+    (:func:`moment_maps.paired_means`), which are taken instead."""
     x1 = np.asarray(x1, dtype=np.float64).reshape(-1)
     y1 = np.asarray(y1, dtype=np.float64).reshape(-1)
     x2 = np.asarray(x2, dtype=np.float64).reshape(-1)
     y2 = np.asarray(y2, dtype=np.float64).reshape(-1)
     if x1.shape != y1.shape or x2.shape != y2.shape:
         raise ValueError("Each spectrum needs one value per energy.")
-    # (allclose's own tolerance takes 7 meV at 700 eV for the same energy.)
-    same = x1.shape == x2.shape and np.allclose(x1, x2, rtol=0.0, atol=1e-9, equal_nan=True)
+    same = same_energies(x1, x2)
     keep1 = np.isfinite(x1) & np.isfinite(y1)
+    if paired is not None:
+        y1, at_x1 = (np.asarray(y, dtype=np.float64) for y in paired)
+        keep1 &= np.isfinite(y1) & np.isfinite(at_x1)
     if same:
         keep = keep1 & np.isfinite(y2)
         order = np.argsort(x1[keep], kind="stable")
-        return x1[keep][order], y1[keep][order], y2[keep][order]
+        return x1[keep][order], y1[keep][order], (y2 if paired is None else at_x1)[keep][order]
     keep2 = np.isfinite(x2) & np.isfinite(y2)
     if np.count_nonzero(keep2) < 2:
         raise ValueError("w2 has too few points.")
-    order2 = np.argsort(x2[keep2], kind="stable")
-    xs2, ys2 = x2[keep2][order2], y2[keep2][order2]
+    xs2, energy_of, times = np.unique(x2[keep2], return_inverse=True, return_counts=True)
+    ys2 = np.bincount(energy_of, weights=y2[keep2]) / times
     keep = keep1 & (x1 >= xs2[0] - 1e-9) & (x1 <= xs2[-1] + 1e-9)
     order = np.argsort(x1[keep], kind="stable")
     xs, ys = x1[keep][order], y1[keep][order]
@@ -201,7 +212,7 @@ def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     xs, ys = xs[both], ys[both]
     if xs.size < 8:
         raise ValueError("w1 and w2 overlap on fewer than eight energies.")
-    return xs, ys, np.interp(xs, xs2, ys2)
+    return xs, ys, np.interp(xs, xs2, ys2) if paired is None else at_x1[keep][order][both]
 
 
 def as_measured(x, x2, y2) -> tuple[np.ndarray, np.ndarray] | None:

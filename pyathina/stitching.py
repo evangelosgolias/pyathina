@@ -32,7 +32,7 @@ from scipy.ndimage import maximum_filter
 from pyathina import drift
 from pyathina.formatting import no_unit, same_unit
 from pyathina.image_operations import _IMAGE_SPACE_METADATA_KEYS, PER_LAYER_METADATA_KEYS, subset_layer_metadata
-from pyathina.models import ImageStack, even_grid
+from pyathina.models import NO_DIRECTION, ImageStack, even_grid
 from pyathina.overlay import Layer, layer_of
 from pyathina.processing import apply_shift
 from pyathina.shift_measurement import dark_surroundings, in_pixels
@@ -1037,7 +1037,7 @@ def stitched(
     if circular:
         some = [float(np.nanmin(images[index])) for index in layout.used if np.isfinite(images[index]).any()]
         low = -layout.period / 2 if some and min(some) < 0 else 0.0
-        turn = dtype.type(2 * np.pi / layout.period)
+        turn = 2 * np.pi / layout.period
     weight = np.zeros(layout.shape, dtype=np.float32)  # sharp: the farthest from the edge so far
     total = None if layout.blend == SHARP else np.zeros(layout.shape, dtype=np.complex64 if circular else dtype)
     for number, index in enumerate(layout.used):
@@ -1054,13 +1054,15 @@ def stitched(
         first = known & (before == 0)
         more = known & (before > 0)
         result[there][first] = values[first]  # its own until another one comes
-        part = by * (np.exp(1j * values * turn).astype(np.complex64) if circular else values)
+        part = by * (np.exp(1j * turn * values.astype(np.float64)).astype(np.complex64) if circular else values)
         total[there][known] += part[known]
         before[known] += by[known]
         if more.any():
             mean = total[there][more]
             if circular:
-                result[there][more] = _wrapped(np.angle(mean) / turn, layout.period, low)
+                angles = _wrapped(np.angle(mean) / turn, layout.period, low)
+                # Opposite directions cancel: the angle was that of a rounding error.
+                result[there][more] = np.where(np.abs(mean) <= NO_DIRECTION * before[more], np.nan, angles)
             else:
                 result[there][more] = mean / before[more]
     if progress is not None:

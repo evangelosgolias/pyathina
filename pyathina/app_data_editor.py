@@ -14,7 +14,7 @@ from pyathina import chunks as chunk_ops
 from pyathina.data_editor import DataEditorWindow
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import append_operation_name
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, holds_each
 from pyathina.number_boxes import after_typing
 from pyathina.window_placement import place_beside
 
@@ -256,6 +256,19 @@ class DataEditorMixin:
                 + ". Close Edit data and open it again to edit the new data.",
             )
             return False
+        whole = np.atleast_2d(np.asarray(item.full_stack.data if item.full_stack is not None else item.profile))
+        if whole.dtype.kind in "iu" and values.dtype.kind == "f" and not holds_each(whole, values.dtype):
+            answer = QMessageBox.question(
+                self,
+                "Edit data",
+                f"{item.name} has whole numbers above 2^53 (9 × 10¹⁵). With what was typed the dataset "
+                "becomes decimal numbers (float64), which cannot hold each of them: values you did not "
+                "edit change by some counts too. Apply?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
         changed = int(changed)
         if target_stack is not None:
             result = ImageStack.from_xarray(

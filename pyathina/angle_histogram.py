@@ -150,18 +150,16 @@ def count_angles(
             raise ValueError("The mask must have the image's size.")
         selected &= mask
     values = values[selected]
-    rounding = 0.0
+    # A little below a border is on it: 45° in radians is no round number, nor
+    # is what single precision makes of it, and -172.8° comes out as
+    # 7.199999999999989°. (One axis filled two wedges.)
+    single = given.dtype.kind == "f" and given.dtype.itemsize <= 4
+    rounding = 720.0 * float(np.finfo(np.float32 if single else np.float64).eps)
     if str(unit).casefold() in {"radians", "radian", "rad"}:
         values = np.degrees(values)
-        # 45° in radians is no round number, nor is what single precision
-        # makes of it: a little below a border is on it. (One axis at ± π/2
-        # filled two wedges.)
-        single = given.dtype.kind == "f" and given.dtype.itemsize <= 4
-        rounding = 720.0 * float(np.finfo(np.float32 if single else np.float64).eps)
     folded = np.mod(values, float(period))
     index = np.minimum((folded * (bins / period)).astype(np.int64), bins - 1)
-    if rounding:
-        index = np.where((index + 1) * (period / bins) - folded <= rounding, (index + 1) % bins, index)
+    index = np.where((index + 1) * (period / bins) - folded <= rounding, (index + 1) % bins, index)
     counts = np.bincount(index, minlength=bins).astype(np.int64)
     if not values.size:
         return AngleHistogram(counts=counts, period=period)

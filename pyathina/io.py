@@ -19,7 +19,7 @@ import xarray as xr
 from pyathina import file_formats
 from pyathina.file_checks import is_file, is_folder
 from pyathina.formatting import composed, in_units, plain_digits, same_unit
-from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
+from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack, holds_each
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.hdf5_parallel import unwritten_images
 from pyathina.hdf5_reading import (
@@ -1280,7 +1280,7 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
         ):
             per_chunk = int(chunked[1])
             if double:  # (its values are not known before they are read)
-                dtype = np.dtype(np.float64)
+                dtype = _keeps_every(stored)
             data = ondemand.fill_temporary(
                 chunked,
                 lambda index: np.asarray(
@@ -1324,8 +1324,8 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                     )
                 if not layout[1]:
                     data = np.asarray(data).transpose(1, 0, 2, 3)
-            if double and not _single_holds(data):
-                dtype = np.dtype(np.float64)
+            if double and not holds_each(data, dtype):
+                dtype = np.dtype(np.float64) if holds_each(data, np.float64) else _keeps_every(stored)
             data = np.asarray(data, dtype=dtype)
             own_shape = _own_4d_export(tiff) if cut is None else None
             if own_shape is not None and data.ndim < 4:
@@ -1355,10 +1355,10 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
 
 
-def _single_holds(values: np.ndarray) -> bool:
-    """Whether single precision holds each of these values exactly."""
-    with np.errstate(over="ignore"):
-        return all(np.array_equal(part, part.astype(np.float32), equal_nan=part.dtype.kind == "f") for part in values)
+def _keeps_every(stored: np.dtype) -> np.dtype:
+    """The type for each value of ``stored``: float64, but 64-bit integers stay
+    integers, as float64 has only every second one above 2**53."""
+    return stored.newbyteorder("=") if stored.kind in "iu" and stored.itemsize == 8 else np.dtype(np.float64)
 
 
 def _own_export(tiff) -> dict | None:

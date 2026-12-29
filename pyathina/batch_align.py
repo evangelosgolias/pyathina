@@ -121,9 +121,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _save_npy(path: str | Path, values: np.ndarray) -> None:
+    """``values`` at exactly this path, the one that was checked: by its name
+    np.save wrote OUT.NPY as OUT.NPY.npy, which was the input, or the shifts."""
+    with open(path, "wb") as handle:
+        np.save(handle, values)
+
+
 def _save_output_stack(path: Path, stack: np.ndarray) -> None:
     if path.suffix.lower() == ".npy":
-        np.save(path, np.asarray(stack))
+        _save_npy(path, np.asarray(stack))
     else:
         save_stack_tiff(path, stack)
 
@@ -211,10 +218,9 @@ def main(argv: list[str] | None = None) -> int:
     if dtype.kind in "iu" or dtype == np.float16:
         # Values beyond the type wrapped round (70000 counts became 4464 in
         # uint16), and the run went on as if they were the file's.
-        read = load_stack_auto(
-            args.input_path, dataset_path=args.dataset_path,
-            dtype=np.float32 if dtype.itemsize <= 2 else np.float64,
-        )
+        # (In float64: single precision rounds 65534.999 to a whole number,
+        # and its fraction went without a word.)
+        read = load_stack_auto(args.input_path, dataset_path=args.dataset_path, dtype=np.float64)
         # (Complex data stay complex; a 4D dataset is refused below.)
         if not read.is_4d and not np.iscomplexobj(read.data):
             beyond, fractions = _what_the_type_loses(read.data, dtype)
@@ -306,9 +312,9 @@ def main(argv: list[str] | None = None) -> int:
     _save_output_stack(output_path, aligned)
 
     if args.save_shifts:
-        np.save(args.save_shifts, np.asarray(shifts, dtype=np.float64))
+        _save_npy(args.save_shifts, np.asarray(shifts, dtype=np.float64))
     if args.save_transforms:
-        np.save(args.save_transforms, np.asarray(transforms, dtype=np.float32))
+        _save_npy(args.save_transforms, np.asarray(transforms, dtype=np.float32))
     if args.save_auto_roi and auto_roi_details is not None:
         Path(args.save_auto_roi).write_text(
             json.dumps(auto_roi_details, indent=2),

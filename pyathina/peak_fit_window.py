@@ -185,10 +185,14 @@ def guess_axis_mode(x_label: str) -> str:
     return ec.energy_axis_kind(x_label) or "binding"
 
 
+def _named_unit(label: str) -> str:
+    """The unit an axis names in brackets; "" when it names none."""
+    return label[label.rfind("(") + 1 : -1].strip() if "(" in label and label.endswith(")") else ""
+
+
 def _energy_unit(label: str) -> str:
     """The unit an energy axis names; eV when it names none."""
-    unit = label[label.rfind("(") + 1 : -1].strip() if "(" in label and label.endswith(")") else ""
-    return unit or "eV"
+    return _named_unit(label) or "eV"
 
 
 def _fmt(number, digits: int = 6) -> str:
@@ -1357,6 +1361,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             self._initialize_background()
             self._sync_model_widgets()
         self._update_normalization_widgets()
+
+    def named_unit(self) -> str:
+        """The unit the energy axis names; "" when it names none."""
+        return _named_unit(self._x_label)
 
     def energy_unit(self) -> str:
         """The energy axis's unit, from its name ("Photon energy (keV)");

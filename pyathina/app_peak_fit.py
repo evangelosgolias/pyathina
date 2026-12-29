@@ -34,6 +34,7 @@ import xarray as xr
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
+from pyathina import complex_data
 from pyathina import energy_calibration as ec
 from pyathina import fit_maps as fm
 from pyathina import peak_fit as pf
@@ -1063,7 +1064,8 @@ class PeakFitMixin:
         return None
 
     def _fit_map_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray:
-        """The energies of a stack on the scale of the window's spectrum:
+        """The energies of a stack on the scale of the window's spectrum, in
+        its unit (a stack in meV is not one in eV with the same numbers):
         moved by what calibrations moved that by, also those of its dataset
         before the window was opened, less what they moved the stack's own
         axis by."""
@@ -1074,14 +1076,22 @@ class PeakFitMixin:
             # without a word).
             return taken + window.energy_shift()
         dataset = self.experiment.get(str(window.dataset_id or ""))
+        scale = self._to_window_unit(window, item)
         if dataset is None:
             offset = window.energy_shift()
         else:
             offset = (
                 window.spectrum_offset()
-                + self._axis_calibration(dataset) - self._axis_calibration(item)
+                + self._axis_calibration(dataset) * self._to_window_unit(window, dataset)
+                - self._axis_calibration(item) * scale
             )
-        return np.asarray(item.stack.z_coords, dtype=np.float64) + offset
+        return np.asarray(item.stack.z_coords, dtype=np.float64) * scale + offset
+
+    def _to_window_unit(self, window: PeakFitWindow, item: ExperimentItem) -> float:
+        """What the energies of a dataset are multiplied by to be in the unit
+        the window's axis names (1 where one of the two names none)."""
+        units = item.stack.axis_units("z") if item.stack is not None else self._profile_x_unit(item.profile)
+        return unit_scale(units, window.named_unit()) or 1.0
 
     def _fit_map_stacks(self, window: PeakFitWindow, model: pf.FitModel) -> list[StackChoice]:
         """The image stacks with at least three energies in the fit range. Not
@@ -1095,7 +1105,7 @@ class PeakFitMixin:
             if not item.is_image or item.kind == "backup":
                 continue
             shape = tuple(int(n) for n in item.stack.data.shape)
-            if len(shape) != 3 or shape[0] < 3:
+            if len(shape) != 3 or shape[0] < 3 or complex_data.is_complex(item.stack.data):
                 continue
             if (
                 fitted_on
@@ -1224,7 +1234,10 @@ class PeakFitMixin:
         label = f"Fit maps of {item.name}"
         experiment = self.experiment
         x = self._fit_map_energies(window, item)
-        offset = float(x[0] - float(np.asarray(item.stack.z_coords)[0]))
+        offset = float(x[0] - float(np.asarray(item.stack.z_coords)[0]) * self._to_window_unit(window, item))
+        energy_unit = window.named_unit() or item.stack.axis_units("z").strip()
+        if energy_unit.casefold() in {"", "index"}:
+            energy_unit = "eV"
         data = item.stack.data
         # The stack and chunk the maps are made of: the user may crop it or
         # step to another chunk meanwhile (the save then failed, or recorded
@@ -1274,7 +1287,7 @@ class PeakFitMixin:
                 return
             try:
                 folder = self._save_fit_maps(
-                    maps, item, model, choice, offset, source, stack=stack_then, chunks=chunks_then,
+                    maps, item, model, choice, offset, source, energy_unit, stack=stack_then, chunks=chunks_then,
                     parent_id=self._folder_of_start(folder_then),
                 )
             except Exception as exc:  # the task must not stay "running"
@@ -1288,7 +1301,7 @@ class PeakFitMixin:
                 f"Saved fit maps in {self.experiment.folder_path(folder.folder_id)} "
                 f"({kept} of {maps.kept.size} pixels fitted"
             )
-            said = maps.remarks(stack_then.axis_units("z").strip() or "eV")
+            said = maps.remarks(energy_unit)
             self.statusBar().showMessage(", ".join([message, *said]) + ")")
 
         job = BackgroundCall(work, on_done=done, parent=self)
@@ -1314,6 +1327,7 @@ class PeakFitMixin:
         choice: FitMapsChoice,
         offset: float,
         source: str,
+        energy_unit: str,
         *,
         stack: ImageStack | None = None,
         chunks: list[int] | None = None,
@@ -1321,14 +1335,11 @@ class PeakFitMixin:
     ):
         """The chosen maps as images in a new folder, on the x and y of
         ``stack`` (the one the maps were made of; the item's by default;
-        binned: the mean of each block), each with how it was made."""
+        binned: the mean of each block), each with how it was made.
+        ``energy_unit``: that of the fit, and so of the positions."""
         stack = item.stack if stack is None else stack
-        energy_unit = stack.axis_units("z").strip()
-        if energy_unit.casefold() in {"", "index"}:
-            energy_unit = "eV"
 
         def units_of(kind: str) -> str:
-            # Positions in the stack's energies (keV maps were labelled eV).
             return energy_unit if kind == "position" else FIT_MAP_UNITS.get(kind, "")
 
         rows, columns = maps.kept.shape
@@ -1353,7 +1364,10 @@ class PeakFitMixin:
             "failed_pixels": int(maps.failed),
             **({"pixels_at_an_end": int(maps.at_end)} if maps.at_end else {}),
             **({"pixels_with_unsure_background": int(maps.unsure_background)} if maps.unsure_background else {}),
+            **({"pixels_with_an_undetermined_line": int(maps.undetermined)} if maps.undetermined else {}),
+            **({"pixels_with_lines_of_both_signs": int(maps.both_signs)} if maps.both_signs else {}),
             "energy_offset": float(offset),
+            "energy_unit": energy_unit,
         }
         for key, values in maps.maps.items():
             kind = fit_map_kind(key)
