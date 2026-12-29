@@ -434,16 +434,18 @@ def _fill_signed_holes(
     regions, count = ndi.label(holes)
     if count == 0:
         return negative, positive
-    index = np.arange(1, count + 1)
-    # The pixels around each hole (its 8 neighbours), by the hole.
-    around = ndi.grey_dilation(regions, size=(3, 3))
-    border = (around > 0) & (regions == 0)
-    touching_negative = np.asarray(ndi.sum_labels(negative & border, around, index))
-    touching_positive = np.asarray(ndi.sum_labels(positive & border, around, index))
-    to_negative = np.zeros(count + 1, dtype=bool)
-    to_positive = np.zeros(count + 1, dtype=bool)
-    to_negative[1:] = touching_negative > touching_positive
-    to_positive[1:] = touching_positive > touching_negative
+    # The pixels around each hole (its 8 neighbours), each once for every hole
+    # that it touches: one between two holes counted for one of them only.
+    holes_at = np.pad(regions, 1)
+    pixels = np.arange(regions.size).reshape(regions.shape)
+    touching = []
+    for down, right in ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)):
+        beside = holes_at[1 + down: 1 + down + regions.shape[0], 1 + right: 1 + right + regions.shape[1]]
+        there = (beside > 0) & (regions == 0)
+        touching.append(beside[there].astype(np.int64) * regions.size + pixels[there])
+    hole, pixel = np.divmod(np.unique(np.concatenate(touching)), regions.size)
+    votes = [np.bincount(hole, mask.ravel()[pixel], minlength=count + 1) for mask in (negative, positive)]
+    to_negative, to_positive = votes[0] > votes[1], votes[1] > votes[0]
     return negative | to_negative[regions], positive | to_positive[regions]
 
 
@@ -533,12 +535,12 @@ def _segment_domain_image(
             manual_threshold=abs(float(manual_threshold)),
         )
         negative = _clean_domain_mask(
-            (working <= -threshold) & finite,
+            (working <= -threshold) & (working < 0.0),  # (zero has no sign, also at a threshold of 0)
             min_size=min_size,
             fill_holes=False,
         )
         positive = _clean_domain_mask(
-            (working >= threshold) & finite,
+            (working >= threshold) & (working > 0.0),
             min_size=min_size,
             fill_holes=False,
         )
@@ -2337,7 +2339,7 @@ class InteractiveXMCDWindow(QMainWindow):
             "count": int(finite.size),
             "mean": float(np.mean(finite)),
             # Of a sample, as ROI stats gives it for the same pixels.
-            "std": float(np.std(finite, ddof=1)) if finite.size > 1 else 0.0,
+            "std": float(np.std(finite, ddof=1)) if finite.size > 1 else np.nan,
             "rms": float(np.sqrt(np.mean(np.square(finite)))),
         }
 

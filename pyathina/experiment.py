@@ -16,7 +16,7 @@ import xarray as xr
 from pyathina.console_lines import command_of, points_stay
 from pyathina.formatting import composed, same_unit, storable
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY, xy_units
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, deep_copy
 
 ROOT_FOLDER_ID = "root"
 BACKUP_SUFFIX = "_undo"
@@ -1112,7 +1112,7 @@ class Experiment:
             original_stack=None,
             parent_id=parent.folder_id,
             kind=str(kind),
-            profile=profile.copy(deep=True),
+            profile=deep_copy(profile),
         )
         self._items[item.item_id] = item
         return item
@@ -1522,7 +1522,7 @@ class Experiment:
                 parent_id=source.parent_id,
             )
         if source.profile is not None:
-            copied_profile = source.profile.copy(deep=True)
+            copied_profile = deep_copy(source.profile)
             copied_profile.attrs = deepcopy(source.profile.attrs)
             copied_profile.attrs[COPY_METADATA_KEY] = copy_metadata
             return self.add_profile(

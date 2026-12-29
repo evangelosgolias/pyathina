@@ -35,7 +35,7 @@ from pyathina.hdf5_reading import (
     h5_units,
     is_image_dataset,
 )
-from pyathina.nexus_reading import Contents, Signal, athina_unit, is_energy, label_of, scaled
+from pyathina.nexus_reading import Contents, Signal, athina_unit, is_energy, label_of, scaled, scaling
 from pyathina.scan_patterns import name_order
 from pyathina.elmitec import (
     build_elmitec_axis_info,
@@ -172,9 +172,11 @@ def _read_h5_image_data(
     dtype,
     complex_component: str | None = None,
     count: int | None = None,
+    scale: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> tuple[np.ndarray, str | None]:
     """Read an HDF5 dataset, or the first ``count`` entries of its first
-    axis, as an array of ``dtype``.
+    axis, as an array of ``dtype``. ``scale`` makes the numbers of the file
+    those of the data (nexus_reading.scaling), before they are cut to ``dtype``.
 
     Complex values stay complex, in the complex type of ``dtype`` (complex64
     for float32), unless ``complex_component`` asks for one real part. HDF5
@@ -185,17 +187,29 @@ def _read_h5_image_data(
     component = complex_component if is_complex else None
     if is_complex and component is None:
         dtype = complex_data.complex_dtype(dtype)
+    if scale is not None and np.dtype(dtype).kind in "biu":
+        dtype = np.float64
     whole = count is None or count == ds.shape[0]
     shape = ds.shape if whole else (count, *ds.shape[1:])
     if ondemand.wants_on_demand(shape, dtype):
-        return _read_h5_on_demand(ds, shape, dtype, component), component
+        return _read_h5_on_demand(ds, shape, dtype, component, scale), component
+    if scale is not None:
+        # Read as the file keeps them (a compressed chunk of many images was
+        # unpacked for each of them), in double precision one at a time.
+        data = np.empty(shape, dtype=dtype)
+        together = ds.chunks[0] if ds.chunks else 1
+        for first in range(0, shape[0], together):
+            for index, values in enumerate(ds[first : min(first + together, shape[0])], first):
+                values = scale(values)
+                data[index] = values if component is None else _complex_to_real(values, component)
+        return data, component
     values = ds if whole and component is None else ds[: shape[0]]
     if component is not None:
         return np.asarray(_complex_to_real(values, component), dtype=dtype), component
     return np.asarray(values, dtype=dtype), None
 
 
-def _read_h5_on_demand(ds: h5py.Dataset, shape, dtype, component: str | None) -> np.ndarray:
+def _read_h5_on_demand(ds: h5py.Dataset, shape, dtype, component: str | None, scale=None) -> np.ndarray:
     """A large 4D dataset, read chunk by chunk into a private temporary
     file that is memory-mapped instead of held in memory.
 
@@ -205,7 +219,7 @@ def _read_h5_on_demand(ds: h5py.Dataset, shape, dtype, component: str | None) ->
     dtype = np.dtype(dtype)
 
     def read_chunk(index: int) -> np.ndarray:
-        values = ds[index]
+        values = ds[index] if scale is None else scale(ds[index])
         if component is not None:
             values = _complex_to_real(values, component)
         return np.asarray(values, dtype=dtype)
@@ -985,7 +999,8 @@ def _h5_stack(
         )
     count, note = _h5_images_there(ds)
     planned = int(ds.shape[0])
-    data, component = _read_h5_image_data(ds, dtype, complex_component, count)
+    scale = None if signal is None or signal.is_curve else scaling(h5_get(contents.h5, signal.group), signal.field)
+    data, component = _read_h5_image_data(ds, dtype, complex_component, count, scale)
     turned = False
     if signal is None or signal.is_curve:
         data = _normalize_image_array(data)
@@ -1023,11 +1038,10 @@ def _h5_stack(
 def _nexus_images(
     contents: Contents, signal: Signal, data: np.ndarray
 ) -> tuple[np.ndarray, dict[str, dict[str, Any]], bool]:
-    """The images of a NeXus signal and its axes, from the values read, which
+    """The images of a NeXus signal and its axes, from its values, which
     can be fewer along the first dimension; and whether they were turned: of
     a stack with its energies along another dimension (angle, angle, energy)
     the layers become the energies; one image over energies stays one."""
-    data = scaled(h5_get(contents.h5, signal.group), signal.field, data)
     if signal.colors:
         data = rgb_to_grayscale(data).astype(data.dtype)
     sizes = [data.shape[index] for index in signal.dimensions]
@@ -1778,11 +1792,9 @@ def load_stack_from_picture(path: str | Path, dtype=np.float32) -> ImageStack:
             orientation = int(picture.getexif().get(_EXIF_ORIENTATION_TAG, 1))
         except Exception:  # a broken EXIF block leaves the picture as stored
             orientation = 1
-        if (
-            picture_format == "PNG"
-            and int(getattr(picture, "n_frames", 1)) == 1
-            and _png_holds_16_bit_color(path)
-        ):
+        single = int(getattr(picture, "n_frames", 1)) == 1
+        fine = picture_format == "PNG" and _png_holds_16_bit_color(path)
+        if fine and single:
             # Pillow reads 16-bit colour at 8 bits; OpenCV keeps all 16.
             gray, converted = _gray_picture_values(_read_16_bit_color_png(path))
             data = np.asarray(
@@ -1791,9 +1803,9 @@ def load_stack_from_picture(path: str | Path, dtype=np.float32) -> ImageStack:
         else:
             # A JPEG file's second frame (MPO) is a preview or the other half
             # of a stereo pair, not a layer.
-            single = picture_format in {"JPEG", "MPO"}
-            count = 1 if single else int(getattr(picture, "n_frames", 1))
-            frames = [picture] if single else ImageSequence.Iterator(picture)
+            only_first = picture_format in {"JPEG", "MPO"}
+            count = 1 if only_first else int(getattr(picture, "n_frames", 1))
+            frames = [picture] if only_first else ImageSequence.Iterator(picture)
             filled = 0
             for frame in frames:
                 if filled == count:
@@ -1819,6 +1831,11 @@ def load_stack_from_picture(path: str | Path, dtype=np.float32) -> ImageStack:
             source_mode, source_mode
         )
         metadata["color_conversion"] = "Rec. 709 luminance"
+    if fine and not single:
+        metadata[IMPORT_NOTE_KEY] = (
+            f"{path.name}: the colors of its frames have 16 bits, of which only the upper 8 can be read "
+            "(save each frame as a PNG or TIFF file of its own to keep all)"
+        )
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
 

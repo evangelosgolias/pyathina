@@ -2205,13 +2205,15 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         other_energies = ec.unlike_energies(spectrum.x_label, self._x_label)
         if fit is None:
             self._clear_errors()
+        # What goes along is for the energies, whatever unit the axes name.
+        along, regions = self._in_unit(self.model, self._norm_regions, ec.ev_per_unit(spectrum.x_label))
         state = _State(
-            model=self.model if fit is None else fit.model,
+            model=along if fit is None else fit.model,
             fitted=fit is not None and not outdated,
             result=fit,
             axis=self._axis_mode if fit is None else stored.axis,
             normalized=self._normalization is not None if fit is None else stored.normalized,
-            regions=self._norm_regions if stored is None else stored.regions,
+            regions=regions if stored is None else stored.regions,
             flat=self._norm_flat if stored is None else stored.flat,
             energy_shift=stored.offset if stored is not None else 0.0,
         )
@@ -2302,6 +2304,15 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             entry, offset=self.spectrum_offset(), axis_shift=self._dataset_axis_now()
         )
 
+    @staticmethod
+    def _in_unit(model: pf.FitModel, regions: dict, per_unit: float) -> tuple[pf.FitModel, dict]:
+        """``model`` and the regions of its normalization, in its unit, for
+        the same energies in a unit of ``per_unit`` eV."""
+        factor = float(model.ev_per_unit) / per_unit
+        return ec.model_in_unit(model, per_unit), {
+            key: tuple(float(value) * factor for value in region) for key, region in regions.items()
+        }
+
     def fit_set(self) -> int:
         """Fit every spectrum of the set, each from the model shown (its
         values, what is fixed, the fit range and the normalization); the
@@ -2312,6 +2323,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             return 0
         self._take_typed()
         start = self.model.copy()
+        start.ev_per_unit = self._ev_per_unit()
         start.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if not start.components and start.background in ("none",):
             self.lbl_stats.setText("Add a component first.")
@@ -2330,6 +2342,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             error, changed, unit = "", None, self.energy_unit()
             normalizing = ()
             axis, regions = made_on
+            model = start
+            scale = 1.0
             try:
                 if item_id == shown:
                     x, y = self._x, self._y
@@ -2339,6 +2353,11 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                     spectrum = self.spectrum_source(item_id)
                     name, changed = spectrum.name, spectrum.changed
                     unit = _energy_unit(spectrum.x_label)
+                    # The model is on the energies of the spectrum shown: at
+                    # 1 eV it took the line at 1 meV.
+                    per_unit = ec.ev_per_unit(spectrum.x_label)
+                    model, regions = self._in_unit(start, regions, per_unit)
+                    scale = per_unit / start.ev_per_unit
                     if unlike := ec.unlike_energies(spectrum.x_label, shown_on):
                         # Where the numbers meet, it was fitted to nonsense.
                         axis = ec.energy_axis_kind(spectrum.x_label)
@@ -2349,9 +2368,9 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                     order = np.argsort(x[keep], kind="stable")
                     x, y = x[keep][order] + offset, y[keep][order]
                     if normalized:
-                        y, details = self._normalized(x, y)
+                        y, details = self._normalized(x * scale, y)
                         normalizing = tuple(details.get("remarks", ()))
-                result = pf.fit_spectrum(start, x, y)
+                result = pf.fit_spectrum(model, x, y)
                 fitted += 1
             except ValueError as exc:
                 result, error = None, str(exc)

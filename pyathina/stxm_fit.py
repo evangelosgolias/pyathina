@@ -60,6 +60,15 @@ SUBSET_LIMIT = 6
 PIXELS_PER_BLOCK = 16384
 
 _NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+# A line with an energy whose reading is missing: "285,", "285 nan", "285;N/A;3".
+_NO_READING = "[+-]?nan|[+-]?inf(?:inity)?|n/?a|null|none|-+"
+# (280,100, is a pair with a comma behind it, not 280.1 without a value.)
+_ENERGY = r"""["']?([+-]?\d+(?:\.\d+|,\d+(?!["']?\s*,))?(?:[eE][+-]?\d+)?)["']?"""
+_MISSING = re.compile(
+    _ENERGY +
+    rf"""(?:(?:\s*[,;\t]\s*|\s+)["']?(?:{_NO_READING})["']?(?:[\s,;].*)?|\s*[,;\t]\s*(?:["']{{2}})?\s*(?:[,;].*)?)""",
+    re.IGNORECASE,
+)
 
 
 @dataclass(eq=False)
@@ -182,18 +191,19 @@ def _two_numbers(line: str, cells: list[str]) -> tuple[float, float] | None:
     return None
 
 
-def read_reference_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
+def read_reference_file(path: str | Path, *, missing: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """The energies and values of a reference spectrum in a text file: the
     first two numbers of each line (``_two_numbers``); lines that do not
     start with two numbers (titles, column names, comments) are left out.
     Whether 1.600 is 1.6 or 1600 is for the whole file to say
     (text_spectra.find_columns). ValueError when there are not two such
-    lines."""
+    lines. ``missing``: lines with an energy but no value (empty, nan, N/A) are
+    kept, with nan for it, for who must know that a reading is missing."""
     path = Path(path)
     own = own_export(path)
     if own is not None:
         x, y = own.x, own.columns[0][2]
-        keep = np.isfinite(y)  # (nan is no number of a line below either)
+        keep = np.isfinite(y) | missing  # (nan is no number of a line below either)
         if keep.sum() >= 2:
             return x[keep], y[keep]
     lines = read_lines(path)
@@ -204,11 +214,17 @@ def read_reference_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
         # (Not by commas without quotes: here they can be decimal commas.)
         if found and ('"' in line or (found.separator != "," and WRITTEN_OUT.search(line))):
             cells = found.cells[index]
-        numbers = _two_numbers(line, cells)
+        text = plain_signs(line).strip(" \r\n")
+        empty = _MISSING.fullmatch(text) if missing else None
+        numbers = _two_numbers(line, cells) if empty is None else None
+        if missing and numbers is None and energies:  # (above the first it can say how many follow)
+            empty = empty or re.fullmatch(_ENERGY, text)
+        if empty:
+            numbers = float(empty.group(1).replace(",", ".")), np.nan
         if numbers is not None:
             energies.append(numbers[0])
             values.append(numbers[1])
-    if len(energies) < 2:
+    if np.count_nonzero(np.isfinite(values)) < 2:
         raise ValueError(f"{path.name} holds no spectrum: two numbers per line (energy, value).")
     return np.asarray(energies), np.asarray(values)
 
@@ -328,10 +344,9 @@ def fit_references(
             else:
                 solved = np.linalg.lstsq(design, block, rcond=None)[0]
             amounts[:, start:stop][:, good] = solved
-            misfit = design @ solved - block
-            residual[start:stop][good] = np.sqrt(np.mean(misfit * misfit, axis=0))
+            residual[start:stop][good] = np.sqrt(np.mean((design @ solved - block) ** 2, axis=0))
             if uncertain is not None:
-                uncertain[:, start:stop][:, good] = amount_errors(design, solved, misfit)[: len(references)]
+                uncertain[:, start:stop][:, good] = amount_errors(design, block)[: len(references)]
         if progress is not None:
             progress(stop, pixels)
     maps = amounts[: len(references)].reshape(len(references), rows, cols)
@@ -347,18 +362,19 @@ def fit_references(
     )
 
 
-def amount_errors(design: np.ndarray, amounts: np.ndarray, misfit: np.ndarray) -> np.ndarray:
-    """The standard errors of ``amounts``, from how far the points lie from
-    the fit (``misfit``). Counted light has a noise that grows with the OD, its
-    variance as e^OD: the noise at each energy is taken in that proportion.
+def amount_errors(design: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """The standard errors of the amounts fitted to ``values`` (spectra in
+    columns), from how far the points lie from the fit. Counted light has a
+    noise that grows with the OD, its variance as e^OD: the noise at each energy is taken in that proportion.
     (As even as least squares takes it, the errors came out up to 2.7 times too
     small at a strong edge.) Of the fit without a limit at 0: how far noise
-    alone moves an amount, one cut to 0 too."""
+    alone moves an amount, one cut to 0 too. (From a fit that a limit holds off
+    the points, the misfit was no noise: up to twice the error.)"""
     inverse = np.linalg.pinv(design)
     left = np.clip(1.0 - np.einsum("ij,ji->i", design, inverse), 0.0, None)
-    fitted = design @ amounts
+    fitted = design @ (inverse @ values)
     share = np.exp(fitted - fitted.max(axis=0))
-    scale = np.sum(misfit * misfit, axis=0) / (left @ share)
+    scale = np.sum((fitted - values) ** 2, axis=0) / (left @ share)
     return np.sqrt(scale * (inverse**2 @ share))
 
 

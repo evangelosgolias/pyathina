@@ -273,7 +273,9 @@ def _is_list(value) -> bool:
 
 
 def json_tables(data) -> list[JsonTable]:
-    """The tables in what a JSON file holds, in its order."""
+    """The tables in what a JSON file holds, in its order, each with a path of
+    its own: that is how one is chosen. (A list named "scan/data" and one named
+    "data" in "scan" had the same.)"""
     found: list[JsonTable] = []
 
     def add(path: str, labels: list[str], rows: list[list], beside: dict[str, float]) -> None:
@@ -302,6 +304,14 @@ def json_tables(data) -> list[JsonTable]:
                     look(one, _join(path, name), alone)
 
     look(data, "", {})
+    if len(found) > 1:
+        places = [table.path or "/" for table in found]
+        taken = set(places)
+        for index, (table, place) in enumerate(zip(found, places)):
+            table.path = place
+            if place in places[:index]:
+                table.path = next(path for n in range(2, 2 * len(found) + 2) if (path := f"{place} ({n})") not in taken)
+                taken.add(table.path)
     return found
 
 

@@ -400,6 +400,21 @@ class SavedCompositeTests(MainWindowTestCase):
         self.assertTrue(self.composite.load_composite(saved))
         self.assertIn("Changed since the class map was saved: root/Fe", self.composite.lbl_error.text())
 
+    def test_the_class_map_says_that_pixels_have_a_value_now(self) -> None:
+        item = self.window.experiment.get(self.ids[0])
+        measured = item.stack.data.copy()
+        holes = measured.copy()
+        holes[:, 1:4, 1:5] = np.nan
+        self.composite.set_mode("classes")
+        for before, after, says in ((holes, holes, False), (holes, measured, True), (holes, np.nan_to_num(holes), True)):
+            item.stack.data[...] = before
+            self.composite.refresh()
+            saved = self.composite.save_class_map()
+            self.assertEqual(np.count_nonzero(np.isnan(saved.stack.data)), 12)
+            item.stack.data[...] = after
+            self.assertTrue(self.composite.load_composite(saved))
+            self.assertEqual("have one now" in self.composite.lbl_error.text(), says)
+
 
 class OpenCompositeTests(MainWindowTestCase):
     """The RGB composite window while its maps change in place."""

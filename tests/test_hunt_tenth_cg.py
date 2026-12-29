@@ -805,7 +805,7 @@ class StandardDeviationOfASampleTests(ProfileWindowCase):
         self.assertAlmostEqual(InteractiveXMCDWindow._summary(values)["std"], 3.559026, 6)
         stats = region_statistics(ImageStack(values[None], name="a"), (-0.5, -0.5, 2.0, 2.0), 0)
         self.assertAlmostEqual(stats["sdev"], 3.559026, 6)
-        self.assertEqual(InteractiveXMCDWindow._summary(np.array([7.0]))["std"], 0.0)  # one pixel, as there
+        self.assertTrue(np.isnan(InteractiveXMCDWindow._summary(np.array([7.0]))["std"]))  # one pixel, as there
 
     def test_the_spectra_of_a_cluster(self) -> None:
         # Two materials: three pixels of 10, 20, 30 times one spectrum, and
@@ -815,7 +815,7 @@ class StandardDeviationOfASampleTests(ProfileWindowCase):
         clusters = cluster_pca(fit_spectral_pca(stack), 2, 2)
         self.assertEqual(clusters.counts.tolist(), [3, 1])
         np.testing.assert_allclose(clusters.spectra[0], (12.0, 0.0, 12.0), atol=1e-9)
-        np.testing.assert_allclose(clusters.standard_deviations, ((2.0, 0.0, 2.0), (0.0, 0.0, 0.0)), atol=1e-9)
+        np.testing.assert_allclose(clusters.standard_deviations, ((2.0, 0.0, 2.0), (np.nan,) * 3), atol=1e-9)
         self.assertEqual(clusters.settings["std_ddof"], 1)
 
 

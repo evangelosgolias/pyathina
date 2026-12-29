@@ -82,7 +82,7 @@ about alike and cancels.
    ``OD stack`` takes the difference of the OD. ``Intensities`` works on a
    stack of raw intensities, −ln(*I*\ :sub:`on` / *I*\ :sub:`pre`): the same
    jump up to a constant, ln(*I₀*\ :sub:`on` / *I₀*\ :sub:`pre`), the same
-   for every pixel. It is set from the target: an OD stack made here is
+   for every pixel; a pixel without light on one of the layers used has no value. It is set from the target: an OD stack made here is
    ``OD stack``. Pick it by hand for optical densities made elsewhere.
 ``Pre-edge`` and ``On-edge``
    The two layers, with their energies. **Shown** takes the layer the target

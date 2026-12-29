@@ -262,7 +262,8 @@ Imported image formats
 ``.png``, ``.jpg``, ``.jpeg``, ``.gif``
    Pictures. The frames of an animated GIF or PNG become the layers of one
    stack; a JPEG file gives one image (a camera's second, preview frame is
-   left out). 16-bit PNG files keep all 16 bits. A picture is turned as its
+   left out). 16-bit PNG files keep all 16 bits (of an animated one in color or with
+   transparency only the upper 8 can be read; athina says so). A picture is turned as its
    EXIF orientation says, as image viewers show it.
 
 ``.npy``

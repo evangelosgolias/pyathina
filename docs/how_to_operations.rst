@@ -993,7 +993,7 @@ Magnetism and ferroelectric tools
 
    **Signed +/-, with a neutral area** is for an image with a neutral area. It splits the absolute
    value: pixels above the threshold are positive or negative domains, those below
-   it are neutral. The image must be centred on zero (**Zero in ROI** in Interactive
+   it are neutral, and so is a pixel that is exactly zero. The image must be centred on zero (**Zero in ROI** in Interactive
    XMC(L)D), and smoothed when the noise is as large as the signal. *Without* a
    neutral area it cuts the domains themselves, and a third or more of them is
    called neutral.

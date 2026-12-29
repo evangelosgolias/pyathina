@@ -621,7 +621,7 @@ def _own_export(text: str) -> TextSpectra | None:
         first = start
         labels = ["y"] if count == 2 else [f"y{index}" for index in range(1, count)]
         names = [(x_name, x_units), *((label, units) for label in labels)]
-    rows = []
+    rows, cells = [], []
     for number in range(first, len(lines)):
         if not lines[number].strip():
             continue
@@ -631,24 +631,42 @@ def _own_export(text: str) -> TextSpectra | None:
             row = []
         if len(row) == count:
             rows.append(row)
+            cells.append(lines[number].split("\t"))
         elif number < len(lines) - 1:
             return None
         # (else the file was cut off within its last line: last_line_open)
     if len(rows) < 2:
         return None
     table = np.asarray(rows, dtype=np.float64)
-    table = table[np.isfinite(table[:, 0])]  # rows without an x are no points
+    points = np.isfinite(table[:, 0])  # rows without an x are no points
+    cells = [row for row, point in zip(cells, points) if point]
+    table = table[points]
     if len(table) < 2:
         return None
     return TextSpectra(
         x=table[:, 0],
         x_name=names[0][0],
         x_units=names[0][1],
-        columns=[(name, unit, table[:, index]) for index, (name, unit) in enumerate(names[1:], 1)],
+        columns=[
+            (name, unit, _exact([row[index] for row in cells], table[:, index]))
+            for index, (name, unit) in enumerate(names[1:], 1)
+        ],
         header=lines[:first][-40:],
         separator=_SEPARATOR_NAMES["\t"],
         last_line_open=bool(lines[-1].strip()),
     )
+
+
+def _exact(cells: list[str], values: np.ndarray) -> np.ndarray:
+    """``values``, or the whole numbers of ``cells`` where a float does not
+    hold all of them (beyond 2⁵³: counts of 64 bits)."""
+    if not np.any(np.abs(values) >= 2.0**53) or not all(re.fullmatch(r"\s*[+-]?\d+\s*", cell) for cell in cells):
+        return values
+    whole = [int(cell) for cell in cells]
+    for kind in (np.int64, np.uint64):
+        if np.iinfo(kind).min <= min(whole) and max(whole) <= np.iinfo(kind).max:
+            return np.array(whole, dtype=kind)
+    return values
 
 
 def _own_names(line: str, count: int, x: tuple[str, str], units: str) -> list[tuple[str, str]] | None:
@@ -800,7 +818,7 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
             attrs[IMPORT_NOTE_KEY] = f"{path.name}: {'; '.join(notes)}"
         arrays.append(
             xr.DataArray(
-                np.asarray(values, dtype=np.float64),
+                values if values.dtype.kind in "iu" else np.asarray(values, dtype=np.float64),
                 dims=("x",),
                 coords={
                     "x": xr.DataArray(

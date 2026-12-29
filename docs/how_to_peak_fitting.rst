@@ -390,7 +390,8 @@ and this one again: its last fit is the start then.
 
 ``Fit all with this model``
    Fits every spectrum of the set from the model shown: its values, what is
-   fixed, the fit range and the normalization. The spectrum shown gets its
+   fixed, the fit range and the normalization. The energies of the model are converted for
+   a spectrum in another unit (keV for eV). The spectrum shown gets its
    fit as one step (Undo takes it back). **Stop** in the progress ends it
    after the spectrum it is on.
 ``Results of the set…``

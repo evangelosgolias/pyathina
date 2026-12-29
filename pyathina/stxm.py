@@ -268,10 +268,10 @@ def element_map(
 ) -> np.ndarray:
     """OD(on-edge) − OD(pre-edge) of an OD stack; each side is the mean of
     its layer ± ``width`` layers. With ``intensities`` the stack holds
-    intensities and the map is −ln(I_on / I_pre) (NaN where either side is
-    not positive). A pixel without a value on one of the layers used has
-    none in the map: the mean of the others is that of other energies, and
-    where no light came through at the peak the sample looked thin."""
+    intensities and the map is −ln(I_on / I_pre). A pixel without a value, or
+    with intensities without light, on one of the layers used has none in the
+    map: the mean of the others is that of other energies, and where no light
+    came through at the peak the sample looked thin."""
     data = np.asarray(data)
     if data.ndim != 3 or data.shape[0] < 2:
         raise ValueError("An element map needs a stack of at least two layers.")
@@ -294,16 +294,14 @@ def element_map(
 
     def mean(index: int) -> np.ndarray:
         first, last = layer_range(index, width, count)
-        return np.mean(np.asarray(data[first:last + 1], dtype=np.float64), axis=0)
+        layers = np.asarray(data[first:last + 1], dtype=np.float64)
+        values = np.mean(layers, axis=0)
+        return np.where(np.all(layers > 0, axis=0), values, np.nan) if intensities else values
 
     on_values, pre_values = mean(int(on)), mean(int(pre))
     if not intensities:
         return (on_values - pre_values).astype(np.float32)
-    valid = (on_values > 0) & (pre_values > 0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        values = -np.log(on_values / pre_values)
-    values[~valid] = np.nan
-    return values.astype(np.float32)
+    return -np.log(on_values / pre_values).astype(np.float32)
 
 
 def layer_text(stack: ImageStack, index: int) -> str:

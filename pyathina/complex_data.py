@@ -29,7 +29,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.formatting import in_units, no_unit
-from pyathina.models import AXES_3D, AXES_4D, ImageStack, is_uneven
+from pyathina.models import AXES_3D, AXES_4D, ImageStack, steps_differ
 
 try:  # NumPy 1.25 and later
     from numpy.exceptions import ComplexWarning
@@ -802,7 +802,7 @@ def _pixel_places(coords) -> np.ndarray | None:
     one, counted in the mean step; None for even steps: there it is the
     pixel's number."""
     values = np.asarray(coords, dtype=np.float64)
-    if not is_uneven(values):
+    if not steps_differ(values):
         return None
     return (values - values[0]) * ((values.size - 1) / (values[-1] - values[0]))
 

@@ -232,11 +232,14 @@ def fit_spectral_pca(
     block_size = max(1, min(65536, 1048576 // indices.size))
     mean = np.zeros(indices.size)
     if center:
+        # The mean of the differences from one spectrum: a constant image had
+        # the rounding of a long sum for its variation.
+        one = matrix[np.argmax(training)]
         for start in range(0, len(matrix), block_size):
             _check_cancel(cancelled)
             stop = start + block_size
-            mean += matrix[start:stop][training[start:stop]].sum(axis=0)
-        mean /= training.sum()
+            mean += (matrix[start:stop][training[start:stop]] - one).sum(axis=0)
+        mean = one + mean / training.sum()
     # Streaming QR followed by a small SVD preserves SVD accuracy without
     # allocating the full fitting matrix or the discarded left singular vectors.
     triangular = np.empty((0, indices.size))
@@ -349,7 +352,7 @@ def cluster_pca(result: SpectralPCAResult, count: int, clusters: int, *,
         values = result.matrix[labels == label]
         spectra.append(values.mean(axis=0))
         # Of a sample, as ROI stats.
-        deviations.append(values.std(axis=0, ddof=1) if len(values) > 1 else np.zeros(values.shape[1]))
+        deviations.append(values.std(axis=0, ddof=1) if len(values) > 1 else np.full(values.shape[1], np.nan))
         counts.append(len(values))
     return SpectralClusterResult(
         labels.reshape(result.source.shape2d), distances.reshape(result.source.shape2d),

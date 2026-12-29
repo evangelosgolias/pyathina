@@ -1054,7 +1054,8 @@ def line_centres(model: FitModel, component: Component) -> list[float]:
 def area_grid(model: FitModel, *, samples: int = 4001) -> np.ndarray:
     """The x values on which the areas of the lines are taken over the fit
     range: evenly spaced, and finer around every line (± 12 widths in
-    steps of a fortieth of the width). On the even ones alone a line much
+    steps of a fortieth of the width; from there on in steps that grow with
+    the distance, for the long tails of a narrow line). On the even ones alone a line much
     narrower than the range was sampled too coarsely: 0.3 wide in a range
     of 1200, its area came out 1.4 % off."""
     if model.fit_range is None:
@@ -1072,6 +1073,11 @@ def area_grid(model: FitModel, *, samples: int = 4001) -> np.ndarray:
             if np.isfinite(start) and np.isfinite(stop) and stop > start:
                 count = int(min(max(math.ceil((stop - start) / (width / 40.0)), 2), 2001))
                 parts.append(np.linspace(start, stop, count))
+            far = max(abs(high - centre), abs(centre - low)) / (12.0 * width)
+            if 1.0 < far < np.inf:
+                tail = 12.0 * width * np.geomspace(1.0, far, math.ceil(math.log(far) / 0.02) + 1)
+                tails = np.concatenate([centre - tail, centre + tail])
+                parts.append(tails[(tails >= low) & (tails <= high)])
     return np.unique(np.concatenate(parts))
 
 

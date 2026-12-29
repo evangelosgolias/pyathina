@@ -49,7 +49,7 @@ from pyathina.image_operations import (
     whole_number,
 )
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
-from pyathina.models import AXES_3D, AXES_4D, ImageStack
+from pyathina.models import AXES_3D, AXES_4D, ImageStack, deep_copy
 from pyathina.operands import goes_on, operand_of_a_line
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.source_files import is_source_file, source_data_paths
@@ -188,11 +188,11 @@ class DatasetCollection(Mapping[str, xr.DataArray]):
 def masked_as_nan(values: np.ndarray) -> np.ndarray:
     """A masked array of numpy with NaN for what is masked. A dataset holds no
     mask: the values hidden behind it came back, some of them not even worked
-    out (numpy leaves them alone in arithmetic)."""
+    out (numpy leaves them alone in arithmetic). The result is no view of it."""
     if not isinstance(values, np.ma.MaskedArray):
         return values
     if not np.ma.is_masked(values):
-        return values.data
+        return np.array(values.data)
     return (values if values.dtype.kind in "fc" else values.astype(np.float64)).filled(np.nan)
 
 
@@ -206,10 +206,18 @@ def _given(data):
     return masked_as_nan(data)
 
 
+def _are_numbers(coordinate: xr.DataArray) -> bool:
+    try:
+        np.asarray(coordinate.values, dtype=np.float64)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _as_profile(data) -> xr.DataArray | None:
     """One-dimensional data as a profile, else ``None``."""
     if isinstance(data, xr.DataArray) and data.ndim == 1:
-        return data.copy(deep=True)
+        return deep_copy(data)
     if isinstance(data, np.ndarray) and data.ndim == 1:
         return xr.DataArray(
             np.asarray(data).copy(),
@@ -477,7 +485,7 @@ class PyAthinaSession:
             item.full_stack.data_array if item.full_stack is not None else item.profile
         )
         assert data_array is not None
-        return data_array.copy(deep=True) if copy else data_array
+        return deep_copy(data_array) if copy else data_array
 
     def add(
         self,
@@ -506,7 +514,7 @@ class PyAthinaSession:
                 and data.ndim == 1
             ):
                 profile = (
-                    data.copy(deep=True)
+                    deep_copy(data)
                     if isinstance(data, xr.DataArray)
                     else xr.DataArray(
                         np.asarray(data),
@@ -929,6 +937,10 @@ class PyAthinaSession:
             scalars = [name for name, coord in array.coords.items() if coord.ndim == 0 and name not in array.dims]
             if scalars:
                 array = array.drop_vars(scalars)
+            # (A monitor called "x" beside the energies is no axis, but has the
+            # name of one. A stack keeps its axes only.)
+            names = AXES_4D if array.ndim == 4 else AXES_3D
+            array = array.drop_vars([name for name in names if name in array.coords and name not in array.dims])
             if array.ndim == 2 and "z" in array.dims:
                 # s[:, 0]: a (z, x) image, taken by place as (y, x).
                 array = array.rename(dict(zip(array.dims, ("y", "x"))))
@@ -939,24 +951,14 @@ class PyAthinaSession:
                     "Added image data must have two to four dimensions."
                 )
             axes = AXES_4D if array.ndim == 4 else AXES_3D
+            # Labels ("cp", "cm") are no axis of an image: numbers from 0 are.
+            array = array.drop_vars([axis for axis in array.dims if axis in array.coords and not _are_numbers(array.coords[axis])])
             if set(array.dims) == set(axes):
                 array = array.transpose(*axes)
             elif tuple(array.dims) != axes:
-                try:
-                    # Axes under other names (energy, y, x): taken by their
-                    # place, as the values are, with their coordinates.
-                    return ImageStack.from_xarray(
-                        array.rename(dict(zip(array.dims, axes))), name=name
-                    )
-                except (ValueError, TypeError):
-                    # A name is taken by something else, or coordinates that
-                    # are no numbers ("cp", "cm"): by place, without them.
-                    array = xr.DataArray(
-                        np.asarray(array.data),
-                        dims=axes,
-                        attrs=deepcopy(dict(array.attrs)),
-                        name=array.name,
-                    )
+                # Axes under other names (energy, y, x): taken by their place,
+                # as the values are, with their coordinates.
+                array = array.rename(dict(zip(array.dims, axes)))
             return ImageStack.from_xarray(array, name=name)
         array = np.asarray(data)
         if array.ndim == 2:

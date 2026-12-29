@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -573,15 +573,30 @@ class Contents:
 
 
 # ------------------------------------------------------------ one field
+def scaling(group: h5py.Group, name: str) -> Callable[[np.ndarray], np.ndarray] | None:
+    """What makes the values of a field those of NXdata, with its NAME_offset
+    and NAME_scaling_factor: (value + offset) * scaling_factor; None where it
+    has neither. In double precision, whatever comes in: 100000001 -
+    100000000 was 0 in single."""
+    fields = (h5_get(group, f"{name}_{what}") for what in ("offset", "scaling_factor"))
+    offset, factor = (
+        float(np.ravel(field[()])[0]) if is_numeric_dataset(field) and field.size == 1 else None for field in fields
+    )
+    if offset is None and factor is None:
+        return None
+
+    def apply(values: np.ndarray) -> np.ndarray:
+        values = np.asarray(values)
+        values = values.astype(np.complex128 if values.dtype.kind == "c" else np.float64)
+        return (values + (offset or 0.0)) * (1.0 if factor is None else factor)
+
+    return apply
+
+
 def scaled(group: h5py.Group, name: str, values: np.ndarray) -> np.ndarray:
-    """The values of a field with its NAME_offset and NAME_scaling_factor, as
-    NXdata has them: (value + offset) * scaling_factor."""
-    offset, factor = (h5_get(group, f"{name}_{what}") for what in ("offset", "scaling_factor"))
-    if is_numeric_dataset(offset) and offset.size == 1:
-        values = values + float(np.ravel(offset[()])[0])  # (a float leaves float32 as it is)
-    if is_numeric_dataset(factor) and factor.size == 1:
-        values = values * float(np.ravel(factor[()])[0])
-    return values
+    """The values of a field as NXdata has them (:func:`scaling`)."""
+    apply = scaling(group, name)
+    return values if apply is None else apply(values)
 
 
 def label_of(field: h5py.Dataset, name: str, units: str) -> str:

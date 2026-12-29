@@ -48,7 +48,7 @@ from pyathina.igor_runtime import (
     whole,
 )
 from pyathina.igor_syntax import STAR, Dollar, Str, parse_statement
-from pyathina.models import is_uneven
+from pyathina.models import steps_differ
 from pyathina.xy_curves import curve_name, curve_over, interpolated, was_made_of, x_axis_name
 
 OPERATIONS: dict = {}
@@ -1621,11 +1621,11 @@ def _range_ends(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int
 
 
 def _flat_range(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int]:
-    """/R=[a,b] (points) or /R=(x1,x2) (X of dimension 0) on the wave as 1D."""
-    first, last = _range_ends(runtime, cursor, dims, count, spec)
-    if first > last:
-        first, last = last, first
-    return max(first, 0), min(last, count - 1)
+    """/R=[a,b] (points) or /R=(x1,x2) (X of dimension 0) on the wave as 1D.
+    A range beside the wave ends one before its start: it holds no point."""
+    first, last = sorted(_range_ends(runtime, cursor, dims, count, spec))
+    first = max(first, 0)
+    return first, max(min(last, count - 1), first - 1)  # (-3 was counted from the end)
 
 
 def _search_range(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int]:
@@ -2267,7 +2267,7 @@ def _find_peak(s: np.ndarray, start: int, stop: int, level, single: bool, x: np.
         return None
     v = s[order]
     steps = np.arange(order.size, dtype=np.float64)
-    at = np.abs(x[order] - x[order[0]]) if is_uneven(x) else steps
+    at = np.abs(x[order] - x[order[0]]) if steps_differ(x) else steps
     if not np.all(np.diff(at) > 0):  # one x twice: no slope between them
         at = steps
     middle = 0.5 * (at[:-1] + at[1:])
@@ -2650,8 +2650,7 @@ def op_fft(runtime, cursor, name) -> None:
     if segment:
         if dims.ndims != 1:
             raise IgorError("FFT: /RP and /RX are for 1D waves")
-        first, last = sorted(_range_ends(runtime, cursor, dims, values.size, segment[0]))
-        first, last = max(first, 0), min(last, values.size - 1)
+        first, last = _flat_range(runtime, cursor, dims, values.size, segment[0])
         values = values[first:last + 1]
         starts[0] = float(dims.to_scale(0, first))
         if values.size < 4 or values.size % 2:

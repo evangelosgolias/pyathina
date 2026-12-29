@@ -340,7 +340,7 @@ class SpectralPCAWindow(QMainWindow):
                     # Column names without "#" (athina's own Profile as TXT),
                     # semicolons, decimal commas: read as the reference fit
                     # reads spectra.
-                    table = np.column_stack(read_reference_file(path))
+                    table = np.column_stack(read_reference_file(path, missing=True))
             if table.ndim == 2 and table.shape[1] == 1:
                 if table.shape[0] != self.source.n_images:
                     raise ValueError("A one-column I₀ file needs one value per source layer.")
@@ -350,8 +350,10 @@ class SpectralPCAWindow(QMainWindow):
                     raise ValueError("Provide at least two I₀ coordinate/intensity rows.")
                 order = np.argsort(table[:, 0])
                 x, y = table[order, 0], table[order, 1]
-                if not np.all(np.isfinite(table)) or np.any(np.diff(x) <= 0):
+                if not np.all(np.isfinite(x)) or np.any(np.diff(x) <= 0):
                     raise ValueError("I₀ coordinates must be finite and unique.")
+                if not np.all(np.isfinite(y)):
+                    raise ValueError("I₀ values must be finite and positive.")
                 # The same energies read back with fewer digits are not beyond
                 # the ends (735.30 for 735.29999 eV): as near as the optical
                 # density tools take them (stxm.match_i0_spectrum).

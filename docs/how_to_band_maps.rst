@@ -46,7 +46,8 @@ Good to know
   derivative.
 * The one-axis methods use the axis' own units, also on an uneven axis: the
   second derivative along an energy in eV is per eV². An axis that holds one
-  value twice has no step there and is refused. The two-axis methods take
+  value twice has no step there and is refused, and so is one that turns back (a scan
+  up and down again): crop it to one way first. The two-axis methods take
   derivatives per pixel (on an uneven axis per mean step), so that an energy
   and a momentum weigh alike.
 * The curvature is that of P. Zhang et al., *Rev. Sci. Instrum.* **82**, 043712

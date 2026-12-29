@@ -39,7 +39,7 @@ from pyathina.models import (
     ImageStack,
     falls,
     is_flat,
-    is_uneven,
+    steps_differ,
     otsu_border,
     paired_by_values,
     physical_memory,
@@ -47,7 +47,7 @@ from pyathina.models import (
     runs_one_way,
     without_strays,
 )
-from pyathina.resampling import nearest_fill, resample_with_gaps
+from pyathina.resampling import nearest_fill, resample_with_gaps, spline_over_gaps
 from pyathina.stxm import layers_apart
 
 
@@ -2820,7 +2820,7 @@ def _pixel_places_for_fit(coords: np.ndarray) -> np.ndarray:
     their numbers; on an axis with uneven steps, places as far apart as their
     values. Counted by pixels, a straight slope is a bent one there."""
     numbers = np.arange(coords.size, dtype=np.float64)
-    if not is_uneven(coords):
+    if not steps_differ(coords):
         return numbers
     values = np.asarray(coords, dtype=np.float64)
     return (values - values[0]) / (values[-1] - values[0]) * numbers[-1]
@@ -3197,9 +3197,8 @@ def resample_stack(
 
     resampled = np.array(stack.data, dtype=np.float64)
     invalid = ~np.isfinite(resampled)
-    with_value = ~invalid.all(axis=(1, 2))  # which layers
 
-    def interpolated(array: np.ndarray, kind: str) -> np.ndarray:
+    def interpolated(array: np.ndarray, kind: str, changes=changes) -> np.ndarray:
         for index, values, new_values in changes:
             if progress is not None:
                 progress(0, 0)
@@ -3213,10 +3212,6 @@ def resample_stack(
                 array = np.take(array, np.searchsorted(halfway, places), axis=index)
                 continue
             ordered = values
-            if kind == "cubic" and index == 0 and not with_value.all() and with_value.sum() > 1:
-                # Through the layers that have a value: with an empty one as
-                # zeros the spline rang in the layers beside it.
-                ordered, array = values[with_value], array[with_value]
             if falls:
                 ordered = ordered[::-1]
                 array = np.flip(array, axis=index)
@@ -3235,26 +3230,28 @@ def resample_stack(
                 array = in_slabs(run, array, index, new_values.size, progress)
         return array
 
-    if method_key != "nearest" and invalid.any():
-        # A spline cannot take values that are not finite (it stopped with
-        # "Array must not contain infs or nans"), and linear interpolation
-        # gave NaN on a pixel beside one that counts 0 times there: they are
-        # filled from their nearest neighbours in the layer, and what they
-        # (of a spline also the values next to them) reach comes out NaN.
+    if method_key == "linear" and invalid.any():
+        # Interpolation gave NaN on a pixel beside one that counts 0 times
+        # there: they are filled from their nearest neighbours in the layer,
+        # and what they reach comes out NaN.
         filled = np.stack(
             [nearest_fill(layer, gaps) for layer, gaps in zip(resampled, invalid)]
         )
-        reach = invalid
-        if method_key == "cubic":
-            changed = {index for index, _values, _new_values in changes}
-            reach = ndimage.binary_dilation(
-                invalid,
-                structure=np.ones(
-                    tuple(3 if index in changed else 1 for index in range(3)), dtype=bool
-                ),
-            )
         resampled = np.asarray(interpolated(filled, method_key), dtype=np.float64)
-        resampled[interpolated(reach.astype(np.float64), "linear") > 1e-9] = np.nan
+        resampled[interpolated(invalid.astype(np.float64), "linear") > 1e-9] = np.nan
+    elif method_key == "cubic" and invalid.any():
+        # A spline runs along the whole trace: filled from the trace beside
+        # it, a gap made a flat spectrum ring by what that one had. It goes
+        # through the values the trace has, and what the gap and the values
+        # next to it reach comes out NaN.
+        for change in changes:
+            index, values, new_values = change
+            sign = -1.0 if values[0] > values[-1] else 1.0
+            resampled = spline_over_gaps(resampled, invalid, sign * values, sign * new_values, index, progress)
+            beside = np.ones(tuple(3 if axis == index else 1 for axis in range(3)), dtype=bool)
+            reach = ndimage.binary_dilation(invalid, structure=beside).astype(np.float64)
+            invalid = interpolated(reach, "linear", [change]) > 1e-9
+        resampled[invalid] = np.nan
     else:
         resampled = interpolated(resampled, method_key)
 

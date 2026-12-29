@@ -34,7 +34,7 @@ from pyathina.icons import set_icon
 # The edges of the pixels along an axis, one more than there are centres. The
 # image windows and most tool windows draw their images with it, and Particle
 # analysis measures areas with it.
-from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven, nearest_pixel
+from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven, nearest_pixel, place_in_pixels
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
@@ -1565,10 +1565,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         line (data coordinates); None for a line without length."""
         def pixel(point) -> np.ndarray:
             return np.array([
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.x_coords, float(point[0]), extrapolate=True
                 ),
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.y_coords, float(point[1]), extrapolate=True
                 ),
             ], dtype=np.float64)
@@ -2658,12 +2658,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
         point = np.asarray(
             [
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.x_coords,
                     float(point_xy[0]),
                     extrapolate=True,
                 ),
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.y_coords,
                     float(point_xy[1]),
                     extrapolate=True,
@@ -2673,12 +2673,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         )
         low = np.asarray(
             [
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.x_coords,
                     float(low_ke_xy[0]),
                     extrapolate=True,
                 ),
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.y_coords,
                     float(low_ke_xy[1]),
                     extrapolate=True,
@@ -2688,12 +2688,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         )
         high = np.asarray(
             [
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.x_coords,
                     float(high_ke_xy[0]),
                     extrapolate=True,
                 ),
-                self._coord_to_pixel_float(
+                place_in_pixels(
                     self.y_coords,
                     float(high_ke_xy[1]),
                     extrapolate=True,
@@ -2799,36 +2799,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_profile_width_px = max(1, int(width_px))
         self._update_line_profile_band()
 
-    def _coord_to_pixel_float(self, axis_vals: np.ndarray, value: float, extrapolate: bool = False) -> float:
-        vals = np.asarray(axis_vals, dtype=np.float64)
-        if vals.size <= 1:
-            return 0.0
-
-        original_descending = bool(vals[0] > vals[-1])
-        if original_descending:
-            vals_work = vals[::-1]
-        else:
-            vals_work = vals
-        idx_work = np.arange(vals_work.size, dtype=np.float64)
-        value = float(value)
-
-        if not extrapolate:
-            pix = float(np.interp(value, vals_work, idx_work))
-        elif value < vals_work[0]:
-            denom = vals_work[1] - vals_work[0]
-            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
-            pix = (value - vals_work[0]) * slope
-        elif value > vals_work[-1]:
-            denom = vals_work[-1] - vals_work[-2]
-            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
-            pix = (vals_work.size - 1) + (value - vals_work[-1]) * slope
-        else:
-            pix = float(np.interp(value, vals_work, idx_work))
-
-        if original_descending:
-            pix = (vals.size - 1) - pix
-        return float(pix)
-
     def _pixel_to_coord_float(self, axis_vals: np.ndarray, pixel_value: float) -> float:
         vals = np.asarray(axis_vals, dtype=np.float64)
         if vals.size == 0:
@@ -2866,12 +2836,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         # sampling done by the line-profile extraction code. The overlay is then
         # converted back to the physical axis units for display.
         start_px = np.array([
-            self._coord_to_pixel_float(self.x_coords, x1, extrapolate=True),
-            self._coord_to_pixel_float(self.y_coords, y1, extrapolate=True),
+            place_in_pixels(self.x_coords, x1, extrapolate=True),
+            place_in_pixels(self.y_coords, y1, extrapolate=True),
         ], dtype=np.float64)
         end_px = np.array([
-            self._coord_to_pixel_float(self.x_coords, x2, extrapolate=True),
-            self._coord_to_pixel_float(self.y_coords, y2, extrapolate=True),
+            place_in_pixels(self.x_coords, x2, extrapolate=True),
+            place_in_pixels(self.y_coords, y2, extrapolate=True),
         ], dtype=np.float64)
 
         width_px = max(1, int(self.line_profile_width_px))

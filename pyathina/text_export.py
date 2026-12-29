@@ -94,6 +94,9 @@ def export_profile_item_txt(
         else:
             handle.write(f"{axis_label}\t{value_label}\n")
             columns = (np.asarray(coordinate.values), values)
-        table = np.column_stack(columns)
-        np.savetxt(handle, table, delimiter="\t", fmt="%.17g")
+        # (Whole numbers as such: beyond 2⁵³ a float does not hold them all.)
+        table = np.empty((values.size, len(columns)), dtype=object)
+        for index, column in enumerate(columns):
+            table[:, index] = column
+        np.savetxt(handle, table, delimiter="\t", fmt=["%d" if column.dtype.kind in "iu" else "%.17g" for column in columns])
     return destination

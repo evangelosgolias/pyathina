@@ -7,6 +7,70 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Corrections only, from an independent review of 1.81.4.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **Fit all** of **Peak Fitting** took the energies of the model for those of every spectrum of the set. A spectrum in meV or keV beside one
+  in eV was fitted at another energy, and the model did not fit the axis when such a spectrum was shown. The model is converted now, as in
+  **Fit Maps**; an axis that names no unit is in eV, as everywhere in the window.
+* **Make element map** from intensities averages some layers at each energy. A pixel without light on one of them had a value, from the mean
+  of the others. It has none now.
+* **Resample** with **Cubic**: a pixel without a value was filled from the pixels beside it in the image, and the spectrum there got ripples
+  of theirs. It goes through the values of its own row, column or spectrum now.
+* **NeXus** files whose counts have an offset or a scaling factor were read in single precision before these were applied:
+  100000001 − 100000000 gave 0.
+* **Spectral PCA**: an I₀ file with a missing reading (an empty cell or N/A, or nan below column names) was taken with a straight line over
+  the gap. It is refused.
+* **Normalization** by points: at a point beside an energy that was measured twice, the level was that of one of the two readings, whichever
+  came last. It is their mean.
+* **Signed** domains: at a threshold of 0 a pixel that is exactly zero was positive, and a whole image of zeros one positive domain. It is
+  neutral. With **Fill holes**, a pixel between two holes counted for one of them only, and a hole could get the wrong sign.
+* **Arrow map**: where the directions in a block cancel, it had the direction of a rounding error, in the picture and in the CSV file.
+  Binning and the other averages gave none there already.
+* **Magnetization map**: at the edge of the image, one neighbour could count up to four times for a direction that is known. A pixel needs
+  half of its neighbours with a known direction: 4 of 8, at the edge 3 of 5, in a corner 2 of 3.
+* **Quantify, Peak Fitting and Fit Maps**: the area of a very narrow line with long tails (Lorentzian, Voigt, Doniach–Šunjić) in a wide
+  range came out too large (0.8 % for a Lorentzian of 0.015 eV in 1200 eV).
+* **Reference fit**, **Error maps** with **Not negative**: where an amount is held at 0, the errors were up to twice too large.
+* **Remove phase ramp** and the second derivatives and curvatures, and ``FindPeak`` in the console, took steps that differ by less than 2 %
+  for even ones. That left up to 3° of the ramp, and a curvature in a straight line.
+* **Second derivative** and **Curvature (1D)** along an axis that turns back (a scan up and down again) gave infinity, or a very large
+  number, at the turn. They refuse such an axis.
+* **Line profiles** beside an image with only one row (or column) gave the values of that row.
+* **Stitch Spectra**: of two readings at one energy with one missing, the good one was kept, but a point beside it was lost.
+* ``FFT`` and ``Histogram`` in the console, with a range that ends before the first point (94 to 97 eV of a scan that starts at 100 eV),
+  took the beginning of the wave. The FFT is refused and the histogram is empty, as beyond the last point.
+* **ROI stats** of a single pixel gave 0 for the standard deviation and the error of the mean, Interactive XMC(L)D 0 for the first, and
+  **Spectral PCA** 0 for a cluster of one pixel. One value has no spread: they say nan now.
+* **Spectral PCA** of a constant image, centered: the rounding of the mean was a component with 100 % of the variance.
+* **Plot Options**: **Power Spectrum (FFT)** of a curve whose x turns back, or does not change, gave wrong frequencies or an error. The
+  curve is left out now, and the window says why. **Downsample** could hide a peak where the x in the middle of its points is missing, or
+  show one that lies beside a logarithmic x axis.
+* **RGB composite…** on a saved class map did not say when pixels that had no value then have one now.
+* An animated PNG with 16 bits in color, or in gray with transparency, is read with 8 bits. athina says so now.
+
+These could lose data:
+
+* **Scripts**: an array with a mask given to ``replace`` was not copied. Changing it later changed the dataset.
+* Scripts that changed a coordinate that is not an axis, such as a temperature beside the field, left the experiment without unsaved
+  changes: athina closed it without asking.
+* **Scripts and macros**: a dataset with a monitor named ``x``, ``y`` or ``z`` beside its energies lost all its axes. It keeps them (the
+  monitor itself is not stored with a stack). An axis with labels (``cp``, ``cm``) no longer costs the others theirs.
+* **Profile as TXT** wrote whole numbers above 2\ :sup:`53` (9 × 10¹⁵) with a wrong last digit.
+* Copies of a dataset shared the lists in the attributes of its axes: a change in the copy changed the original.
+
+The rest:
+
+* **Load Table**: two tables of a JSON file could have the same name, and only the first could be chosen.
+* **ROI stats** of very large or very small values (10⁸⁰, 10⁻⁸⁵) ended in an error, or had no kurtosis.
+
 1.81.4 — 29 December 2026
 -------------------------
 

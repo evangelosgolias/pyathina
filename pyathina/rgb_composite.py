@@ -1558,6 +1558,11 @@ class RGBCompositeWindow(QMainWindow):
             notes.append("Not found in the experiment: " + ", ".join(gone) + ".")
         if changed:
             notes.append("Changed since the class map was saved: " + ", ".join(changed) + ".")
+        if CLASS_METADATA_KEY in attrs and not gone and not changed and any(ids):
+            # Which map a pixel without a class had no value in, it does not say.
+            maps = [self._item_for(one).stack.along(stack).data[layer] for one, layer in zip(ids, layers) if one]
+            if np.any(np.isfinite(maps).all(axis=0) & ~np.isfinite(np.asarray(stack.data[0]))):
+                notes.append("Pixels that had no value when the class map was saved have one now: one of its maps was changed.")
         if notes:
             self._gone_note = " ".join(notes)
         for index, entry in enumerate(channels[:CHANNELS]):

@@ -17,11 +17,14 @@ import pyqtgraph as pg
 from pyqtgraph.graphicsItems.PlotDataItem import PlotDataset
 
 from pyathina import info_cursor
+from pyathina.models import runs_one_way
+from pyathina.ui_features import say_in_window
 
 NOT_OWN_X = (
     "The graph shows no distances now: turn Power Spectrum (FFT) and "
     "Y vs. Y' off in Plot Options, then {again}."
 )
+NO_TRANSFORM = "No Fourier transform of a curve whose x turns back or does not change."
 # In pyqtgraph's words: the boxes of the menu and the modes of a curve.
 _BOXES = {
     "subtractMeanMode": "subtractMeanCheck",
@@ -133,6 +136,11 @@ def _fourier(x, y) -> tuple[np.ndarray, np.ndarray]:
     return own.__func__(x, y) if isinstance(own, staticmethod) else own(None, x, y)
 
 
+def _has_no_transform(x) -> bool:
+    x = x[np.isfinite(x)]
+    return not runs_one_way(x) or bool(x.size and x[0] == x[-1])
+
+
 def _slope(x, y) -> np.ndarray:
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.diff(y) / np.diff(x)
@@ -154,6 +162,8 @@ def transformed(x, y, modes: dict, log_x: bool = False) -> tuple[np.ndarray, np.
     if modes["subtractMeanMode"] and (finite := np.isfinite(y)).any():
         y = y - np.mean(y[finite])
     if modes["fftMode"]:
+        if _has_no_transform(x):  # its frequencies came out from the distance between its two ends
+            return x[:0], y[:0]
         if x.size and x[-1] < x[0]:
             x, y = x[::-1], y[::-1]
         x, y = _fourier(x, y)
@@ -177,21 +187,27 @@ def curve_drawn(curve) -> tuple[np.ndarray, np.ndarray]:
     return transformed(x, y, modes, curve.opts["logMode"][0])
 
 
-def thinned(x, y, count: int, method: str, log_y: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def thinned(x, y, count: int, method: str, log_x: bool = False, log_y: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Downsample's Mean, or its Peak (the highest and the lowest value), of
     every ``count`` points, before the log10 of log axes. pyqtgraph left out
     the last points where they fill no group, and a whole group for one
     missing point: a peak could be gone with either."""
     groups = -(-x.size // count)
-    drawable = np.isfinite(x) & np.isfinite(y)
+    has_place = np.isfinite(x) & ((x > 0.0) | (not log_x))
+    drawable = has_place & np.isfinite(y)
     if log_y and method == "peak":  # the lowest that a log axis can show
         drawable &= y > 0.0
     padded = np.full(groups * count, np.nan)
     padded[: x.size] = np.where(drawable, y, np.nan)
     padded = padded.reshape(groups, count)
-    # The point in the middle of each group; the last can be a shorter one.
+    # The point in the middle of each group (the last can be a shorter one), or
+    # the nearest to it that has a place on the axis.
     first = np.arange(groups) * count
-    places = x[first + np.minimum(count, x.size - first) // 2]
+    middle = np.minimum(count, x.size - first) // 2
+    away = np.full(groups * count, np.inf)
+    away[: x.size][has_place] = 0.0
+    away = away.reshape(groups, count) + np.abs(np.arange(count) - middle[:, None])
+    places = x[first + np.where(np.isfinite(away).any(axis=1), np.argmin(away, axis=1), middle)]
     if method == "peak":
         both = np.fmax.reduce(padded, axis=1), np.fmin.reduce(padded, axis=1)
         return np.repeat(places, 2), np.column_stack(both).ravel()
@@ -231,7 +247,7 @@ def _display_thinned(curve, modes: dict):
     made_of, (last, last_mapped, few) = (count, options["downsampleMethod"]), getattr(curve, "_thinned", (None,) * 3)
     if count > 1 and (last_mapped is not mapped or last != made_of):
         x, y = transformed(curve._dataset.x, curve._dataset.y, modes, options["logMode"][0])
-        few = PlotDataset(*thinned(x, y, count, options["downsampleMethod"], options["logMode"][1]))
+        few = PlotDataset(*thinned(x, y, count, options["downsampleMethod"], *options["logMode"]))
         if True in options["logMode"]:
             few.applyLogMapping(options["logMode"])
         curve._thinned = made_of, mapped, few
@@ -282,6 +298,35 @@ def _display_clipped(curve):
 
 
 _add_item = pg.PlotItem.addItem
+_spectrum_mode = pg.PlotItem.updateSpectrumMode
+_set_data = pg.PlotDataItem.setData
+
+
+def _spectrum_mode_set(plot, on=None) -> None:
+    _spectrum_mode(plot, on)
+    for curve in plot.curves:
+        _say_why_not_drawn(curve)
+
+
+def _data_set(curve, *args, **kwargs) -> None:
+    """In place of pyqtgraph's setData: a live graph gets another curve."""
+    _set_data(curve, *args, **kwargs)
+    _say_why_not_drawn(curve)
+
+
+def _say_why_not_drawn(curve) -> None:
+    """A word when a curve is not drawn any more (once: a live graph gets new
+    data all the time)."""
+    if not isinstance(curve, pg.PlotDataItem):
+        return
+    x = curve.getOriginalDataset()[0] if curve.opts["fftMode"] and not curve.opts["phasemapMode"] else None
+    missing = x is not None and _has_no_transform(np.asarray(x, dtype=np.float64))
+    if missing and not getattr(curve, "_missing_said", False):
+        view = curve.getViewWidget()
+        if view is None:
+            return
+        say_in_window(view.window(), NO_TRANSFORM, 8000)
+    curve._missing_said = missing
 
 
 def _item_added(plot, item, *args, **kwargs) -> None:
@@ -294,8 +339,11 @@ def _item_added(plot, item, *args, **kwargs) -> None:
         item.setDerivativeMode(True)
     if modes["phasemapMode"] and hasattr(item, "setPhasemapMode"):
         item.setPhasemapMode(True)
+    _say_why_not_drawn(item)
 
 
 def install() -> None:
     pg.PlotDataItem._getDisplayDataset = _dataset_drawn
     pg.PlotItem.addItem = _item_added
+    pg.PlotItem.updateSpectrumMode = _spectrum_mode_set
+    pg.PlotDataItem.setData = _data_set

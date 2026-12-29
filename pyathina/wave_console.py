@@ -76,7 +76,7 @@ from pyathina.image_operations import (
     rotate_axes,
     select_stack_layers,
 )
-from pyathina.models import AXES_4D, ImageStack, physical_memory
+from pyathina.models import AXES_4D, ImageStack, deep_copy, physical_memory
 from pyathina.ondemand import is_on_demand
 from pyathina.scripting import PyAthinaSession, image_axes_change, layer_numbers, masked_as_nan, whole_number
 
@@ -934,7 +934,7 @@ class Wave(NDArrayOperatorsMixin):
         ``dtype``: whole numbers become double."""
         wave = self._whole()
         if not wave._da.values.flags.writeable:
-            wave._da = wave._da.copy(deep=True)
+            wave._da = deep_copy(wave._da)
         own = wave._da.dtype
         if np.issubdtype(own, np.integer) and np.result_type(own, dtype) != own:
             wave._da = wave._da.astype(np.float64)
@@ -1186,7 +1186,7 @@ class Wave(NDArrayOperatorsMixin):
             )
         if not self._da.values.flags.writeable:
             # Values read on demand from a file: copy them at the first change.
-            self._da = self._da.copy(deep=True)
+            self._da = deep_copy(self._da)
         if not fits and np.issubdtype(self._da.dtype, np.integer) and (
             np.result_type(self._da.dtype, np.asarray(value).dtype) != self._da.dtype
         ):
@@ -1207,7 +1207,7 @@ class Wave(NDArrayOperatorsMixin):
         return bool(np.asarray(self._da.values))
 
     def copy(self) -> "Wave":
-        return Wave(self._own().copy(deep=True), name=self.name)._made_of(self)
+        return Wave(deep_copy(self._own()), name=self.name)._made_of(self)
 
     # reductions (also used by np.mean(w), np.max(w), ...) --------------------
     def _reduce(self, operation, dim=None, *, axis=None, dtype=None, out=None, keepdims=False, **kwargs):
@@ -1504,7 +1504,7 @@ def _storable(value):
         return None
     if data.dtype == np.bool_:
         data = data.astype(np.float64)
-    return data.copy(deep=True) if isinstance(data, xr.DataArray) else np.array(data)
+    return deep_copy(data) if isinstance(data, xr.DataArray) else np.array(data)
 
 
 def wave_alias(name: str) -> str:
@@ -1877,7 +1877,7 @@ class WaveConsole(code.InteractiveConsole):
         for item_id, wave in self._cache.items():
             item = self.experiment.get(item_id)
             if item is not None and not self.is_as_stored(wave):
-                wave._da = (item.full_stack.data_array if item.full_stack is not None else item.profile).copy(deep=True)
+                wave._da = deep_copy(item.full_stack.data_array if item.full_stack is not None else item.profile)
                 wave._values = object()
 
     def line_done(self) -> None:
@@ -2105,7 +2105,7 @@ class WaveConsole(code.InteractiveConsole):
         data = item.full_stack.data_array if item.full_stack is not None else item.profile
         self._read_from[item.item_id] = data
         if np.asarray(data.values).flags.writeable:
-            data = data.copy(deep=True)
+            data = deep_copy(data)
         else:
             # Read-only values (a large file read on demand) are shared until
             # the first change (Wave.__setitem__ copies them then).
@@ -2395,7 +2395,7 @@ class WaveConsole(code.InteractiveConsole):
                 continue
             self._changed_name = item.name
             try:
-                self._replace(item, wave._da.copy(deep=True), wave)
+                self._replace(item, deep_copy(wave._da), wave)
             finally:
                 self._changed_name = ""
 
@@ -2436,7 +2436,7 @@ class WaveConsole(code.InteractiveConsole):
             data = data.copy(deep=False, data=values)
             data.attrs = attrs
         else:
-            data = data.copy(deep=True)
+            data = deep_copy(data)
         data.attrs = _exchange_recorded(data.attrs, wave._da)  # (the command's result may go to a file)
         return PyAthinaSession._as_stack(data, name=wave.name or "wave")
 

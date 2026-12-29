@@ -220,9 +220,9 @@ class UnsavedChangesMixin:
                     continue
                 self._add_json(parts, (data_array.name, data_array.dims, data_array.attrs))
                 parts.append(f"{data_array.dtype} {tuple(data_array.shape)}".encode())
-                for axis in data_array.dims:
-                    coordinate = data_array.coords[axis]
-                    self._add_json(parts, (axis, coordinate.attrs))
+                # (Also what is no axis, a temperature: a save writes it.)
+                for name, coordinate in sorted(data_array.coords.items(), key=lambda one: str(one[0])):
+                    self._add_json(parts, (name, coordinate.dims, coordinate.attrs))
                     parts.append(f"{coordinate.dtype} {tuple(coordinate.shape)}".encode())
         digest = hashlib.sha256()
         for part in parts:
@@ -306,8 +306,8 @@ class UnsavedChangesMixin:
                     if data_array is None:
                         continue
                     self._fingerprint_array(parts, data_array.data, pool)
-                    for axis in data_array.dims:
-                        self._fingerprint_array(parts, data_array.coords[axis].values, None)
+                    for _name, coordinate in sorted(data_array.coords.items(), key=lambda one: str(one[0])):
+                        self._fingerprint_array(parts, coordinate.values, None)
         digest = hashlib.sha256()
         for part in parts:
             digest.update(part.result() if isinstance(part, Future) else part)

@@ -33,6 +33,16 @@ PIXEL_ROUNDING = 1e-6
 NO_DIRECTION = 3e-7
 
 
+def deep_copy(data_array: xr.DataArray, values: np.ndarray | None = None) -> xr.DataArray:
+    """A copy (with ``values`` in place of its own) that shares nothing with
+    the original. xarray copies the attributes of an axis one level deep only:
+    a list in them stayed one with the original's."""
+    copied = data_array.copy(deep=True, data=values)
+    for name, coordinate in data_array.coords.items():
+        copied.coords[name].attrs = deepcopy(dict(coordinate.attrs))
+    return copied
+
+
 def holds_each(values: np.ndarray, dtype) -> bool:
     """Whether ``dtype``, of floating point, holds each of these values."""
 
@@ -421,6 +431,28 @@ def pixel_places(coords: np.ndarray) -> np.ndarray:
     return np.where(shared, 0.5 * (edges[:-1] + edges[1:]), coords)
 
 
+def place_in_pixels(coords: np.ndarray, value: float, extrapolate: bool = False) -> float:
+    """The place ``value`` of an axis, counted in pixels from the first one;
+    beyond the ends that of the last pixel, or with ``extrapolate`` as if the
+    steps went on. An axis of one pixel is as long as it is drawn
+    (_coord_edges): a line beside an image of one row was one in that row."""
+    coords = np.asarray(coords, dtype=np.float64)
+    value = float(value)
+    if coords.size < 2:
+        return value - float(coords[0]) if extrapolate and coords.size else 0.0
+    falling = bool(coords[0] > coords[-1])
+    rising = coords[::-1] if falling else coords
+    last = coords.size - 1
+    pixel = float(np.interp(value, rising, np.arange(coords.size, dtype=np.float64)))
+    if extrapolate and value < rising[0]:
+        step = rising[1] - rising[0]
+        pixel = float((value - rising[0]) / step) if step > 0.0 else 0.0
+    elif extrapolate and value > rising[-1]:
+        step = rising[-1] - rising[-2]
+        pixel = last + (float((value - rising[-1]) / step) if step > 0.0 else 0.0)
+    return last - pixel if falling else pixel
+
+
 def nearest_pixel(coords: np.ndarray, value: float) -> int:
     """The pixel nearest to a place on an axis; of equal neighbours the one
     drawn there. The first of them was read at every place of their room:
@@ -466,6 +498,19 @@ def is_uneven(coords: np.ndarray) -> bool:
         return False
     even = np.linspace(values[0], values[-1], values.size)
     return bool(np.max(np.abs(values - even)) > 0.02 * np.mean(np.abs(np.diff(values))))
+
+
+def steps_differ(coords: np.ndarray) -> bool:
+    """Whether an axis runs one way in steps that differ by more than single
+    precision, in which many files keep them, rounds. For what is calculated
+    along it: the fiftieth of a step that :func:`is_uneven` allows is not to be
+    seen, but left a phase ramp of 3° and a second derivative in a straight
+    line."""
+    values = np.asarray(coords, dtype=np.float64)
+    if values.size < 3 or not runs_one_way(values):
+        return False
+    off = np.max(np.abs(values - np.linspace(values[0], values[-1], values.size)))
+    return bool(off > np.finfo(np.float32).eps * np.max(np.abs(values)))
 
 
 def even_grid(coords: np.ndarray) -> np.ndarray:
@@ -643,18 +688,13 @@ class ImageStack:
 
     def copy(self, deep: bool = True) -> "ImageStack":
         """Return a shallow or deep copy of the stack and its metadata."""
-        return self._copy_with(self.data_array.copy(deep=deep), deep)
+        return self._copy_with(deep_copy(self.data_array) if deep else self.data_array.copy(deep=False))
 
-    def _copy_with(self, data_array: xr.DataArray, deep: bool = True) -> "ImageStack":
+    def _copy_with(self, data_array: xr.DataArray) -> "ImageStack":
         """A copy whose data array is ``data_array``, a copy of this one's: its
         axes and metadata were checked and completed when this stack was made.
         (To build them again took ten times as long as to copy them: the
         window stood for 5 s at each autosave of 2000 datasets.)"""
-        if deep:
-            # xarray copies the attributes of an axis one level deep only: a
-            # list in them was one with the source's.
-            for axis in data_array.dims:
-                data_array.coords[axis].attrs = deepcopy(dict(self.data_array.coords[axis].attrs))
         result = object.__new__(ImageStack)
         result.name, result.source_path, result.chunk_info = self.name, self.source_path, None
         result.data_array, result.data = data_array, np.asarray(data_array.data)
@@ -672,7 +712,7 @@ class ImageStack:
             values = np.asarray(self.data)
             if values.flags.writeable:
                 return self.copy(deep=True)
-        return self._copy_with(self.data_array.copy(deep=True, data=values))
+        return self._copy_with(deep_copy(self.data_array, values))
 
     def remove_frame(self, index: int) -> "ImageStack | None":
         """Return a copy without one z layer, or ``None`` for one image."""
@@ -1049,43 +1089,11 @@ class ImageStack:
 
     def coord_to_pixel_float(self, axis: str, value: float) -> float:
         """Convert a physical coordinate to a fractional pixel index."""
-        coords = getattr(self, f"{axis}_coords")
-        return self._coord_to_pixel_float(axis, value, extrapolate=False)
+        return place_in_pixels(getattr(self, f"{axis}_coords"), value)
 
     def coord_to_pixel_float_extrapolated(self, axis: str, value: float) -> float:
         """Convert a coordinate to a pixel index, allowing extrapolation."""
-        return self._coord_to_pixel_float(axis, value, extrapolate=True)
-
-    def _coord_to_pixel_float(self, axis: str, value: float, extrapolate: bool) -> float:
-        coords = np.asarray(getattr(self, f"{axis}_coords"), dtype=np.float64)
-        if coords.size == 1:
-            return 0.0
-
-        original_descending = bool(coords[0] > coords[-1])
-        if original_descending:
-            coords_work = coords[::-1]
-        else:
-            coords_work = coords
-
-        idx_work = np.arange(coords_work.size, dtype=np.float64)
-        value = float(value)
-
-        if not extrapolate:
-            pix = float(np.interp(value, coords_work, idx_work))
-        elif value < coords_work[0]:
-            denom = coords_work[1] - coords_work[0]
-            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
-            pix = (value - coords_work[0]) * slope
-        elif value > coords_work[-1]:
-            denom = coords_work[-1] - coords_work[-2]
-            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
-            pix = (coords_work.size - 1) + (value - coords_work[-1]) * slope
-        else:
-            pix = float(np.interp(value, coords_work, idx_work))
-
-        if original_descending:
-            pix = (coords.size - 1) - pix
-        return float(pix)
+        return place_in_pixels(getattr(self, f"{axis}_coords"), value, extrapolate=True)
 
     def coord_to_nearest_index(self, axis: str, value: float) -> int:
         """Return the nearest valid integer index for a coordinate value."""

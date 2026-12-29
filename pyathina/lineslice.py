@@ -35,7 +35,7 @@ from pyathina.info_cursor import (
     insert_bar_after,
     label_parts,
 )
-from pyathina.models import pixel_places
+from pyathina.models import pixel_places, place_in_pixels
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.ui_features import say_in_window
@@ -603,36 +603,6 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         return
 
     @staticmethod
-    def _coord_to_pixel_float(
-        values: np.ndarray,
-        value: float,
-        *,
-        extrapolate: bool = True,
-    ) -> float:
-        vals = np.asarray(values, dtype=np.float64)
-        if vals.size <= 1:
-            return 0.0
-        descending = bool(vals[0] > vals[-1])
-        work = vals[::-1] if descending else vals
-        indexes = np.arange(work.size, dtype=np.float64)
-        value = float(value)
-        if not extrapolate:
-            pixel = float(np.interp(value, work, indexes))
-        elif value < work[0]:
-            denom = work[1] - work[0]
-            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
-            pixel = (value - work[0]) * slope
-        elif value > work[-1]:
-            denom = work[-1] - work[-2]
-            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
-            pixel = (work.size - 1) + (value - work[-1]) * slope
-        else:
-            pixel = float(np.interp(value, work, indexes))
-        if descending:
-            pixel = (vals.size - 1) - pixel
-        return float(pixel)
-
-    @staticmethod
     def _pixel_to_coord_float(values: np.ndarray, pixel_value: float) -> float:
         vals = np.asarray(values, dtype=np.float64)
         if vals.size == 0:
@@ -673,15 +643,15 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             return
         start_px = np.array(
             [
-                self._coord_to_pixel_float(self._distance, x1),
-                self._coord_to_pixel_float(self._z_values, y1),
+                place_in_pixels(self._distance, x1, extrapolate=True),
+                place_in_pixels(self._z_values, y1, extrapolate=True),
             ],
             dtype=np.float64,
         )
         end_px = np.array(
             [
-                self._coord_to_pixel_float(self._distance, x2),
-                self._coord_to_pixel_float(self._z_values, y2),
+                place_in_pixels(self._distance, x2, extrapolate=True),
+                place_in_pixels(self._z_values, y2, extrapolate=True),
             ],
             dtype=np.float64,
         )

@@ -688,7 +688,7 @@ class AxisNumbers(unittest.TestCase):
             self.assertAlmostEqual(stack.pixel_to_coord_float("x", 8.0), coords[5] + 3.0 * last, places=12)
             self.assertAlmostEqual(stack.coord_to_pixel_float("x", coords[5] + 3.0 * last), 5.0, places=12)
         one = image(np.zeros((1, 2, 1)), x=[7.0])
-        self.assertEqual((one.pixel_to_coord_float("x", 0.0), one.coord_to_pixel_float_extrapolated("x", 9.0)), (7.0, 0.0))
+        self.assertEqual((one.pixel_to_coord_float("x", 0.0), one.coord_to_pixel_float_extrapolated("x", 9.0)), (7.0, 2.0))
 
     def test_a_range_takes_every_pixel_it_touches(self) -> None:
         random = np.random.default_rng(6)
@@ -754,7 +754,8 @@ class RegionAndDomainNumbers(unittest.TestCase):
         self.assertIn("V_max     = 10  at x = 11, y = 1", text)
         # One pixel has no spread; a layer past the end is the last one.
         one = region_statistics(stack, (11.0, 1.0, 0.01, 0.01), 9)
-        self.assertEqual((one["layer"], one["npnts"], one["avg"], one["sdev"], one["sem"]), (1, 1, 10.0, 0.0, 0.0))
+        self.assertEqual((one["layer"], one["npnts"], one["avg"]), (1, 1, 10.0))
+        self.assertTrue(np.isnan(one["sdev"]) and np.isnan(one["sem"]))  # one value has no spread
         self.assertTrue(np.isnan(one["skew"]) and np.isnan(one["kurt"]))
         self.assertEqual(region_statistics(stack, (11.5, 1.0, 0.01, 0.01), 1)["npnts"], 0)
 

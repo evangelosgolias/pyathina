@@ -110,10 +110,10 @@ def region_statistics(stack: ImageStack, region: Region, layer: int) -> dict:
         return stats
     mean = float(np.mean(finite))
     deviations = finite - mean
-    sdev = float(np.std(finite, ddof=1)) if n > 1 else 0.0
+    sdev = float(np.std(finite, ddof=1)) if n > 1 else float("nan")  # (one value tells nothing of a spread)
     # Igor: skew and kurtosis use the sample standard deviation.
-    skew = float(np.mean(deviations**3) / sdev**3) if sdev > 0 else float("nan")
-    kurt = float(np.mean(deviations**4) / sdev**4 - 3.0) if sdev > 0 else float("nan")
+    skew = float(np.mean((deviations / sdev) ** 3)) if sdev > 0 else float("nan")
+    kurt = float(np.mean((deviations / sdev) ** 4) - 3.0) if sdev > 0 else float("nan")
     masked = np.where(finite_mask, values, np.nan)
     min_row, min_col = np.unravel_index(np.nanargmin(masked), masked.shape)
     max_row, max_col = np.unravel_index(np.nanargmax(masked), masked.shape)
@@ -122,7 +122,7 @@ def region_statistics(stack: ImageStack, region: Region, layer: int) -> dict:
             "avg": mean,
             "sum": float(np.sum(finite)),
             "sdev": sdev,
-            "sem": sdev / np.sqrt(n) if n > 1 else 0.0,
+            "sem": sdev / np.sqrt(n),
             "rms": float(np.sqrt(np.mean(finite**2))),
             "adev": float(np.mean(np.abs(deviations))),
             "skew": skew,

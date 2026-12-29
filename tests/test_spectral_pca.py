@@ -132,6 +132,15 @@ class SpectralPCATests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fit_spectral_pca(ImageStack(np.zeros((3, 2, 2))))
 
+    def test_a_cluster_of_one_pixel_has_no_standard_deviation(self):
+        data = np.ones((3, 4, 4))
+        data[0, :2], data[:, 3, 3] = 2.0, 50.0
+        clusters = cluster_pca(fit_spectral_pca(ImageStack(data), center=True), 2, 2, seed=1)
+        one = int(np.argmin(np.bincount(clusters.labels.ravel())[1:]))
+        self.assertTrue(np.isnan(clusters.standard_deviations[one]).all())
+        self.assertTrue(np.isfinite(clusters.standard_deviations[1 - one]).all())
+        np.testing.assert_allclose(clusters.spectra[one], 50.0)
+
     def test_clustering_separates_known_spectral_classes_and_preserves_invalid(self):
         source = mixture()
         source.data[:, :, :4] = np.array([1, 2, 5, 2, 1])[:, None, None]
@@ -333,6 +342,19 @@ class SpectralPCAWindowTests(unittest.TestCase):
                 self.window._load_i0()
             self.assertNotIn("Cannot load", self.window.status.text())
             np.testing.assert_allclose(self.window.i0, [100, 110, 125, 150, 200])
+
+    def test_i0_file_with_a_missing_reading_is_refused_also_with_column_names(self):
+        self.window.preprocessing.setCurrentIndex(2)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "I0.txt"
+            for missing in ("nan", "inf", "-inf", "0", "N/A"):
+                for header in ("", "Energy I0\n"):
+                    self.window.i0 = None
+                    path.write_text(f"{header}280 100\n285 {missing}\n300 100\n", encoding="utf-8")
+                    with patch("pyathina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+                        self.window._load_i0()
+                    self.assertIsNone(self.window.i0)
+                    self.assertIn("I₀ values must be finite and positive", self.window.status.text())
 
     def test_close_during_task_cancels_and_defers_window_destruction(self):
         closed = []

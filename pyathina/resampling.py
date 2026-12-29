@@ -32,6 +32,33 @@ def nearest_fill(values: np.ndarray, invalid: np.ndarray) -> np.ndarray:
     return values[tuple(indices)]
 
 
+def spline_over_gaps(
+    values: np.ndarray, invalid: np.ndarray, places, new_places, axis: int,
+    progress: Callable[[int, int], None] | None = None,
+) -> np.ndarray:
+    """``values`` (at the rising ``places`` along ``axis``) at ``new_places``,
+    by a cubic spline along that axis through the valid ones of each trace
+    alone. A trace without any comes out 0. ``progress`` may raise to cancel."""
+    from scipy.interpolate import make_interp_spline
+
+    moved = np.moveaxis(values, axis, 0)
+    traces = moved.reshape(moved.shape[0], -1)
+    result = np.zeros((new_places.size, traces.shape[1]), dtype=np.float64)
+    # The traces with the same gaps together: one spline for all of them.
+    gaps = np.packbits(np.moveaxis(invalid, axis, 0).reshape(traces.shape), axis=0)
+    _patterns, which = np.unique(gaps, axis=1, return_inverse=True)
+    order = np.argsort(which.ravel(), kind="stable")
+    known = ~np.moveaxis(invalid, axis, 0).reshape(traces.shape)
+    for done, alike in enumerate(np.split(order, np.flatnonzero(np.diff(which.ravel()[order])) + 1)):
+        if progress is not None and done % 500 == 0:
+            progress(0, 0)
+        there = known[:, alike[0]]
+        if there.any():
+            through = make_interp_spline(places[there], traces[np.ix_(there, alike)], k=min(3, there.sum() - 1), axis=0)
+            result[:, alike] = through(new_places)
+    return np.moveaxis(result.reshape(new_places.size, *moved.shape[1:]), 0, axis)
+
+
 def resample_with_gaps(image: np.ndarray, transform: Transform, order: int) -> np.ndarray:
     """``transform(values, order, is_mask)`` resamples an array with a
     spline of ``order``; ``is_mask`` says the values are a 0-to-1 mask (to

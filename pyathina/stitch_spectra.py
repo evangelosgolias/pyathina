@@ -117,16 +117,19 @@ class Window:
         order = np.argsort(energy[known], kind="stable")
         energy, values = energy[known][order], values[known][order]
         finite = np.isfinite(values)
-        lost = np.cumsum(~finite)[finite]
-        energy, values = energy[finite], values[finite]
-        # Points at the same energy: their mean.
-        at, first, back, count = np.unique(energy, return_index=True, return_inverse=True, return_counts=True)
-        if at.size < 4:
+        # Points at the same energy: the mean of those that are numbers.
+        at, back = np.unique(energy, return_inverse=True)
+        back = back.ravel()
+        count = np.bincount(back[finite], minlength=at.size)
+        measured = count > 0
+        if np.count_nonzero(measured) < 4:
             raise ValueError(f"{self.name or 'A spectrum'} has fewer than four points.")
-        self.energy, self.values = at, np.bincount(back.ravel(), values) / count
+        sums = np.bincount(back[finite], values[finite], minlength=at.size)
+        self.energy, self.values = at[measured], sums[measured] / count[measured]
         if self.position is not None:
+            _energies, first = np.unique(back[finite], return_index=True)
             self.position = np.asarray(self.position, dtype=np.float64)[known][order][finite][first]
-        self.broken = np.diff(lost[first]) > 0
+        self.broken = np.diff(np.cumsum(~measured)[measured]) > 0
         self.variance, self.together = noise_variance(self.energy, self.values)
 
     @property

@@ -547,16 +547,20 @@ def about_the_direction(error: float, left_out: float, worst: float, noise_out: 
 
 # ----------------------------------------------------------------- the maps
 def _kept(error: np.ndarray, vague: np.ndarray, worst: float) -> np.ndarray:
-    """Where the direction is known: to ``worst`` degrees, and in 4 of the 8
-    pixels around, too. A pixel without magnetization in the plane is within
+    """Where the direction is known: to ``worst`` degrees, and in half of the
+    pixels around, too: 4 of 8, at the edge of the image 3 of 5, in a corner 2
+    of 3. A pixel without magnetization in the plane is within
     the limit by chance, one of 70; four beside each other are not. (Where the
     layers of a pixel do not go round the circle, noise makes long vectors in
     one direction, which seem to be known: a vector must be as much longer than
     the noise along itself, ``vague``.)"""
     with np.errstate(invalid="ignore"):
         known = ((error < worst) & (vague < worst)).astype(np.uint8)
-    near = cv2.boxFilter(known, -1, (3, 3), normalize=False, borderType=cv2.BORDER_REFLECT_101) - known
-    return (known > 0) & (near >= 4)
+    near, there = (
+        cv2.boxFilter(one, -1, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT) - one
+        for one in (known, np.ones_like(known))
+    )
+    return (known > 0) & (2 * near >= there)
 
 
 def _with_more_than_three(data: np.ndarray, used: list[int]) -> int:

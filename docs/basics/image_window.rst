@@ -96,7 +96,7 @@ The marquee menu
 * **Save ROI** — makes it the ROI and remembers it; **Apply saved ROI** puts
   it on any other image.
 * **ROI stats** — Igor-style statistics of the region on this layer. **V_sem** is
-  V_sdev/√V_npnts, as in Igor: the error of the mean if the pixels were independent.
+  V_sdev/√V_npnts, as in Igor: the error of the mean if the pixels were independent. (One pixel alone has neither.)
   Camera pixels share light with their neighbours, so the true error is about 1.5 to 3
   times larger, and more after smoothing. The safest error bar is the scatter of the
   same region's mean over repeated images.

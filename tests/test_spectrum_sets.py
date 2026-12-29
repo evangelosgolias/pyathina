@@ -843,15 +843,42 @@ class PeakFitMemberTests(unittest.TestCase):
             replace(source(item_id), x_label="Binding energy (keV)") if item_id == "K" else source(item_id)
         )
         window.fit_set()
-        self.assertNotIn(" in eV", "".join(cells[-1] for _name, cells in window.set_results()[1][:2]))
+        # The model is for the energies, whatever their unit.
+        fits = {name: window._set_fits[name].result.model.components for name in ("A", "K")}
+        for own, other in zip(*fits.values()):
+            for key in ("position", "fwhm_g"):
+                self.assertAlmostEqual(1000.0 * getattr(other, key).value, getattr(own, key).value, places=4)
+            self.assertAlmostEqual(other.height.value / own.height.value, 1.0, places=4)
         self.show(window, "K")
-        window.range_region.setRegion((0.280, 0.292))
-        for component, position in zip(window.model.components, (0.2848, 0.2870)):
-            component.position.value, component.fwhm_g.value = position, 0.001
+        self.assertAlmostEqual(window.model.components[0].position.value, fits["K"][0].position.value)
         window.run_fit()
+        self.assertAlmostEqual(window.model.components[0].position.value, fits["K"][0].position.value, places=6)
         notes = {name: cells[-1] for name, cells in window.set_results()[1]}
         for name, unit in (("A", "eV"), ("B", "eV"), ("K", "keV")):
             self.assertIn(f"position, FWHM and area in {unit}", notes[name])
+
+    def test_the_model_goes_along_in_the_unit_of_the_spectrum_shown(self) -> None:
+        x, y = self.c1s()
+        factors = {"A": 1.0, "K": 1e-3, "M": 1e3, "B": 1.0}
+        for unnamed in (False, True):  # an axis that names no unit is in eV
+            labels = {"A": "Binding energy (eV)", "K": "Binding energy (keV)", "M": "Binding energy (meV)"}
+            labels["B"] = "Binding energy" if unnamed else labels["A"]
+            window = self.two_states({name: (x * factor, y) for name, factor in factors.items()})
+            source = window.spectrum_source
+            window.spectrum_source = lambda item_id: replace(source(item_id), x_label=labels[item_id])
+            places = [component.position.value for component in window.model.components]
+            for shown in ("K", "M", "B"):
+                self.show(window, shown)
+                found = [component.position.value / factors[shown] for component in window.model.components]
+                np.testing.assert_allclose(found, places, rtol=1e-9)
+                low, high = window.range_region.getRegion()
+                self.assertTrue(x[0] - 1.0 <= low / factors[shown] < high / factors[shown] <= x[-1] + 1.0)
+            window.fit_set()
+            fits = {name: window._set_fits[name].result.model.components for name in factors}
+            for name, factor in factors.items():
+                for own, other in zip(fits["A"], fits[name]):
+                    self.assertAlmostEqual(other.position.value / factor, own.position.value, places=4)
+                    self.assertAlmostEqual(other.height.value / own.height.value, 1.0, places=4)
 
 
 class PeakFitSetTests(AppTestCase):

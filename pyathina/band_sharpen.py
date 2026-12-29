@@ -38,7 +38,7 @@ import xarray as xr
 from scipy import ndimage
 
 from pyathina.image_operations import in_slabs, rename_quantity
-from pyathina.models import ImageStack, is_uneven
+from pyathina.models import ImageStack, runs_one_way, steps_differ
 
 METHODS = {
     "second": ("Second derivative", 1),
@@ -119,7 +119,7 @@ def smoothed_derivative(
     times the memory of its result.)"""
 
     def run(part: np.ndarray) -> np.ndarray:
-        if coords is not None and is_uneven(coords):
+        if coords is not None and steps_differ(coords):
             return box_smooth(derivative(np.asarray(part, dtype=np.float64), axis, coords), (axis,), width, times)
         return derivative(box_smooth(part, (axis,), width, times), axis, coords)
 
@@ -133,7 +133,7 @@ def _in_mean_steps(coords) -> np.ndarray | None:
     read back comes out a meV apart, or goes back by one, and the noise of the
     two over a step that small was the highest line of the map."""
     places = np.zeros(0) if coords is None else np.asarray(coords, dtype=np.float64)
-    if not is_uneven(places):
+    if not steps_differ(places):
         return None
     steps = np.diff(places) / np.mean(np.diff(places))
     return None if np.min(steps) < 0.1 else np.r_[0.0, np.cumsum(steps)]
@@ -238,6 +238,16 @@ def sharpen_array(
             raise ValueError(
                 f"The axis has {along[at]:g} twice (points {at} and {at + 1}): a derivative needs a step "
                 "between them. Remove one of the two first."
+            )
+        # (At a turn the points before and after it can be at one energy, and
+        # the second derivative divides by the distance between them.)
+        back = np.sign(along[-1] - along[0]) * (along[2:] - along[:-2]) <= 0.0
+        if not runs_one_way(along) or back.any():
+            way = np.sign(np.diff(along))
+            at = int(np.flatnonzero(way != way[0])[0])
+            raise ValueError(
+                f"The axis turns back at {along[at]:g} (point {at}): a derivative needs points that run one way. "
+                "Crop the data to one way of the scan first."
             )
     # Layer by layer, each with a C₀ of its own, when the method works within
     # the layers (a stack of band maps): over the whole stack a dim layer was

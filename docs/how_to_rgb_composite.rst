@@ -97,7 +97,7 @@ Save the result
    shows it in the class colors, with its levels locked. **RGB composite…**
    opens it with the maps it was made of; the window names a map that is no
    longer in the experiment, or that gives other classes since it was
-   processed.
+   processed, and says when pixels that had no value have one now.
 ``Save class mask``
    One class as a mask, ``<maps>_mask_<class>``: 1 in the class, 0
    elsewhere. Use it as an "Only where" map or in **Calculate**.

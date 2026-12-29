@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import erf
 
-from pyathina.models import is_flat, is_uneven, within
+from pyathina.models import is_flat, steps_differ, within
 
 STEP_SHAPES = ("arctan", "erf")
 STEP_SHAPE_LABELS = {"arctan": "Arctan", "erf": "Erf"}
@@ -148,8 +148,8 @@ def step_heights(steps: EdgeSteps, levels=None) -> list[float]:
 
 # ------------------------------------------------------------------ levels
 def point_level(x, y, at: float, half: float) -> float:
-    """The mean of the data within ± ``half`` of ``at``; the data
-    interpolated there when no point is that close."""
+    """The mean of the data within ± ``half`` of ``at``; the data (a repeated
+    x: the mean of its values) interpolated there when no point is that close."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     finite = np.isfinite(x) & np.isfinite(y)
@@ -159,8 +159,7 @@ def point_level(x, y, at: float, half: float) -> float:
     near = np.abs(xs - float(at)) <= abs(float(half)) + 1e-12
     if np.any(near):
         return float(np.mean(ys[near]))
-    order = np.argsort(xs, kind="stable")
-    return float(np.interp(float(at), xs[order], ys[order]))
+    return float(np.interp(float(at), *_sorted(xs, ys)))
 
 
 def levels_from_data(x, y, steps: EdgeSteps) -> tuple[float, float]:
@@ -304,7 +303,7 @@ def smoothed_slope(xs, ys, passes: int = 2) -> tuple[np.ndarray, np.ndarray]:
     slopes that jumped, and the steepest place was up to 1 eV off."""
     ys = np.asarray(ys, dtype=np.float64)
     energies = np.asarray(xs, dtype=np.float64)
-    uneven = is_uneven(energies)
+    uneven = steps_differ(energies)
     for _ in range(passes):
         if ys.size < 3:
             break

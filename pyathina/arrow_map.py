@@ -51,6 +51,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.models import NO_DIRECTION
 from pyathina.number_boxes import being_typed
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_label_role
@@ -220,7 +221,8 @@ def block_field(
     ``block`` block of an angle map (degrees), the grid starting ``offset``
     (x, y) pixels from the top-left corner. Pixels whose angle is not
     finite take no part; a weight that is not finite, or negative, counts
-    as 0. A block needs ``min_valid_fraction`` of its pixels valid."""
+    as 0. A block needs ``min_valid_fraction`` of its pixels valid; one whose
+    angles cancel has no angle."""
     values = np.asarray(angles_degrees, dtype=np.float64)
     if values.ndim != 2:
         raise ValueError("An angle map is one image.")
@@ -261,7 +263,8 @@ def block_field(
     count = per_block(valid.astype(np.float64))
     enough = (count >= min_valid_fraction * block * block) & (total > 0)
     with np.errstate(invalid="ignore", divide="ignore"):
-        angle = np.where(enough, np.arctan2(s, c) * (period / (2.0 * np.pi)), np.nan)
+        known = enough & (np.hypot(c, s) > NO_DIRECTION * total)
+        angle = np.where(known, np.arctan2(s, c) * (period / (2.0 * np.pi)), np.nan)
         uniformity = np.where(enough, np.hypot(c, s) / total, np.nan)
         mean_weight = np.where(enough, total / count, np.nan)
     # (−P/2, P/2]: atan2 gives −π for a vector straight along −x.

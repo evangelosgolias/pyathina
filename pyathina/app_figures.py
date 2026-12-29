@@ -898,8 +898,9 @@ class FiguresMixin:
 
         def add(key: str, name: str, curve, target: str, given: bool, dashed: bool = False) -> None:
             x, y = curve.getData()
-            if x is not None and y is not None and len(x) != len(y):
-                # (The derivative of a transform: pyqtgraph draws none either.)
+            if x is not None and y is not None and (len(x) != len(y) or not len(x)):
+                # (The derivative of a transform, which pyqtgraph draws neither,
+                # or the transform of a curve that turns back.)
                 window.figure_notes.append(f"{name} has no curve with these Plot Options")
             elif x is not None and y is not None:
                 style = ProfileCurveStyle.from_dict(window.profile_curve_style_state(target))
