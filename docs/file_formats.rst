@@ -378,9 +378,10 @@ names in the header of the table, from the line of the names, with units in brac
 another line of names.
 
 **What is no number** (``--``, ``n/a``, a word) becomes NaN, an empty point; the status bar
-says how many, and in which lines. Empty lines, lines that start with ``#``, ``%``, ``!``
-or ``//``, and text below the last number are skipped. Dates and times are not read as
-numbers.
+says how many, and in which lines. A row without values (``,,``) is a row of empty points.
+In files with tabs, semicolons or commas, a cell in quotes can hold separators and line
+breaks: it is one text, and its lines are no rows. Empty lines, lines that start with ``#``,
+``%``, ``!`` or ``//``, and text below the last number are skipped. Dates and times are not read as numbers.
 
 **Numbers from line** decides where the table begins. athina looks for the longest run of
 lines that belong together, so a comment or a word in the middle of a table can make it begin

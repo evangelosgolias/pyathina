@@ -44,7 +44,7 @@ import xarray as xr
 from pyathina.formatting import name_part
 from pyathina.models import ImageStack
 from pyathina.stxm import STXM_METADATA_KEY
-from pyathina.text_spectra import WRITTEN_OUT, find_columns, own_export, plain_signs, read_lines
+from pyathina.text_spectra import WRITTEN_OUT, find_columns, own_export, plain_signs, read_lines, whole_records
 
 REFERENCE_FIT_KIND = "reference fit"
 REFERENCE_KINDS = {
@@ -206,7 +206,7 @@ def read_reference_file(path: str | Path, *, missing: bool = False) -> tuple[np.
         keep = np.isfinite(y) | missing  # (nan is no number of a line below either)
         if keep.sum() >= 2:
             return x[keep], y[keep]
-    lines = read_lines(path)
+    lines = whole_records(read_lines(path)).lines
     found = find_columns(lines)
     energies, values = [], []
     for index, line in enumerate(lines):

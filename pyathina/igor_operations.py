@@ -27,6 +27,7 @@ from pyathina.image_operations import (
     keep_shared_layer_values,
     energy_per_pixel_to_new_pixels,
     rearrange_layers,
+    window_sums,
 )
 from pyathina.igor_runtime import (
     Assign,
@@ -1173,14 +1174,15 @@ def op_integrate(runtime, cursor, name) -> None:
         if dim < 0 and method == 2:
             raise IgorError("Integrate/METH=2 adds a point: give the dimension with /DIM=0 to 3")
         xs = _x_axis(dims, dim, runtime.read(xitem) if xitem else None, "P" in flags, edges=True)
-        steps = np.diff(xs) if xs.size > 1 else np.array([dims.scaling(max(dim, 0))[1]])
-        step0 = steps[0] if steps.size else 1.0
+        steps = np.diff(xs)
+        if not steps.size:  # one point is as wide as the step of its axis
+            steps = np.array([1.0 if "P" in flags else dims.scaling(max(dim, 0))[1]])
         axis = dims.axes[dim] if dim >= 0 else 0
 
         def integral(values):
             y = np.moveaxis(values, axis, -1)
             n = y.shape[-1]
-            widths = np.append(steps, steps[-1] if steps.size else step0)[:n]
+            widths = np.append(steps, steps[-1])[:n]
             if method == 1:
                 out = np.zeros(y.shape)
                 if n > 1:
@@ -1225,29 +1227,6 @@ def _binomial(y: np.ndarray, passes: int, mode: str) -> np.ndarray:
     return y
 
 
-def _window_sums(values: np.ndarray, width: int) -> np.ndarray:
-    """The sum of every run of ``width`` neighbours along the last axis
-    (``n - width + 1`` sums). Each adds only the values inside its run, in
-    blocks of 1, 2, 4, … neighbours, so an INF or a huge value elsewhere in
-    the wave cannot spoil it, as subtracting running sums did (INF - INF is
-    NaN, and 1e20 + 1 - 1e20 is 0)."""
-    count = values.shape[-1] - width + 1
-    total = None
-    taken = 0  # neighbours of each run already added
-    block, size = values, 1  # block[..., i]: the sum of `size` values from i
-    remaining = width
-    while True:
-        if remaining & 1:
-            part = block[..., taken : taken + count]
-            total = part.copy() if total is None else total + part
-            taken += size
-        remaining >>= 1
-        if not remaining:
-            return total
-        block = block[..., :-size] + block[..., size:]
-        size *= 2
-
-
 def _boxcar(y: np.ndarray, width: int, passes: int, mode: str) -> np.ndarray:
     """Sliding average along the last axis; NaNs are skipped, as in Igor."""
     y = y.astype(np.float64)
@@ -1259,8 +1238,8 @@ def _boxcar(y: np.ndarray, width: int, passes: int, mode: str) -> np.ndarray:
         padded = _pad_last(y, before, after, mode)
         finite = ~np.isnan(padded)
         with np.errstate(all="ignore"):  # INF and -INF in one run average to NaN
-            total = _window_sums(np.where(finite, padded, 0.0), width)
-            number = _window_sums(finite.astype(np.float64), width)
+            total = window_sums(np.where(finite, padded, 0.0), width)
+            number = window_sums(finite.astype(np.float64), width)
             y = np.where(number > 0, total / np.maximum(number, 1), np.nan)
     return y
 
@@ -1799,6 +1778,7 @@ def op_imagestats(runtime, cursor, name) -> None:
         return
     if "BEAM" in flags:
         selected = values[:, mask] if mask is not None else values.reshape(values.shape[0], -1)
+        selected = np.where(np.isfinite(selected), selected, np.nan)  # as _stats
         with np.errstate(all="ignore"):
             import warnings
 
@@ -1895,6 +1875,15 @@ def op_imagetransform(runtime, cursor, name) -> None:
         if not 0 <= index < igor.shape[2]:
             raise IgorError(f"ImageTransform: '{item.name}' has no layer {index}")
         return igor[:, :, index]
+
+    def flipped(turn) -> np.ndarray:
+        """The whole wave, or with /P its one layer, turned round."""
+        if "P" not in flags:
+            return igor[turn]
+        layer = layer_of(plane)
+        new = igor.copy()
+        new.reshape(*igor.shape[:2], -1)[:, :, plane] = layer[turn]
+        return new
 
     def need_3d() -> None:
         if igor.ndim != 3:
@@ -1996,28 +1985,12 @@ def op_imagetransform(runtime, cursor, name) -> None:
         _new_wave(runtime, "W_sumRows", np.sum(layer_of(plane), axis=1, dtype=np.float64), data, (0,))
     elif key == "sumallcols":
         _new_wave(runtime, "W_sumCols", np.sum(layer_of(plane), axis=0, dtype=np.float64), data, (1,))
-    elif key == "fliprows":
-        flipped = igor.copy()
-        if igor.ndim == 3 and "P" in flags:
-            flipped[:, :, plane] = layer_of(plane)[::-1]
-        else:
-            flipped = igor[::-1]
+    elif key in ("fliprows", "flipcols"):
+        new = flipped(np.s_[::-1] if key == "fliprows" else np.s_[:, ::-1])
         # Text, shapes and marks drawn on the image would stay behind.
         runtime.session.pixels_moved.add(item.item_id)
         try:
-            in_place(flipped)
-        finally:
-            runtime.session.pixels_moved.discard(item.item_id)
-    elif key == "flipcols":
-        flipped = igor.copy()
-        if igor.ndim == 3 and "P" in flags:
-            flipped[:, :, plane] = layer_of(plane)[:, ::-1]
-        else:
-            flipped = igor[:, ::-1]
-        # Text, shapes and marks drawn on the image would stay behind.
-        runtime.session.pixels_moved.add(item.item_id)
-        try:
-            in_place(flipped)
+            in_place(new)
         finally:
             runtime.session.pixels_moved.discard(item.item_id)
     elif key == "flipplanes":
@@ -2072,7 +2045,7 @@ def _fill_nans(image: np.ndarray, size: int) -> np.ndarray:
 def op_matrixfilter(runtime, cursor, name) -> None:
     from scipy import ndimage
 
-    from pyathina.image_operations import igor_gauss_weights, median_filter
+    from pyathina.image_operations import igor_gauss_weights, local_average, median_filter
 
     flags = cursor.flags()
     method = cursor.word("a filter (avg, gauss, median, min, max, …)").casefold()
@@ -2096,15 +2069,7 @@ def op_matrixfilter(runtime, cursor, name) -> None:
 
     def one(image):
         if method == "avg":
-            if np.isfinite(image).all():
-                return ndimage.uniform_filter(image, size, mode="nearest")
-            # uniform_filter keeps a running sum, out of which a NaN or an INF
-            # never comes: the rest of its row became NaN, and all below.
-            before = size // 2
-            with np.errstate(all="ignore"):
-                for _ in range(2):  # along the rows, then along the columns
-                    image = _window_sums(_pad_last(image, before, size - 1 - before, "edge"), size).T / size
-            return image
+            return local_average(image, size)
         if method == "gauss":
             # Igor's kernel, measured in Igor (image_operations.igor_gauss_filter).
             kernel = igor_gauss_weights(size)
@@ -2355,6 +2320,21 @@ def op_findpeak(runtime, cursor, name) -> None:
         )
 
 
+# Of a histogram whose X are the centres of its bins: where the first begins.
+_FIRST_EDGE = "histogram_first_edge"
+
+
+def _bins_of(dims: Dims) -> tuple[float, float, bool]:
+    """The start of the first bin of a histogram, the width of each, and
+    whether its X are their centres (/C, /P). A wave does not show that, and
+    /A took centres for edges: the counts moved by half a bin."""
+    first, width = dims.scaling(0)
+    edge = dims.da.coords[dims.name(0)].attrs.get(_FIRST_EDGE) if dims.name(0) in dims.da.coords else None
+    # (Not after SetScale, which leaves the note where it is.)
+    centred = edge is not None and abs(first - edge - width / 2) <= 1e-3 * abs(width)
+    return (float(edge) if centred else first), width, centred
+
+
 @operation("Histogram", summary="Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DP /DEST=d /R=..] src [, dest]")
 def op_histogram(runtime, cursor, name) -> None:
     flags = cursor.flags()
@@ -2370,7 +2350,17 @@ def op_histogram(runtime, cursor, name) -> None:
         values = values[start : end + 1]
     values = values[np.isfinite(values)]
     raw = flags.raw("B")
-    existing = runtime.find_wave(dest_name, dest_folder, alias=False) if dest_name else None
+    # The wave named after the source gives /B=1 and /B=2 their bins; the one
+    # written, /DEST or that one, has the counts /A adds to.
+    named = runtime.find_wave(dest_name, dest_folder, alias=False) if dest_name else None
+    dest_node = flags.name_node("DEST")
+    if dest_node is not None:
+        dest_folder, dest_name = cursor.target(dest_node)
+    elif dest_name is None:
+        dest_folder, dest_name = runtime.current_folder(), "W_Histogram"
+    written = runtime.find_wave(dest_name, dest_folder, alias=False)
+    existing = named if named is not None else written
+    centred = "C" in flags or "P" in flags
     mode = None
     if raw is not None and raw[0] == "list":
         numbers = flags.numbers("B")
@@ -2386,7 +2376,7 @@ def op_histogram(runtime, cursor, name) -> None:
         elif "A" in flags:
             mode = 2
         else:
-            mode = 1 if existing is not None else 3
+            mode = 1 if named is not None else 3
         if mode in (1, 2):
             if existing is None:
                 raise IgorError("Histogram: /B=1 and /B=2 use an existing destination wave's bins")
@@ -2397,7 +2387,7 @@ def op_histogram(runtime, cursor, name) -> None:
                 width = ((high - low) / count if count else 1.0) or 1.0
                 start_bin = low
             else:
-                start_bin, width = dest_dims.scaling(0)
+                start_bin, width, _ = _bins_of(dest_dims)
         else:
             count_points = max(values.size, 1)
             low, high = (float(values.min()), float(values.max())) if values.size else (0.0, 1.0)
@@ -2438,18 +2428,28 @@ def op_histogram(runtime, cursor, name) -> None:
     if "P" in flags:
         total = max(values.size, 1)
         counts = counts / total / width if "CUM" not in flags else counts / total
-    dest_node = flags.name_node("DEST")
-    if dest_node is not None:
-        dest_folder, dest_name = cursor.target(dest_node)
-    elif dest_name is None:
-        dest_folder, dest_name = runtime.current_folder(), "W_Histogram"
-    if "A" in flags and existing is not None:
-        previous = np.asarray(runtime.read(existing).values, dtype=np.float64).ravel()
-        if previous.size == counts.size:
+    if "A" in flags and written is not None:
+        wave = runtime.read(written)
+        previous = np.asarray(wave.values, dtype=np.float64).ravel()
+        old_start, old_width, old_centred = _bins_of(dims_of(wave))
+        # No edge a thousandth of a bin away: less is the rounding of X.
+        shifts = old_start - start_bin, old_start + old_width * count - start_bin - width * count
+        same_bins = previous.size == count and max(map(abs, shifts)) <= 1e-3 * width
+        if previous.any():
+            if not same_bins:
+                raise IgorError(
+                    f"Histogram: '{written.name}' has other bins ({previous.size} from {old_start:g}, each {old_width:g} "
+                    "wide): /A without /B adds to those"
+                )
+            if "P" in flags:
+                raise IgorError("Histogram: /A adds counts, /P makes them a density: use one of the two")
             counts = counts + previous
-    offset = start_bin + (width / 2 if ("C" in flags or "P" in flags) else 0.0)
+        centred = centred or same_bins and old_centred  # its X stay as they are
+    offset = start_bin + (width / 2 if centred else 0.0)
     data = runtime.new_data((count,), np.float64 if "DP" in flags else np.float32, values=counts)
-    data = _set_coords(data, "x", offset + width * np.arange(count))
+    data = _set_coords(data, "x", offset + width * np.arange(count), delta=width)
+    if centred:
+        data.coords["x"].attrs[_FIRST_EDGE] = float(start_bin)
     runtime.create_wave(dest_folder, dest_name, data, overwrite=True)
 
 

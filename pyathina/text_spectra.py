@@ -37,7 +37,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 
 import numpy as np
 import xarray as xr
@@ -96,6 +96,7 @@ class TextSpectra:
     # The lines (from 1) with numbers that are in no run: a cell in them is
     # no number, or missing, or such a line cut them off.
     left_out: list[int] = field(default_factory=list)
+    quotes_said: list[str] = field(default_factory=list)  # by whole_records
 
 
 def _is_comment(line: str) -> bool:
@@ -123,11 +124,80 @@ def plain_signs(line: str) -> str:
     return _APOSTROPHES.sub("", line.replace("\u2212", "-"))
 
 
+class Records(NamedTuple):
+    """The lines of a file by :func:`whole_records`, and the numbers of those
+    with numbers in quotes, and of those with quotes that do not end."""
+
+    lines: list[str]
+    inside: list[int]
+    open_quotes: list[int]
+
+    def said(self, above: int = 0) -> list[str]:
+        """What is to be said of the lines below the line ``above``."""
+        notes = []
+        for lines, what in (
+            (self.inside, "in quotes that began above, read as text and not as numbers"),
+            (self.open_quotes, "with a quote that does not end as in a CSV file, read as it stands"),
+        ):
+            if found := [number for number in lines if number > above]:
+                which = ", ".join(map(str, found[:3])) + ("…" if len(found) > 3 else "")
+                notes.append(f"{len(found)} line(s) {what} (line {which})")
+        return notes
+
+
+def whole_records(lines: Sequence[str], separator: str | None = None, first: int = 1) -> Records:
+    """The lines of a file with each row that goes over several of them, by a
+    line break within quotes, put together in its first line. The others are
+    left empty, so that the lines keep their numbers. (A note "Fe⏎701,99,Co"
+    was read as a point at 701.) A line whose quotes do not end as in a CSV
+    file is read as it stands. ``separator`` None: it is still to be found, any
+    but blanks. ``first``: the number of the first line."""
+    lines, inside, open_quotes = list(lines), [], []
+    separators = [separator] if separator else [sign for sign in _SEPARATOR_NAMES if sign]
+    odd = [number for number, line in enumerate(lines) if line.count('"') % 2]
+    done = -1  # the last line of the row before
+    for place, number in enumerate(odd):
+        if number <= done or _is_comment(lines[number]):
+            continue
+        opened = [sign for sign in separators if not _ends_its_quotes(lines[number], sign)]
+        if not opened:
+            continue
+        end = odd[place + 1] if place + 1 < len(odd) else number
+        whole = "\n".join(lines[number:end + 1])
+        if end > number and any(_ends_its_quotes(whole, sign) for sign in opened):
+            # Ditto marks in two rows, " and ", look the same as such a note.
+            inside += [
+                one + first for one in range(number + 1, end + 1)
+                if len(cells := [_unquoted(cell) for cell in re.split("[\t;,]", lines[one])]) > 1
+                and any(cell and _is_numeric(cell) for cell in cells)
+            ]
+            lines[number:end + 1] = [whole, *[""] * (end - number)]
+            done = end
+        else:
+            open_quotes.append(number + first)
+    return Records(lines, inside, open_quotes)
+
+
+def _ends_its_quotes(text: str, separator: str) -> bool:
+    """Whether ``text`` is one row as a CSV file has it."""
+    try:
+        list(csv.reader([text], delimiter=separator, skipinitialspace=True, strict=True))
+    except csv.Error:
+        return False
+    return True
+
+
+def is_row(cells: list[str]) -> bool:
+    """Whether a line is a row of the table: ",," is one, without values, an empty line none."""
+    return len(cells) > 1 or any(cells)
+
+
 def _fields(line: str, separator: str | None) -> list[str]:
     if separator is None:
         if any(space in line for space in _NO_BREAK_SPACES) and re.search("[ \t]", line.strip()):
             line = _NO_BREAK_INSIDE.sub(lambda found: re.sub(r"\D", "", found[0]), line)
-        return line.split()
+        # (A line break in a row is one within quotes: "1⏎2" is no two columns.)
+        return re.split(r"[^\S\n]+", line.strip()) if "\n" in line else line.split()
     pieces = [piece.strip() for piece in line.split(separator)]
     if '"' in line and any(piece.count('"') % 2 for piece in pieces):
         # In quotes it parts no columns: "1,600.5" or "TEY, normalised".
@@ -340,9 +410,10 @@ def _blocks(lines: list[str], rows: list[list[str]], decimal_comma: bool) -> lis
     for number, (line, cells) in enumerate(zip(lines, rows)):
         if not line.strip():
             continue  # blank lines do not end a run
-        if not any(cells):
-            # An empty row of a spreadsheet (";;" or ",,") is a blank line
-            # too: it cut the spectrum in two, and the shorter part was lost.
+        if not any(map(_unquoted, cells)):
+            # An empty row of a spreadsheet (";;" or ",,", or '"",""') does
+            # not either: it cut the spectrum in two, and the shorter part
+            # was lost.
             continue
         row = None if _is_comment(line) else _row(cells, decimal_comma)
         if row is None:
@@ -412,6 +483,11 @@ def _left_out(lines: list[str], cells: list[list[str]], block: _Block, blocks: l
     return left, top
 
 
+def one_line(name: str) -> str:
+    """A name without the line breaks that a spreadsheet's cell can hold."""
+    return " ".join(name.split()) if "\n" in name else name
+
+
 def _split_name(text: str) -> tuple[str, str]:
     """``Energy (eV)`` → (Energy, eV); ``BE/eV`` → (BE, eV)."""
     text = text.strip().strip('"').strip("'").strip()
@@ -447,7 +523,7 @@ def _column_names(line: str, separator: str | None, width: int, first: int, end:
         tries.append(re.split(r"\t|\s{2,}", text))  # names with spaces in them
         tries.append(text.split())
     for names in tries:
-        names = [name for name in names if name != ""]
+        names = [one_line(name) for name in names if name != ""]
         if len(names) == end - first and all(_number(name, False) is None for name in names):
             return names
     return None
@@ -461,6 +537,7 @@ class Columns(NamedTuple):
     cells: list[list[str]]  # of each line
     blocks: list[_Block]
     said: str = ""  # of a number that the others decided (_cells)
+    records: Records = Records([], [], [])  # the file's lines
 
 
 def _longest(blocks: list[_Block]) -> _Block:
@@ -507,11 +584,11 @@ def _one_or_two(lines: list[str], one: Columns, two: Columns) -> Columns:
     return two._replace(said=two.said or f"{first} was read as two numbers, not one with a decimal comma")
 
 
-def find_columns(lines: list[str], texts: bool = False) -> Columns | None:
+def find_columns(lines: list[str], texts: bool = False, most: int | None = None) -> Columns | None:
     """The separator, and with it a decimal comma or not. None: no two rows of
     numbers. ``texts``: columns of text may stand beside the numbers (a table
-    of which the user says what is what, :mod:`pyathina.table_import`). In
-    this order:
+    of which the user says what is what, :mod:`pyathina.table_import`).
+    ``most``: only as many lines are looked at. In this order:
 
     1. For each separator, what the numbers with thousands apart are: 1 600 is
        one, and 1.600 as its column says (_cells).
@@ -523,6 +600,8 @@ def find_columns(lines: list[str], texts: bool = False) -> Columns | None:
        1,5 ok 2,7 is two numbers with a decimal comma, not 1 and 7."""
     best = (0, 0)
     chosen: Columns | None = None
+    records = whole_records(lines)
+    lines = records.lines[:most]  # (not cut within a row)
     for separator in _SEPARATOR_NAMES:
         cells, said = _cells(lines, separator, texts)
         commas = any("," in cell for row in cells for cell in row)
@@ -533,7 +612,7 @@ def find_columns(lines: list[str], texts: bool = False) -> Columns | None:
             longest = _longest(blocks)
             columns = longest.columns if not texts else int((~np.isnan(longest.rows)).any(axis=0).sum())
             score = (len(longest.rows), columns)
-            read = Columns(separator, decimal_comma, cells, blocks, said)
+            read = Columns(separator, decimal_comma, cells, blocks, said, records._replace(lines=lines))
             if separator is None and chosen:
                 if score[0] == best[0] and chosen.separator == "," and (longest.columns, best[1]) == (1, 2):
                     chosen = _one_or_two(lines, read, chosen)
@@ -693,13 +772,13 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     own = _own_export(text)
     if own is not None:
         return own
-    lines = text.splitlines()
-    found = find_columns(lines)
+    found = find_columns(text.splitlines())
     if found is None:
         raise ValueError(
             f"{path.name} holds no spectrum: no two lines of numbers in columns."
         )
-    separator, decimal_comma, _cells_read, blocks, said = found
+    separator, decimal_comma, _cells_read, blocks, said, records = found
+    lines = records.lines
     block = max(blocks, key=lambda candidate: len(candidate.rows))
     table = np.asarray(block.rows, dtype=np.float64)
     # Without the columns that hold no value: a last one, of a separator at
@@ -716,6 +795,13 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         names = _column_names(above[-1], separator, table.shape[1], first, end)
     table = table[:, first:end]
     if count == 1:
+        # Over the point numbers a row without a value is a point, too.
+        of_rows = dict(zip(block.lines, table[:, 0]))
+        table = np.array([
+            [of_rows.get(number, np.nan)]
+            for number, row in enumerate(_cells_read[: block.lines[-1] + 1]) if number >= block.lines[0]
+            and (number in of_rows or len(row) == block.columns and is_row(row) and not any(map(_unquoted, row)))
+        ])
         x = np.arange(len(table), dtype=np.float64)
         x_name, x_units = "point", ""
         y_name, y_units = _split_name(names[0]) if names else ("value", "")
@@ -763,6 +849,7 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         last_line_open=last_line_open,
         said=said,
         left_out=[number + 1 for number in left_out],
+        quotes_said=records.said(block.start),
     )
 
 
@@ -808,7 +895,7 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
             "long_name": name,
             "units": units,
         }
-        notes = [spectra.said] if spectra.said else []
+        notes = [*filter(None, [spectra.said]), *spectra.quotes_said]
         if spectra.left_out:
             which = ", ".join(map(str, spectra.left_out[:3])) + ("…" if len(spectra.left_out) > 3 else "")
             notes.append(f"{len(spectra.left_out)} line(s) with numbers left out (line {which})")

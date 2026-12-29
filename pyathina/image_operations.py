@@ -2090,6 +2090,41 @@ def dark_surround(image: np.ndarray) -> float:
     return float(np.mean(outside)) if round_ else 0.0
 
 
+def window_sums(values: np.ndarray, width: int) -> np.ndarray:
+    """The sum of every run of ``width`` neighbours along the last axis
+    (``n - width + 1`` sums). Each adds only the values inside its run, in
+    blocks of 1, 2, 4, … neighbours, so an INF or a huge value elsewhere in
+    the wave cannot spoil it, as subtracting running sums did (INF - INF is
+    NaN, and 1e20 + 1 - 1e20 is 0)."""
+    count = values.shape[-1] - width + 1
+    total = None
+    taken = 0  # neighbours of each run already added
+    block, size = values, 1  # block[..., i]: the sum of `size` values from i
+    remaining = width
+    while True:
+        if remaining & 1:
+            part = block[..., taken : taken + count]
+            total = part.copy() if total is None else total + part
+            taken += size
+        remaining >>= 1
+        if not remaining:
+            return total
+        block = block[..., :-size] + block[..., size:]
+        size *= 2
+
+
+def local_average(image: np.ndarray, size: int) -> np.ndarray:
+    """The mean of the ``size`` x ``size`` pixels around each one, the edge
+    pixels repeated beyond the image. (SciPy and OpenCV carry a sum along the
+    rows: after a very large pixel the small ones were gone from it, and after
+    a NaN or an infinity everything.)"""
+    before = size // 2
+    with np.errstate(all="ignore"):
+        for _ in range(2):  # along the rows, then along the columns
+            image = window_sums(np.pad(image, ((0, 0), (before, size - 1 - before)), mode="edge"), size).T / size
+    return image
+
+
 def remove_background_by_flattening(
     stack: ImageStack,
     *,
@@ -2145,11 +2180,7 @@ def remove_background_by_flattening(
             if method_key == "gaussian":
                 background = igor_gauss_filter(background, kernel_size)
             elif method_key == "average":
-                background = ndimage.uniform_filter(
-                    background,
-                    size=kernel_size,
-                    mode="nearest",
-                )
+                background = local_average(background, kernel_size)
             else:
                 background = median_filter(background, kernel_size)
         if kind_key == "multiplicative":
@@ -2292,11 +2323,7 @@ def apply_image_filter(
     def smoothed(filtered: np.ndarray) -> np.ndarray:
         for _ in range(pass_count):
             if method_key == "average":
-                filtered = cv2.blur(
-                    filtered,
-                    (kernel_size, kernel_size),
-                    borderType=cv2.BORDER_REPLICATE,
-                )
+                filtered = local_average(filtered, kernel_size)
             elif method_key == "gaussian" and not gaussian_by_sigma:
                 filtered = igor_gauss_filter(filtered, kernel_size)
             elif method_key == "median":

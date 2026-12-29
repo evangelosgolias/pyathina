@@ -54,8 +54,9 @@ from pyathina.table_import import (
     found_reading,
     open_table,
     read_table,
+    records,
 )
-from pyathina.text_spectra import _dataset_names, _fields
+from pyathina.text_spectra import _dataset_names, _fields, one_line
 from pyathina.theme import set_label_role, tokens
 from pyathina.ui_features import FlowLayout, FormNoteLabel
 
@@ -428,7 +429,8 @@ class TableImportDialog(QDialog):
         if file is not None:
             how = self.reading()
             try:
-                looked_at = replace(file, lines=file.lines[: self._looked_at()])
+                lines = [] if file.is_json else records(file.lines, how)[0]
+                looked_at = replace(file, lines=lines[: self._looked_at()])
                 self._table = read_table(looked_at, how, self.wanted_table()).table
             except ValueError as error:
                 self._why_not = str(error)
@@ -436,7 +438,7 @@ class TableImportDialog(QDialog):
                 cells = file.json_table(self.wanted_table()).cells(LINES_SHOWN)
             else:
                 sign = None if how.separator == " " else how.separator
-                cells = [_fields(line, sign) for line in file.lines[: self._shown()]]
+                cells = [[one_line(cell) for cell in _fields(line, sign)] for line in lines[: self._shown()]]
         width = self._table.width if self._table else max(map(len, cells), default=0)
         # (A title of many words has no more cells than the numbers.)
         cells = [row if len(row) <= width else [*row[: width - 1], " ".join(row[width - 1:])] for row in cells]

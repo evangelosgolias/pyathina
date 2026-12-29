@@ -654,12 +654,30 @@ def on_same_points(x, own_x) -> np.ndarray:
     it equals up to rounding: the last point of w2 came out 1e-16 short of
     w1's, whose value was NaN then (aligned_profile_values)."""
     points = np.unique(own_x[np.isfinite(own_x)])
-    if points.size < 2:
+    if points.size == 0:
         return x
-    after = np.clip(np.searchsorted(points, x), 1, points.size - 1)
-    low, high = points[after - 1], points[after]
+    after = np.clip(np.searchsorted(points, x), min(1, points.size - 1), points.size - 1)
+    low, high = points[np.maximum(after - 1, 0)], points[after]
     nearest = np.where(np.abs(x - low) < np.abs(high - x), low, high)
-    return np.where(np.abs(nearest - x) <= 1e-12 * np.abs(points).max(), nearest, x)
+    # No real step of either curve is that small: 1e-9 of a time counted from
+    # 1970 is a second and more, and its points went onto others. (x − 700 has
+    # the rounding of 700: more than its own last digits.)
+    largest = np.abs(points).max()
+    last_digits = 4.0 * np.finfo(np.float64).eps * largest
+    steps = np.concatenate((np.diff(points), np.diff(np.unique(x[np.isfinite(x)]))))
+    steps = steps[steps > 4.0 * last_digits]
+    rounding = np.clip(1e-3 * steps.min(), last_digits, 1e-9 * largest) if steps.size else last_digits
+    return np.where(np.abs(nearest - x) <= rounding, nearest, x)
+
+
+def _middle(values: np.ndarray):
+    """The median; of points in a plane, one in each row, the one from which
+    the others are the least far (the mean of several such), which turns with
+    them as the medians of x and y do not."""
+    if values.ndim == 1:
+        return np.median(values)
+    far = np.array([np.hypot(*(values - one).T).sum() for one in values])
+    return values[far <= far.min() + 1e-9 * len(values)].mean(axis=0)
 
 
 def _loess_smooth(
@@ -670,11 +688,16 @@ def _loess_smooth(
     robust_iterations: int,
     energies: bool = False,
 ) -> np.ndarray:
+    """``y_values``: numbers, or unit vectors of angles, one in each row. A
+    vector has one weight in the robust passes, by its distance from the
+    curve: with one for its cosine and one for its sine, the result depended
+    on where 0° is."""
     x = np.asarray(x_values, dtype=np.float64)
     y = np.asarray(y_values, dtype=np.float64)
-    if x.shape != y.shape:
+    if x.shape != y.shape[:1]:
         raise ValueError("x and y must have the same length.")
-    finite = np.isfinite(x) & np.isfinite(y)
+    vectors = y.ndim == 2
+    finite = np.isfinite(x) & (np.isfinite(y).all(axis=1) if vectors else np.isfinite(y))
     finite_count = int(np.count_nonzero(finite))
     if finite_count < 2:
         raise ValueError("Loess smoothing needs at least two finite points.")
@@ -728,7 +751,7 @@ def _loess_smooth(
                     and float(np.max(weights)) / weight_sum > 0.85
                 )
                 if np.count_nonzero(usable) < 2 or center_dominated:
-                    fitted[index] = float(np.median(ys[near][base_usable]))
+                    fitted[index] = _middle(ys[near][base_usable])
                     continue
             if np.count_nonzero(usable) < 2:
                 fitted[index] = ys[index]
@@ -739,26 +762,30 @@ def _loess_smooth(
                 # a robust pass left the point itself out): no line through
                 # them, their weighted mean, as lowess does (lstsq's
                 # minimum-norm line gave mean / (1 + distance²)).
-                fitted[index] = float(np.average(ys[near][usable], weights=weights[usable]))
+                fitted[index] = np.average(ys[near][usable], axis=0, weights=weights[usable])
                 continue
+            # In parts of the reach: in s, delays of fs were too small beside
+            # the constant, and a straight line came out flat.
             design = np.column_stack(
-                (np.ones(np.count_nonzero(usable)), centered_x)
+                (np.ones(np.count_nonzero(usable)), centered_x / np.max(np.abs(centered_x)))
             )
             sqrt_weights = np.sqrt(weights[usable])
             try:
                 coeffs = np.linalg.lstsq(
                     design * sqrt_weights[:, None],
-                    ys[near][usable] * sqrt_weights,
+                    (ys[near][usable].T * sqrt_weights).T,
                     rcond=None,
                 )[0]
             except np.linalg.LinAlgError:
-                fitted[index] = float(np.average(ys[near][usable], weights=weights[usable]))
+                fitted[index] = np.average(ys[near][usable], axis=0, weights=weights[usable])
             else:
-                fitted[index] = float(coeffs[0])
+                fitted[index] = coeffs[0]
         if iteration >= robust_count:
             break
         residuals = ys - fitted
-        abs_residuals = np.abs(residuals - np.median(residuals))
+        if vectors:
+            residuals = np.hypot(*residuals.T)
+        abs_residuals = residuals if vectors else np.abs(residuals - np.median(residuals))
         median_abs = float(np.median(abs_residuals))
         # Lines through every point leave only rounding, which grows with the
         # numbers: 1e-13 of counts of 1000 set good points aside, others in
@@ -778,6 +805,17 @@ def _loess_smooth(
     result = np.full(y.shape, np.nan, dtype=np.float64)
     result[finite_indices] = fitted
     return result
+
+
+def _loess(x_values, y, span_percent, robust_iterations, energies: bool) -> tuple[np.ndarray, dict]:
+    result = _loess_smooth(
+        np.arange(len(y), dtype=np.float64) if x_values is None else x_values,
+        y,
+        span_percent=float(span_percent),
+        robust_iterations=int(robust_iterations),
+        energies=energies,
+    )
+    return result, {"span_percent": float(span_percent), "robust_iterations": max(0, int(robust_iterations))}
 
 
 def _hampel_filter(values, *, window: int, sigma: float) -> np.ndarray:
@@ -846,14 +884,19 @@ def smooth_profile(
         from pyathina.image_operations import mean_direction, period_record
 
         turn = 2.0 * np.pi / period
-        (c, details), (s, _details) = (
-            smooth_profile(
-                x_values, part(turn * y), algorithm=algorithm_key, window=window, passes=passes, sigma=sigma,
-                polynomial_order=polynomial_order, span_percent=span_percent,
-                robust_iterations=robust_iterations, coefficients=coefficients, energies=energies,
+        if algorithm_key == "loess":
+            vectors, more = _loess(
+                x_values, np.column_stack((np.cos(turn * y), np.sin(turn * y))), span_percent, robust_iterations, energies
             )
-            for part in (np.cos, np.sin)
-        )
+            (c, s), details = vectors.T, {**details, **more}
+        else:
+            (c, details), (s, _details) = (
+                smooth_profile(
+                    x_values, part(turn * y), algorithm=algorithm_key, window=window, passes=passes, sigma=sigma,
+                    polynomial_order=polynomial_order, coefficients=coefficients,
+                )
+                for part in (np.cos, np.sin)
+            )
         positive = not np.any(y < 0.0)
         return mean_direction(c, s, period, positive=positive), {**details, **period_record(period)}
     if algorithm_key == "binomial":
@@ -906,17 +949,8 @@ def smooth_profile(
         details["window"] = effective_window
         details["polynomial_order"] = effective_order
     elif algorithm_key == "loess":
-        if x_values is None:
-            x_values = np.arange(y.size, dtype=np.float64)
-        result = _loess_smooth(
-            x_values,
-            y,
-            span_percent=float(span_percent),
-            robust_iterations=int(robust_iterations),
-            energies=energies,
-        )
-        details["span_percent"] = float(span_percent)
-        details["robust_iterations"] = max(0, int(robust_iterations))
+        result, more = _loess(x_values, y, span_percent, robust_iterations, energies)
+        details.update(more)
     elif algorithm_key == "hampel":
         effective_window = _odd_window(window)
         result = _hampel_filter(y, window=effective_window, sigma=float(sigma))
@@ -1029,9 +1063,10 @@ def repeat_operation(
         }
     if kind == "region":
         low, high = _region_on(operation, x_label)
-        # In another unit the point at an end can differ by its last digit.
-        edge = 0.0 if [low, high] == sorted(operation["region"]) else 1e-9 * max(abs(low), abs(high))
-        mask = (x >= low - edge) & (x <= high + edge) & np.isfinite(y)
+        ends = np.array([low, high])
+        if [low, high] != sorted(operation["region"]):
+            ends = on_same_points(ends, x)  # from another unit
+        mask = (x >= ends[0]) & (x <= ends[1]) & np.isfinite(y)
         if not np.any(mask):
             raise ValueError(f"It has no data between {low:.6g} and {high:.6g}.")
         if operation.get("operation") == "offset":

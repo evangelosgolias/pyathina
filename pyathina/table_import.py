@@ -47,8 +47,11 @@ from pyathina.text_spectra import (
     TABLE_CALL,
     TEXT_SPECTRUM_KEY,
     find_columns,
+    is_row,
     numbers_alone,
+    one_line,
     plain_signs,
+    whole_records,
 )
 
 SOURCE_FORMAT = "table"
@@ -91,6 +94,7 @@ class Table:
     said: str = ""  # of a number like 1.600: how it was read
     first: int = 1  # the first line of the numbers, and which cells of the lines above it hold one
     above: dict[int, list[bool]] = field(default_factory=dict)
+    quotes_said: list[str] = field(default_factory=list)  # by whole_records
 
     @property
     def width(self) -> int:
@@ -121,6 +125,14 @@ def _is_row(line: str) -> bool:
     return not _is_comment(line) or _SHEET_ERROR.match(line) is not None
 
 
+def records(lines: Sequence[str], how: Reading) -> tuple[list[str], list[str]]:
+    """The lines with the rows put together, and what is to be said of those
+    of the table. (A quote above the first line opens none within it.)"""
+    separator = None if how.separator == " " else how.separator
+    table = whole_records(lines[how.first - 1:], separator, how.first)
+    return whole_records(lines[: how.first - 1], separator).lines + table.lines, table.said()
+
+
 def _split(line: str, separator: str) -> list[str]:
     return _fields(plain_signs(line), None if separator == " " else separator)
 
@@ -137,11 +149,12 @@ def _value(cell: str, decimal: str) -> float:
 def read_text_table(lines: Sequence[str], how: Reading) -> Table:
     """The table in the lines of a text file. ValueError when there is no
     number from the first line on."""
+    lines, quotes_said = records(lines, how)
     rows: list[list[str]] = []
     numbers: list[int] = []
     for number, line in enumerate(lines[how.first - 1:], how.first):
         cells = _split(line, how.separator) if number != how.names and _is_row(line) else []
-        if any(cells):
+        if is_row(cells):
             rows.append(cells)
             numbers.append(number)
     alone = [numbers_alone(row) for row in rows]
@@ -168,7 +181,7 @@ def read_text_table(lines: Sequence[str], how: Reading) -> Table:
         number: [bool(cell) for cell in numbers_alone(_split(line, how.separator))]
         for number, line in enumerate(lines[: how.first - 1], 1) if _is_row(line)
     }
-    return Table(labels, table, numbers, np.isnan(table) & given, said, how.first, above)
+    return Table(labels, table, numbers, np.isnan(table) & given, said, how.first, above, quotes_said)
 
 
 def names_in(line: str, separator: str, width: int) -> list[str]:
@@ -183,20 +196,21 @@ def names_in(line: str, separator: str, width: int) -> list[str]:
         found = _column_names(line, sign, width, 0, width)
     if found is None:
         found = [_unquoted(cell) for cell in _fields(text, sign)]
-    return (found + [""] * width)[:width]
+    return (list(map(one_line, found)) + [""] * width)[:width]
 
 
 def found_reading(lines: Sequence[str]) -> tuple[Reading, str]:
     """How text_spectra would read the file, by its first lines, and what it
     says of a doubt. A column of text may stand beside the numbers. (Numbers
     that end before the first lines do may be those of a long header.)"""
-    few = list(lines[:LINES_SHOWN])
-    for some, texts in ((few, False), (list(lines), False), (few, True), (list(lines), True)):
-        found = find_columns(some, texts)
-        if found is not None and (len(some) == len(lines) or _longest(found.blocks).lines[-1] >= len(some) - 10):
+    few = min(LINES_SHOWN, len(lines))
+    for most, texts in ((few, False), (len(lines), False), (few, True), (len(lines), True)):
+        found = find_columns(lines, texts, most)
+        if found is not None and (most == len(lines) or _longest(found.blocks).lines[-1] >= most - 10):
             break
     if found is None:
         return Reading(), ""
+    lines = found.records.lines
     block = _longest(found.blocks)
     held = (~np.isnan(np.asarray(block.rows, dtype=np.float64))).sum(axis=0)
     key = int(np.argmax(held))  # its first full column: a line with a number there is one of the table
@@ -229,6 +243,7 @@ def found_reading(lines: Sequence[str]) -> tuple[Reading, str]:
 
 def decimal_found(lines: Sequence[str], how: Reading) -> str:
     """The decimal sign that the numbers in the lines show, to name it."""
+    lines, _said = records(lines, how)
     for number, line in enumerate(lines[how.first - 1:], how.first):
         if number != how.names and _is_row(line):
             for cell in numbers_alone(_split(line, how.separator)):
@@ -399,7 +414,7 @@ def _where(numbers: Sequence[int], word: str) -> str:
 
 def _notes(table: Table, wanted: Wanted, used: list[int], word: str, open_end: bool) -> list[str]:
     """What is to be said of a table: what in it was no number, or left out."""
-    notes = [table.said] if table.said else []
+    notes = [*filter(None, [table.said]), *table.quotes_said]
     above = [
         number for number, holds in table.above.items()
         if all(index < len(holds) and holds[index] for index in used)

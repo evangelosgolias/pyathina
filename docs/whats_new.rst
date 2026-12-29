@@ -7,6 +7,38 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.81.6 — 29 December 2026
+-------------------------
+
+Corrections only, from two independent reviews: the console, the averages, tables in text files and Loess.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* ``ImageTransform/P=0 flipRows`` and ``flipCols`` in the console, on 4D data: every layer of every chunk was turned round, not the one
+  asked for, and also for a layer that is not there. /P is for one layer of a 3D wave; 4D data are refused and stay as they are.
+* ``Histogram/A`` in the console adds to the counts of an earlier histogram. With ``/DEST`` it replaced them. With other bins it added counts
+  of different bins, or replaced the old ones if the number of bins was another; this is refused now. After ``/C`` (X at the centres of the
+  bins) the next counts were taken half a bin away, and a histogram of one bin forgot how wide it is.
+* ``Integrate/P`` in the console, of a wave with one point, took the step of its axis. In points it is 1.
+* ``ImageStats/BEAM`` in the console gave infinity for a layer with an infinite pixel in the region. Such pixels are left out, as they are in
+  the statistics of one layer.
+* **Average** in **Filter…** and **Flatten…**, and ``MatrixFilter avg`` in the console: beside a pixel more than about 10\ :sup:`15` times
+  brighter than the others, the average could be 0 in the rest of its row. Each average knows only the pixels of its own window now.
+* **Text and CSV files** (with commas, semicolons or tabs) with a line break inside a cell in quotes, as a note can have: the lines of the note were read as rows of the
+  table. A note with a line ``701,99,Co`` gave a point at 701. The whole cell is one text now. This holds for **Load**, ``LoadTable``,
+  **Import > Table…** and reference spectra. The status bar says which lines with numbers were in quotes, and where a quote does not end.
+* A row without values (``,,``) in a table read as **one image** or as **single waves** was left out, and the rows below it moved up. It is
+  a row of empty points now, as ``"","",""`` was already. **Load** does the same for a file of one column. Empty lines are still skipped.
+* **Loess** smoothing of a curve whose x values are very small (delays of femtoseconds given in seconds) bent a straight line: it lost its
+  slope. The result is the same in any unit now.
+* **Loess** with robust passes, of a curve of angles, depended on where 0° is, by up to 2.6° in a test: the cosine and the sine of a point
+  had different weights. A point has one weight now, by its distance from the smoothed direction.
+* **Apply to all** with **Region max** or **Region mean**, and formulas with ``w2``, for curves in different units with very large x values
+  (times counted from 1970, in s and in ms): the point beside the region was taken, too, and points of ``w2`` were moved by up to 1.6 ms.
+
 1.81.5 — 29 December 2026
 -------------------------
 

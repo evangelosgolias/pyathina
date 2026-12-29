@@ -194,7 +194,9 @@ _IGOR_OPERATIONS = (
                   "straight lines (/T=1) or a cubic spline (/T=2) through y over x, at /N even steps (200) or, with "
                   "/I=3, at the x of the destination → yWave_L or yWave_CS", "Interpolate2/T=1/N=200 "),
             Entry("Histogram", "Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DEST=d] src [, dest]",
-                  "histogram into dest or W_Histogram", "Histogram/B={"),
+                  "histogram into dest or W_Histogram; /A adds to the counts that are there, in the same bins "
+                  "(other bins are refused); /C and /P: X are the centres of the bins, which athina "
+                  "remembers for the next /A", "Histogram/B={"),
             Entry("FindLevel", "FindLevel [/B=box /EDGE=1|2 /P /Q /R=(x1,x2) /T=dx] wave, level",
                   "first crossing → V_LevelX (/R=(x2,x1) searches backwards)"),
             Entry("FindLevels", "FindLevels [/B=box /D=dest /EDGE=1|2 /M=minWidthX /N=max /P /Q /R=(x1,x2)] wave, level",
@@ -219,13 +221,15 @@ _IGOR_OPERATIONS = (
         "Operations: images and stacks",
         entries=(
             Entry("ImageStats", "ImageStats [/P=layer /C=chunk /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image",
-                  "statistics of a layer → V_avg …; /BEAM: average, min, max of every layer in the ROI "
+                  "statistics of a layer, without NaN and infinity → V_avg …; "
+                  "/BEAM: average, min, max of every layer in the ROI "
                   "→ W_ISBeamAvg, W_ISBeamMin, W_ISBeamMax (ROI pixels are 0); 4D waves: of one chunk, "
                   "the first without /C"),
             Entry("ImageTransform", "ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image",
                   "getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, "
                   "sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol; "
-                  "4D waves: getChunk (→ M_Chunk), setChunk and insertChunk (/D=3D wave)"),
+                  "4D waves: getChunk (→ M_Chunk), setChunk and insertChunk (/D=3D wave); "
+                  "flipRows and flipCols turn every layer, or with /P one layer of a 3D wave"),
             Entry("MatrixFilter", "MatrixFilter [/N=n /P=passes] filter image",
                   "n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian "
                   "on every layer, n from 3 to 333 (odd for gauss); NaNZapMedian fills NaNs with the median "
