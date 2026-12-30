@@ -491,7 +491,6 @@ def _pixel_fits(
     moving = bool(options.positions or options.widths)
     low, high = template.fit_range
     inside = np.isfinite(x) & within(x, min(low, high), max(low, high))
-    widest = 0.999 * pf._bounds("fwhm_g", 0.0, float(x[inside].min()), float(x[inside].max()))[1]
     # Ten times brighter than the window's spectrum, a pixel's widths and
     # positions went astray (heights alone cannot).
     fit = pf.fit_spectrum if moving else pf.fit_model
@@ -509,6 +508,8 @@ def _pixel_fits(
         if not result.success:
             failed += 1
         with_value = inside & np.isfinite(y)
+        # The limit of this pixel's own fit, from the energies it has.
+        widest = 0.999 * pf._bounds("fwhm_g", 0.0, float(x[with_value].min()), float(x[with_value].max()))[1]
         key = with_value.tobytes()
         if key not in lost:
             some = np.sort(x[with_value])
@@ -530,10 +531,12 @@ def _pixel_fits(
                     # It ran to the end of its window: no line found there.
                     flags["at_end"][pixel] = True
                     positions[component.uid][pixel] = np.nan
-            if any(
-                not getattr(component, name).fixed and getattr(component, name).value >= widest
+            # (A line that takes its widths from another has some of its own, unused.)
+            widths = (
+                getattr(pf.owner(result.model, component, name), name)
                 for name in ("fwhm_g", "fwhm_l") if name in component.parameter_names()
-            ):
+            )
+            if any(not width.fixed and width.value >= widest for width in widths):
                 flags["at_end"][pixel] = True
             if component.uid in areas:
                 # The lines of this pixel may be elsewhere, or narrower.

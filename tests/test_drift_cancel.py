@@ -7,6 +7,7 @@ import unittest
 from concurrent.futures import as_completed
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,6 +20,7 @@ from pyathina import drift, processing
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.scripting import PyAthinaSession
+from pyathina.thread_limits import one_matrix_thread
 from pyathina.wave_console import WaveConsole
 
 
@@ -239,6 +241,15 @@ class MemoryTests(unittest.TestCase):
                     drift.corrected(_drifting(4), region=region, step_by_step=step_by_step)
         self.assertLessEqual(set(seen), {1})  # (none at all with the Mac's own library)
         self.assertEqual([one["num_threads"] for one in threadpool_info() if one["user_api"] == "blas"], before)
+
+    def test_the_limit_reaches_the_library_of_numpy(self) -> None:
+        """numpy 2.6 renamed it on Windows: the limit passed over it, and a
+        drift correction took a minute and more instead of two seconds."""
+        packages = Path(np.__file__).parent.parent
+        own = {path.name.lower() for path in packages.glob("numpy.libs/*openblas*")}  # (none on the Mac)
+        with one_matrix_thread():
+            reached = {Path(one["filepath"]).name.lower(): one["num_threads"] for one in threadpool_info()}
+        self.assertEqual({name: reached.get(name) for name in own}, dict.fromkeys(own, 1))
 
     def test_a_layer_corrected_is_kept_once(self) -> None:
         """With several regions each layer also stayed in memory beside the result."""

@@ -209,7 +209,7 @@ class StitchMixin:
             sample_xps_profile_from_points(stack, layer, *profile._line_points, width_px=width, scale=one)
             for layer, one in enumerate(scales)
         ]
-        warnings, notes = [], [note] if note else []
+        notes = [note] if note else []
         energies, mode = [sample.kinetic_energy for sample in samples], scale.normalized_mode()
         if mode == "BE":
             energies = [
@@ -219,8 +219,6 @@ class StitchMixin:
             if min(float(np.min(one)) for one in energies) < XPS_MIN_BINDING_ENERGY_EV:
                 energies, mode = [sample.kinetic_energy for sample in samples], "KE"
                 notes.append(f"Kinetic energies: binding energies would go below {XPS_MIN_BINDING_ENERGY_EV:g} eV.")
-        if mode == "KE" and len({round(hv, 6) for hv in photon}) > 1:
-            warnings.append("The layers have different photon energies: their lines are at different kinetic energies.")
         places = np.linspace(-1.0, 1.0, energies[0].size)
         windows = [
             Window(energy, sample.profile, f"Layer {layer} ({voltage:.6g} V)", places)
@@ -228,7 +226,7 @@ class StitchMixin:
         ]
         return StitchSource(
             f"{self._part_name(item, self._display_for_profile_window(profile))} · {count} layers",
-            windows, xps_axis_label(mode), warnings, notes,
+            windows, xps_axis_label(mode), photon if mode == "KE" else [], notes,
             {
                 "start_voltages_V": [float(value) for value in voltages],
                 "photon_energies_eV": [float(value) for value in photon],
@@ -286,18 +284,13 @@ class StitchMixin:
             Window(spectrum.x * ev_per_unit(spectrum.x_label), spectrum.y, name)
             for name, spectrum in zip(names, spectra)
         ]
-        warnings = []
-        photon = {round(one.photon_energy, 6) for one in spectra if one.photon_energy}
-        if kinds[0] == "kinetic" and len(photon) > 1:
-            warnings.append(
-                "The spectra have different photon energies: their lines are at different kinetic energies."
-            )
+        photon = [one.photon_energy for one in spectra] if kinds[0] == "kinetic" else []
         label = {
             "binding": "Binding Energy", "kinetic": "Kinetic Energy", "xas": "Photon Energy", "fermi": "E − E_F",
         }.get(kinds[0], "Energy")
         return StitchSource(
             f"{names[0]} and {len(names) - 1} more" if len(names) > 2 else " and ".join(names),
-            windows, f"{label} (eV)", warnings, keep=[item.item_id for item in items],
+            windows, f"{label} (eV)", photon, keep=[item.item_id for item in items],
             ids=[item.item_id for item in items],
         )
 

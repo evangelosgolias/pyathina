@@ -14,7 +14,7 @@ from pyathina.models import ImageStack
 from pyathina.tiff_export import (
     _metadata_value,
     export_image_item_tiff,
-    replaced_when_whole,
+    replaced_together,
 )
 
 
@@ -97,6 +97,11 @@ def joined_layers_text(path: str | Path, layers: int) -> str:
     )
 
 
+def metadata_file(picture: Path) -> Path:
+    """The file beside an exported picture (no TIFF) that holds its metadata."""
+    return picture.with_name(picture.name + ".metadata.json")
+
+
 def export_image_item(
     item: ExperimentItem,
     path: str | Path,
@@ -169,10 +174,6 @@ def export_image_item(
         )
     elif format_key in {"JPEG", "JPG"}:
         save_kwargs["quality"] = 95
-    with replaced_when_whole(destination) as beside:
-        first.save(beside, format=format_key, **save_kwargs)
-
-    sidecar = destination.with_suffix(destination.suffix + ".metadata.json")
     metadata = json.dumps(
         _export_metadata(
             item,
@@ -186,6 +187,7 @@ def export_image_item(
         indent=2,
         default=str,
     )
-    with replaced_when_whole(sidecar) as beside:
-        beside.write_text(metadata, encoding="utf-8")
+    with replaced_together(destination, metadata_file(destination)) as (picture, sidecar):
+        first.save(picture, format=format_key, **save_kwargs)
+        sidecar.write_text(metadata, encoding="utf-8")
     return destination

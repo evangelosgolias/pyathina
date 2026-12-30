@@ -49,7 +49,7 @@ from pyathina.figure_files import with_whole_words
 from pyathina.figure_panels import font_family
 from pyathina.notebook_pictures import image_of, shown_width
 from pyathina.theme import LIGHT, ThemeTokens
-from pyathina.tiff_export import replaced_when_whole
+from pyathina.tiff_export import replaced_together
 
 _FEATURES = QTextDocument.MarkdownFeature.MarkdownDialectGitHub | QTextDocument.MarkdownFeature.MarkdownNoHTML
 _LINE_ENDS = "\ue000"  # stands where a line of the text ends, while Qt reads it
@@ -732,12 +732,11 @@ def write_markdown(path: Path, title: str, text: str, pictures: Mapping[str, byt
     if made:
         folder.mkdir()
     try:
-        # What is first here takes its place last: the text, once its pictures are there.
-        with contextlib.ExitStack() as files:
-            beside = files.enter_context(replaced_when_whole(path))
+        # The text takes its place last, once its pictures are there.
+        with replaced_together(*(folder / name for name in pictures), path) as (*others, beside):
             beside.write_text(markdown_of(title, text, pictures, folder.name), encoding="utf-8", newline="\n")
-            for name, data in pictures.items():
-                files.enter_context(replaced_when_whole(folder / name)).write_bytes(data)
+            for other, data in zip(others, pictures.values()):
+                other.write_bytes(data)
     except BaseException:
         if made:
             with contextlib.suppress(OSError):

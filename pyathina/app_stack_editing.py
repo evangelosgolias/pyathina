@@ -28,6 +28,8 @@ from pyathina.image_operations import (
     parse_remove_selection,
     remove_stack_layers,
     select_stack_layers,
+    on_one_turn,
+    one_turn_note,
     shared_value_attrs,
     unlike_values,
 )
@@ -75,11 +77,13 @@ class StackEditingMixin:
         )
 
     def _no_unit_note(self, item_ids: list[str]) -> str:
-        """Why the stack made of these datasets has no unit; "" when it has
-        theirs, or when none of them has one."""
+        """Why the stack made of these datasets has no unit; when it has
+        theirs, or none of them has one, "", or that their angles were brought
+        to one range."""
         items = [self.experiment.get(str(item_id)) for item_id in item_ids]
-        why = shared_value_attrs([item.stack for item in items if item is not None])[1]
-        return f", without a unit: {why}" if why else ""
+        stacks = [item.stack for item in items if item is not None]
+        why = shared_value_attrs(stacks)[1]
+        return f", without a unit: {why}" if why else one_turn_note(stacks)
 
     def _no_z_note(self, item_ids: list[str]) -> str:
         items = [self.experiment.get(str(item_id)) for item_id in item_ids]
@@ -233,12 +237,13 @@ class StackEditingMixin:
             result.n_images - target.stack.n_images
         )
         unlike = unlike_values([target.stack, *additions])
+        in_one_turn = one_turn_note([target.stack, *additions])
         now_complex = complex_data.real_among_complex([target.stack, *additions])
         self._replace_active_processed_stack(target, display, result, layers=layers)
         # Nothing stays selected: this stack was, and the next stack given
         # images got all of its layers.
         self.workspace.data_tree.clearSelection()
-        no_unit = f", which has no unit now: {unlike}" if unlike else ""
+        no_unit = f", which has no unit now: {unlike}" if unlike else in_one_turn
         self.statusBar().showMessage(
             f"{'Appended' if append else 'Inserted'} "
             f"{len(added_labels)} layer(s) in {target.name}{no_unit}.{now_complex}"
@@ -293,6 +298,7 @@ class StackEditingMixin:
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        turned = ""
         for target_id, layer_assignments in assignments.items():
             target = self.experiment.get(target_id)
             assert target is not None and target.stack is not None
@@ -301,8 +307,11 @@ class StackEditingMixin:
                 whole.data.dtype,
                 stack_item.stack.data.dtype,
             )
-            data = np.asarray(whole.data, dtype=dtype).copy()
-            layers = stack_item.stack.along(whole).data
+            present, incoming = on_one_turn([whole, stack_item.stack])
+            if one_turn_note([whole, stack_item.stack]):
+                turned = ", the angles in the range of each source"
+            data = np.asarray(present.data, dtype=dtype).copy()
+            layers = incoming.along(whole).data
             for source_layer, place in layer_assignments:
                 data[place] = layers[source_layer]
             # A new array of that type (complex layers into a real source):
@@ -354,7 +363,7 @@ class StackEditingMixin:
         self._sync_processing_target()
         self.statusBar().showMessage(
             f"Unpacked {stack_item.stack.n_images} layer(s) to "
-            f"{len(assignments)} source dataset(s)."
+            f"{len(assignments)} source dataset(s){turned}."
         )
 
     def _validated_unpack_assignments(

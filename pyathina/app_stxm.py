@@ -63,7 +63,7 @@ class STXMMixin:
             turned = reference.stack.along(target.stack, layers=not ev_in(units))
             in_order = np.arange(turned.n_images)
             order = in_order
-            if ev_in(units):
+            if ev_in(units) and turned.n_images > 1:  # (one image is for every layer)
                 order = match_i0_spectrum(order, turned.z_coords, units, target.stack, "I₀ stack", name=turned.axis_label("z")).astype(int)
             if np.array_equal(order, in_order):
                 values = turned.data

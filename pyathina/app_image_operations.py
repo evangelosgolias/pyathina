@@ -930,7 +930,7 @@ class ImageOperationsMixin:
         if (
             record.get("analysis_type") == "z_profile"
             and (record.get("source") or {}).get("item_id") == item.item_id
-            and np.size(values) == x.size == z.size > 1
+            and np.size(values) == x.size == z.size > 0
             and (x[-1] > x[0]) == (z[-1] > z[0])
         ):
             return np.asarray(values, dtype=np.float64).ravel()
@@ -1045,6 +1045,7 @@ class ImageOperationsMixin:
             return
         # Read here: the chunks may run in a worker thread.
         reference_for, every_chunk = self._partner_chunks(reference, item)
+        empty = EmptyLayers()
         try:
             layers = parse_reference_layers(text, reference.stack.n_images)
             # (By one of its own layers it is a real normalisation.)
@@ -1053,7 +1054,7 @@ class ImageOperationsMixin:
             result = self._per_chunk(
                 item,
                 lambda stack: normalize_stack_by_stack(
-                    stack, reference_for(stack), layers=layers
+                    stack, reference_for(stack), layers=layers, empty=empty
                 ),
             )
         except ValueError as exc:
@@ -1095,7 +1096,7 @@ class ImageOperationsMixin:
         )
         self.statusBar().showMessage(
             f"Normalised {item.name} by {reference.name} ({used}) as "
-            f"{saved.name}."
+            f"{saved.name}{empty.note()}{f' in {reference.name}' if empty.note() else ''}."
             f"{by_number_note(item.stack, reference.stack, (item.name, reference.name), layers=layers is None)}"
         )
 

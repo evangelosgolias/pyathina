@@ -218,7 +218,10 @@ processing:
   keeps the stored order);
 * a file that is there is replaced only after a question, and never one that
   data of the experiment were loaded from: for data from ``scan.tiff`` athina
-  suggests ``scan_export.tiff``;
+  suggests ``scan_export.tiff``. A picture and its JSON file go together: the
+  question for the picture is for both, and athina asks for a JSON file that
+  has lost its picture. When one of the two cannot be written, both stay as
+  they were;
 * complex datasets export the part their window shows (magnitude, real or
   imaginary part, or phase), which the metadata records; experiment files
   keep the complex values, and **Profile as TXT…** writes a complex curve's

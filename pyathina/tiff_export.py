@@ -3,9 +3,11 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
+import tempfile
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -49,12 +51,12 @@ def _metadata_value(value: Any) -> Any:
     return repr(value)
 
 
-def _put_in_place(beside: Path, target: Path) -> None:
-    """(Windows refuses it while anybody has the target open, a virus scanner
-    for a moment, say.)"""
+def _at_last(action: Callable[[], object]) -> None:
+    """(Windows refuses to move or delete a file while anybody has it open, a
+    virus scanner for a moment, say.)"""
     for attempt in range(6):
         try:
-            os.replace(beside, target)
+            action()
             return
         except PermissionError:
             if os.name != "nt" or attempt == 5:
@@ -62,33 +64,112 @@ def _put_in_place(beside: Path, target: Path) -> None:
         time.sleep(0.1)
 
 
+def _put_in_place(beside: Path, target: Path) -> None:
+    _at_last(lambda: os.replace(beside, target))
+
+
+class _Place:
+    """A file about to be replaced: ``beside`` is written, :meth:`put` gives it
+    the place of ``target``, and :meth:`take_back` undoes that, also half
+    done. What ``target`` held is whole in ``kept`` whenever that is there."""
+
+    def __init__(self, destination: Path) -> None:
+        self.destination = destination
+        self.target = Path(os.path.realpath(destination))  # of a link, the file it leads to
+        self.elsewhere: Path | None = None
+        self.is_new = False
+        if self.target.is_dir():
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(destination))
+        if self.target.exists() and not os.access(self.target, os.W_OK):
+            # Putting another file in its place would pass over its protection.
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(destination))
+        # With its endings, by which programs tell the kind of a file.
+        endings = "".join(self.target.suffixes[-2:])
+        self.beside = self.target.with_name(f".{uuid4().hex[:8]}{endings}")
+        self.kept = self.target.with_name(f".{uuid4().hex[:8]}{endings}")
+        if self.target.exists() and not can_make(self.beside):
+            # The new content goes into the old file, which stays whole until then.
+            self.elsewhere = Path(tempfile.mkdtemp())
+            self.beside, self.kept = self.elsewhere / self.beside.name, self.elsewhere / self.kept.name
+            self.beside.touch()
+
+    def put(self, *, keep: bool) -> None:
+        """``keep``: it may have to be taken back."""
+        if self.elsewhere is not None:
+            half = self.elsewhere / "half"
+            shutil.copyfile(self.target, half)
+            os.replace(half, self.kept)
+            shutil.copyfile(self.beside, self.target)
+            return
+        _keep_permissions(self.target, self.beside)
+        there = self.target.exists()
+        if keep and there:
+            _put_in_place(self.target, self.kept)
+        self.is_new = not there
+        _put_in_place(self.beside, self.target)
+
+    def take_back(self) -> None:
+        if self.kept.exists():
+            try:
+                (_put_in_place if self.elsewhere is None else shutil.copyfile)(self.kept, self.target)
+            except OSError as exc:  # a drive that is gone: the only good copy stays
+                raise OSError(exc.errno, f"{exc.strerror}; what it held is in {self.kept}", str(self.target)) from exc
+            self.kept.unlink(missing_ok=True)
+        elif self.is_new and not self.beside.exists():
+            _at_last(lambda: self.target.unlink(missing_ok=True))
+
+    def clear(self) -> None:
+        with suppress(OSError):  # its disk is gone: the error that is raised says so
+            self.beside.unlink(missing_ok=True)
+            if self.elsewhere is not None and not self.kept.exists():
+                shutil.rmtree(self.elsewhere)
+
+
 @contextmanager
-def replaced_when_whole(destination: Path) -> Iterator[Path]:
-    """A file to write beside ``destination``, which takes its place when it
-    is whole. When that fails (a full disk), the export that was there stays;
-    written straight over, it was lost."""
-    target = Path(os.path.realpath(destination))  # of a link, the file it leads to
-    if target.exists() and not os.access(target, os.W_OK):
-        # Putting another file in its place would pass over its protection.
-        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(destination))
-    # With its endings, by which programs tell the kind of a file.
-    beside = target.with_name(f".{uuid4().hex[:8]}{''.join(target.suffixes[-2:])}")
-    if target.exists() and not can_make(beside):
-        yield target
-        return
+def replaced_together(*destinations: Path) -> Iterator[list[Path]]:
+    """Files to write beside ``destinations``, which take their places, in this
+    order, when all are whole. When that fails (a full disk), all stay as they
+    were: written straight over, an export was lost, and a new picture stood
+    beside the metadata of the one before it."""
+    places: list[_Place] = []
     try:
-        yield beside
-        _keep_permissions(target, beside)
-        _put_in_place(beside, target)
+        for destination in destinations:
+            places.append(_Place(destination))
+        yield [place.beside for place in places]
+        for place in places:
+            place.put(keep=place is not places[-1])
     except BaseException as exc:
-        try:
-            beside.unlink(missing_ok=True)
-        except OSError:
-            pass  # its disk is gone: the error that is raised says so
+        for place in reversed(places):
+            try:
+                place.take_back()
+            except OSError as lost:
+                exc = lost
         if isinstance(exc, OSError) and exc.errno and exc.filename:
             # Of the file the user named, not of the hidden one beside it.
-            raise OSError(exc.errno, exc.strerror, str(destination)) from exc
+            hidden = {str(path): place.destination for place in places for path in (place.beside, place.kept, place.target)}
+            if len(destinations) == 1:
+                named = destinations[0]
+            elif len(places) < len(destinations):
+                named = destinations[len(places)]
+            else:
+                named = hidden.get(str(exc.filename))
+            if named is not None:
+                raise OSError(exc.errno, exc.strerror, str(named)) from exc
         raise
+    else:
+        for place in places:
+            with suppress(OSError):
+                _at_last(lambda: place.kept.unlink(missing_ok=True))
+    finally:
+        for place in places:
+            place.clear()
+
+
+@contextmanager
+def replaced_when_whole(destination: Path) -> Iterator[Path]:
+    """:func:`replaced_together` of one file."""
+    with replaced_together(destination) as (beside,):
+        yield beside
 
 
 def export_image_item_tiff(

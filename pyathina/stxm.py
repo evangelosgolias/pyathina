@@ -89,8 +89,10 @@ def _half_steps(layers: np.ndarray, is_energy: bool) -> np.ndarray:
     measured twice the median step is 0. In a scan that is no more than half
     its largest step, or the next layer of a fine one passed. Layers so near
     each other, or by a tenth of the mean step, are one energy as it was read
-    back; more of them in a row are a scan in fine steps
+    back (so is a single layer's); more of them in a row are a scan in fine steps
     (four fifths of its steps are no larger: some may be such pairs, or a gap)."""
+    if layers.size == 1:
+        return np.maximum(SAME_ENERGY * np.abs(layers), 1e-9)
     steps = np.abs(np.diff(layers))
     most, same = 0.5 * float(np.median(steps)), 0.0
     if is_energy:
@@ -130,8 +132,10 @@ def match_i0_spectrum(
     given = np.asarray(energies, dtype=np.float64).ravel()
     energies = given * scale
     layers = np.asarray(stack.z_coords, dtype=np.float64).ravel()
-    if energies.size != values.size or layers.size != values.size or layers.size < 2:
+    if energies.size != values.size or layers.size != values.size or not layers.size:
         return values
+    if layers.size == 1 and (ev_in(z_units) is None or not np.isfinite(layers[0])):
+        return values  # (two times, say, are never the same; or not known)
     unlike = unlike_energies(name, stack.axis_label("z"))
     if unlike is not None:  # equal numbers are other energies
         raise ValueError(
@@ -149,6 +153,11 @@ def match_i0_spectrum(
     turned = layers_turned_round(energies, z_units)
     if np.all(np.abs(energies[turned] - layers) <= allowed):
         return values[turned].copy()
+    if layers.size == 1:
+        raise ValueError(
+            f"The {what} is at {given[0]:.6g} {units}, the image at {layers[0]:.6g} {z_units}: "
+            "use one recorded at the image's energy."
+        )
     apart = int(np.argmax(np.abs(energies - layers)))
     raise ValueError(
         f"The {what} runs from {given[0]:.6g} to {given[-1]:.6g} "

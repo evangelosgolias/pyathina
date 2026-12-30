@@ -148,13 +148,20 @@ class _SetFit:
     axis_shift: float = 0.0
     # Whether its dataset holds other values than those fitted.
     changed: Callable[[], bool] | None = None
+    # Whether its energies were given another scale since.
+    rescaled: Callable[[], bool] | None = None
     # What stands against its normalization.
     normalizing: tuple[str, ...] = ()
     flat: bool = False  # normalized with a flat pre-edge level
     unit: str = ""  # of its energies
 
     def outdated(self) -> bool:
-        return self.result is not None and self.changed is not None and self.changed()
+        return self.result is not None and (
+            (self.changed is not None and self.changed()) or self.on_another_scale()
+        )
+
+    def on_another_scale(self) -> bool:
+        return self.rescaled is not None and self.rescaled()
 
     def moved(self, delta: float) -> _SetFit:
         """The same on energies moved by ``delta``."""
@@ -588,6 +595,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         # move it), or None and why: the main window sets them.
         self.dataset_id: str | None = None
         self.dataset_note = ""
+        # Tells whether its energies were given another scale since.
+        self.dataset_rescaled: Callable[[], bool] | None = None
         # The photon energy of the spectrum (its metadata), for Quantify.
         self.photon_energy = (
             float(photon_energy)
@@ -1195,6 +1204,19 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         its dataset's axis as it is now."""
         self.dataset_axis_shift = axis_shift
         self._dataset_base = self._dataset_axis_now()
+
+    def on_another_scale(self) -> bool:
+        """Whether the dataset's energies are no longer those of the spectrum
+        shown (what Calibrate moved them by does not count)."""
+        return self.dataset_rescaled is not None and self.dataset_rescaled()
+
+    def on_the_energies_of(self, other: PeakFitWindow) -> bool:
+        """Whether both spectra of one dataset are on the same energies: those
+        it has now, or those it had (but for what Calibrate moved it by)."""
+        if not self.on_another_scale() and not other.on_another_scale():
+            return True
+        own, others = (window._x_measured - window._dataset_base for window in (self, other))
+        return own.shape == others.shape and np.allclose(own, others, rtol=1e-9, atol=1e-6 * float(np.ptp(own)))
 
     def _dataset_axis_now(self) -> float:
         return self._axis_shift_of(self.dataset_id)
@@ -2198,7 +2220,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             raise ValueError(f"{spectrum.name}: the spectrum needs at least four points to fit.")
         self._take_names()
         self._leave_member()
-        stored = self._kept(spectrum.item_id)
+        stored = self._kept_to_start(spectrum.item_id)
         fit = stored.result if stored is not None else None
         # A fit of values the dataset no longer has: the start of a new one.
         outdated = stored is not None and stored.outdated()
@@ -2238,6 +2260,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._dataset_base = self._dataset_axis_now()  # its axis as it is now
         self.member_id = str(spectrum.item_id)
         self.set_bar.preferred_member = self.member_id  # another set with it starts there
+        self.dataset_rescaled = spectrum.rescaled
         self.watch_dataset(spectrum.changed)  # first: a fit shown again is kept with it
         self._restore(state)
         if outdated:
@@ -2270,6 +2293,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             flat=self._norm_flat,
             axis_shift=self._dataset_axis_now(),
             changed=self.dataset_changed,
+            rescaled=self.dataset_rescaled,
             normalizing=tuple((self._normalization or {}).get("remarks", ())),
             unit=self.energy_unit(),
         )
@@ -2280,9 +2304,21 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         shown is on the window's energies: they moved with them, and stay
         when the calibration is taken back in another window."""
         entry = self._set_fits.get(item_id)
-        if entry is None or item_id == self.member_id:
+        if entry is None or item_id == self.member_id or entry.on_another_scale():
             return entry
         return entry.moved(self._axis_shift_of(item_id) - entry.axis_shift)
+
+    def _kept_to_start(self, item_id: str) -> _SetFit | None:
+        """What is kept of a spectrum, to go on from. Nothing once its energies
+        were given another scale: a line at 1 eV would stand at 1 keV, or
+        binding energies on kinetic ones. The table says so."""
+        entry = self._kept(item_id)
+        if entry is None or not entry.on_another_scale():
+            return entry
+        self._set_fits[item_id] = _SetFit(
+            entry.name, None, "it was given other energies or other points after its fit" if entry.result else entry.error
+        )
+        return None
 
     def _keep_member_fit(self) -> None:
         """Remember the fit of the spectrum of the set shown (its last)."""
@@ -2337,9 +2373,9 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         def fit_one(item_id: str) -> None:
             nonlocal fitted
             name = spectrum_set.name_of(item_id)
-            stored = self._set_fits.get(item_id)
+            stored = self._set_fits.get(item_id) if item_id == shown else self._kept_to_start(item_id)
             offset = stored.offset if stored is not None else 0.0
-            error, changed, unit = "", None, self.energy_unit()
+            error, changed, rescaled, unit = "", None, None, self.energy_unit()
             normalizing = ()
             axis, regions = made_on
             model = start
@@ -2347,11 +2383,11 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             try:
                 if item_id == shown:
                     x, y = self._x, self._y
-                    offset, changed = self.spectrum_offset(), self.dataset_changed
+                    offset, changed, rescaled = self.spectrum_offset(), self.dataset_changed, self.dataset_rescaled
                     normalizing = tuple((self._normalization or {}).get("remarks", ()))
                 else:
                     spectrum = self.spectrum_source(item_id)
-                    name, changed = spectrum.name, spectrum.changed
+                    name, changed, rescaled = spectrum.name, spectrum.changed, spectrum.rescaled
                     unit = _energy_unit(spectrum.x_label)
                     # The model is on the energies of the spectrum shown: at
                     # 1 eV it took the line at 1 meV.
@@ -2375,7 +2411,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             except ValueError as exc:
                 result, error = None, str(exc)
             self._set_fits[item_id] = _SetFit(
-                name, result, error, offset, normalized, axis, regions, self._axis_shift_of(item_id), changed,
+                name, result, error, offset, normalized, axis, regions, self._axis_shift_of(item_id), changed, rescaled,
                 normalizing, self._norm_flat, unit,
             )
             reached.add(item_id)
@@ -2883,7 +2919,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
 
     def curves(self) -> list[tuple[str, np.ndarray, np.ndarray]]:
         """(name, x, y): the data, the fit, the background and each line
-        (on its background), at the data points in the fit range."""
+        (on its background), at the data points in the fit range. Each has a
+        name of its own: a component called "data" was not saved."""
         x_fit, y_fit = pf.in_range(self.model, self._x, self._y)
         if x_fit.size < 2:
             return []
@@ -2896,8 +2933,14 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             ("fit", x_fit, evaluation.total),
             ("background", x_fit, evaluation.background),
         ]
+        taken = {"data", "normalized", "fit", "background"}
         for name, _color, curve, _uid, _partner in evaluation.lines:
-            curves.append((name, x_fit, evaluation.background + curve))
+            label, count = name, 1
+            while label in taken:
+                count += 1
+                label = f"{name} ({count})"
+            taken.add(label)
+            curves.append((label, x_fit, evaluation.background + curve))
         return curves
 
     def export_csv(self, path) -> None:

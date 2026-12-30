@@ -61,7 +61,11 @@ Work through it in this order:
    edge steps the two levels count as exact, and the errors of the widths there
    are up to about twice too small. The text under the graph says which errors
    they are, when neighbouring residuals are alike, and, below 40 points, when
-   the scatter is clearly larger on the lines.
+   the scatter is clearly larger on the lines. A line narrower than about two
+   steps of the energies hangs on a single point, and one point does not show its
+   noise: from 40 points on, the text says that some ± can then be many times too
+   small (with fewer points they are for equal noise anyway). Measure such a line
+   with finer steps.
 6. Look at the **residuals** (data − fit): structure that stands out of the
    noise is a missing component, or a wrong background.
 
@@ -238,8 +242,12 @@ energy:
    lights several energies. Where the name of the axis does not say which
    energies it has (``Energy (eV)``, ``E − E_F (eV)``), the end of that range
    with clearly more intensity is the occupied side; where the two ends are
-   alike, the low end for ``E − E_F`` and the high one else. On a
-   kinetic-energy axis, type the energy the line should have.
+   alike, the low end for ``E − E_F`` and the high one else. A flat curve,
+   a straight line or noise has no edge, and nothing is shifted; nor is a step
+   one that lies at the end of the range or is wider than all of it. (Smoothed
+   noise, or a slightly bowed background, can still pass for one: look at the
+   width and the line below.)
+   On a kinetic-energy axis, type the energy the line should have.
 ``Line in the fit``
    The fitted line that should sit there (run the fit first).
 ``Shift``
@@ -273,14 +281,20 @@ its stack, so **Every spectrum of its dataset** is off for a fit of it. To
 move the stack, take that scale off first (**Set scale > Use source scale**)
 and open the fit again.
 
+The same holds for a fit that was open when its dataset was given other
+energies (**Change Scaling…**, ``SetScale``) or other points (``DeletePoints``
+at the start, where the others move up): it stays on the old ones, so it
+cannot move the dataset, and it is left where it is when the dataset is moved
+from another window. The status bar says so. Open the fit again.
+
 .. _calibrate-profile:
 
 Without a fit: **Process ▾ > Calibrate energy…**
    A Z profile or a saved spectrum on an energy axis opens the same dialog
    from its **Process ▾** menu. There is no fit there, so **Line in the
    data** lists the lines athina finds in the curve: one Voigt fitted to
-   the most prominent peak within ± 3 eV of each reference line of the
-   table (Au 4f7/2, Ag 3d5/2, Cu 2p3/2, C 1s), on a Shirley background, and
+   the most prominent peak whose centre is within ± 3 eV of each reference
+   line of the table (Au 4f7/2, Ag 3d5/2, Cu 2p3/2, C 1s), on a Shirley background, and
    the strongest peak of the curve. **Fermi edge** is fitted in the part of
    the curve the graph shows: zoom to the edge first. The shift moves the
    energy axis of the dataset (the image stack of the Z profile, or the

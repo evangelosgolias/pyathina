@@ -1660,9 +1660,9 @@ def rewrite(path: Path, change: Callable[[bytes], bytes]) -> bytes:
             return raw
         try:
             with replaced_when_whole(path) as beside:
-                if beside == Path(os.path.realpath(path)):
-                    # No other file can be made there. Written straight over the
-                    # old one, that would be lost when the disk is full.
+                if beside.parent != Path(os.path.realpath(path)).parent:
+                    # No other file can be made there, and the old one would be
+                    # written over while somebody else reads it.
                     raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
                 with open(beside, "wb") as handle:
                     handle.write(new)

@@ -88,6 +88,8 @@ class SetSpectrum:
     photon_energy: float | None = None
     # Whether its dataset holds other values by now.
     changed: Callable[[], bool] | None = None
+    # Whether its energies were given another scale by now.
+    rescaled: Callable[[], bool] | None = None
 
 
 def in_name_order(items: Iterable[ExperimentItem]) -> list[ExperimentItem]:

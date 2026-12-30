@@ -2563,7 +2563,9 @@ def load_stacks_from_files(
         return stack
     _validate_stack_axes(stacks)
 
-    data = np.concatenate([stack.data for stack in stacks], axis=0)
+    from pyathina.image_operations import joined_recorded_values, on_one_turn, one_turn_note, shared_value_attrs  # (it loads cv2)
+
+    data = np.concatenate([stack.data for stack in on_one_turn(stacks)], axis=0)
     z_values, z_label, z_units = _combined_z_axis(stacks)
     if z_units == "index":
         # Numbered layers: as of a TIFF file, every image after the missing
@@ -2584,8 +2586,6 @@ def load_stacks_from_files(
         "y": first.data_array.coords["y"].copy(deep=True),
         "x": first.data_array.coords["x"].copy(deep=True),
     }
-    from pyathina.image_operations import joined_recorded_values, shared_value_attrs  # (it loads cv2)
-
     metadata = {
         **shared_value_attrs(stacks)[0],
         "source_format": "multi_file_stack",
@@ -2597,6 +2597,7 @@ def load_stacks_from_files(
         )),
         "source_metadata": [dict(stack.data_array.attrs) for stack in stacks],
         "user_metadata": {},
+        **({IMPORT_NOTE_KEY: note.replace(", all angles", "the angles of all files are now")} if (note := one_turn_note(stacks)) else {}),
         # The start voltage, the exposure… of every layer, which go with it.
         **joined_recorded_values(stacks),
     }

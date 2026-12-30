@@ -37,6 +37,7 @@ from pyathina.figure_export import (
     FigureLayout,
     FigureSettings,
 )
+from pyathina.image_export import metadata_file
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings, kept_or_usual
 from pyathina.source_files import is_source_file
@@ -360,10 +361,13 @@ class DatasetImageExportDialog(QDialog):
             self.edit_path.setText(str(with_format_suffix(self._asked, suffix)))
 
     def accept(self) -> None:
-        if Path(self.edit_path.text().strip()).name and not may_export_to(
-            self, self.export_settings()[0], self._source_files, asked=self._asked
-        ):
-            return  # stays open, for another name
+        if Path(self.edit_path.text().strip()).name:
+            path, format_name, *_others = self.export_settings()
+            files = [path]
+            if format_name != "TIFF" and not is_there(path):
+                files.append(metadata_file(path))  # (with the picture there, it goes with that)
+            if not all(may_export_to(self, file, self._source_files, asked=self._asked) for file in files):
+                return  # stays open, for another name
         super().accept()
 
     def export_settings(self) -> tuple[Path, str, str, int]:

@@ -7,10 +7,127 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.81.7 — 30 December 2026
+-------------------------
+
+Corrections only, from six independent reviews: baselines, backgrounds, fits, energy calibration, field loops, stitched spectra, maps of
+angles, normalisation, exports and rotation. On Windows, a drift correction no longer takes minutes beside other programs.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **Baseline…**, the **Auto** tab: when the fit of a curve (gauss, lor, dblexp …) failed, the starting guess was subtracted and saved as if
+  it had been fitted, or spoiled the steps after it. A step that stops short now counts as far as it came. If the last one does, the
+  window says so and there is nothing to save. A curve with more parameters than there are different x values is not fitted.
+* **Baseline…**, the **Auto** tab, **Chebyshev** and **Chebyshev2** with few energies, some of them measured twice: one of many
+  curves came out, and a peak of 5 under a mask became 17. The order is limited by the number of different energies now, as in **poly**.
+* **Baseline…**, **arc hull** and **hull spline**, when the first or last energy was measured twice: the hull could stand on the higher
+  reading and cross the lower one, depending on their order. Without **Pre-smooth** it is below both now (above both, with
+  negative peaks).
+* **Background…**, **Shirley (data)** in **Peak fitting…** and in **Fit maps**: when the iteration ended with no area left between the data
+  and the background, a flat background came out as "converged", without the step. It says "not converged" now.
+* **Background…**, **Tougaard** with **Scale to endpoint**: when no scale B brings the background to the other end, the value in the greyed B
+  box was taken. The window says so now and there is nothing to save; **Peak fitting…** and **Fit maps** say that this background
+  is not to be trusted.
+* **Peak fitting…** with a background from the data and an **Edge average** so large that the two ends share points: the uncertainty of the
+  areas that these ends cause was wrong (12.5 % where it is 5 % in a test). Shared points count once now.
+* **Calibrate…** from a **Peak fitting…** window that was open while its dataset was given other energies (**Change Scaling…**, ``SetScale``)
+  or other points (``DeletePoints``): the shift was a number of the old axis. After eV became keV, 0.32 eV moved the dataset by 320 eV,
+  and on kinetic energies, or with the start and the end exchanged, it went the wrong way. Such a fit moves only itself now, and stays
+  where it is when the dataset is moved from another window. athina says so.
+* **Peak fitting…** on a set: coming back to a spectrum that was given other energies after its fit, the old line stood on the new
+  axis. **Save fit** gave a peak of 13.6 instead of 100 in a test, or nothing. That spectrum starts anew now, from the model of the
+  one shown before, and the table of results says why.
+* **Calibrate…** and **Calibrate energy…** with **Fermi edge** as the reference: a flat curve, a straight line, noise alone or a smooth
+  slope gave an edge, and a shift. A step has to stand out of the noise now, inside the range, and may not be wider than it.
+* **Calibrate energy…**: when a stronger peak lies just more than 3 eV from the reference line, and the energies are far apart, that peak
+  could be taken for the line (by 4.7 eV wrong in a test), and a line just inside could be missed. The centre of the fitted peak counts
+  now. A shoulder that cannot be told from the peak beside it gives no line.
+* **Save fit** in **Peak fitting…** left out a component with the name "data" without a word. The curve of a component whose name is
+  taken (data, normalized, fit, background, or that of another component) gets a number now, "data (2)", also in **Export**.
+* **Smooth…**, **Loess**, on a field loop: when the value (or the field) at the turn was missing (NaN), the two branches were averaged
+  into one there. Branches at −1 and +1 became 0.
+* **Apply to all** with **Loess**, first made on an energy scan: the field loops of the same set lost the difference of their
+  branches (−5 and +5 became 0). The axis of each spectrum decides now.
+* **Region mean** and **Region max** (also **Trace calcs** of the marquee): a point at the end of the region could be left out by rounding
+  (0.7 and 0.7000000000000001), more often with **Log X**. With the peak there, the maximum was 1 instead of 100.
+* **Expression** and **Normalise to profile…** with angles as w2, when w1 and w2 have different x values: at a point that both have, w2 could be
+  a full turn off, and ``w1 - w2`` of the same angles was −360° (−180° for axes) instead of 0.
+* **Expression**, **Normalise to profile…** and the mean of curves, when the x values of two curves differ only by rounding: the first or
+  last point could be without a value.
+* **Stitch Spectra…** and **Stitch Layers…**, matched by a factor or an offset, when values are missing (NaN) inside the windows: energies that
+  only one window had measured changed the factor. Two windows without a single common point were matched too, the signal became half as
+  strong in a test, and the sentence said that the overlaps agree. Only common points count now; fewer than eight are not matched, and athina
+  says so.
+* **Stitch Layers…** called an even detector uneven, and advised to correct it, when the start voltages were only a part of a pixel apart. The
+  correction was noise, and made the spectrum 18 times worse in a test. The curve has to be clearly more than its error now.
+* **Stitch Spectra…**, left open while a dataset was changed so that a missing value got an energy of its own: **Save Spectrum** saved the
+  result of before, with a number where nothing was measured.
+* **Stitch Spectra…** with **Join** at the middle of the overlap: when two spectra begin or end at the same energy, one of them could be left
+  out completely, depending on their order.
+* **Combine stacks → 4D**, **Make stack**, **Append**, **Insert** and files opened as one stack, with maps of angles of which one runs from
+  −180 to 180° and another from 0 to 360°: together they were taken for a phase that goes on, and **Average chunks** and **Average stack**
+  gave 0° for 179° and −179°, while the status bar said "circular means". All angles get the range of the first map now, and the status
+  bar says so (``MakeStack`` in the console prints it). Make such averages again.
+* **Make stack** from unwrapped phases: the stack did not know that they are unwrapped, and 0.3 and 5.9 rad averaged to 6.24 rad instead of
+  3.1 rad. An unwrapped phase joined with angles that wrap had one mean or the other, by the order of the datasets. The result has no unit
+  now, and the status bar says why.
+* **Centre histogram** of an image that has nearly everywhere the same value: one saturated pixel moved the whole image, by 160 counts in a
+  test.
+* **Normalise by stack** with the average of layers N1 to N2, and ``Normalise(w, ref, layers=(N1, N2))``: the average ignored that angles
+  wrap, and where one of the layers had no value at a pixel, the others alone were its average. It is the image of **Average stack** now:
+  empty there, and layers without any value are left out and named.
+* **Normalise by line**, and ``Normalise`` in the console, of a single image by a spectrum with a single energy: another energy (900 eV for
+  an image at 700 eV) was taken without a word. It is refused now, as for stacks.
+* ``area`` and ``faverage`` of a curve with several values at one x (a spectrum scanned up and down, or two regions that meet at one energy):
+  the area of two parts was not that of the whole, and a reversed curve had another area. In a scan up and down, and in one with
+  several readings at every energy, readings at one energy count as their mean now. In other curves they are a step: the first belongs to
+  the part before, the last to the part after.
+* **Export > Image/stack…** as PNG, JPEG and the like: when the JSON file with the metadata could not be written (a full disk), the new
+  picture stood beside the metadata of the old one. Both stay as they were now, and so do a notebook and its pictures exported as Markdown.
+* **Export > Image/stack…** and ``Export`` in the console wrote over a JSON file whose picture was no longer there, without a question.
+* Exports, figures and tables written over a file in a folder where no new file can be made: when that failed (a full disk), the old file
+  was lost. It keeps what it held now.
+* **Rotate image…** by 90° of an image whose x and y steps are very different: the pixels could come from a place up to a hundredth of the
+  larger step beside the one on the axis, 1.5 rows in a test. An image narrower than one step after the turn came out without any value;
+  it is one column now.
+* **From History**, **Check**: a time axis in seconds since 1970 could be 3 seconds off and still be called the same. Complex values of which
+  only the imaginary part is there were called the same with the opposite sign.
+* **t–z map**: its values were rounded to about seven digits, so a sum of 26 214 401 counts lost its last count. It has the numbers of the
+  **t profile** now.
+
+What is said better
+~~~~~~~~~~~~~~~~~~~
+
+* **Stitch Spectra…** and **Stitch Layers…** with **Correct small energy shifts**: when the correction moved a spectrum so far from
+  the next one that too few common points were left, a Python error stood in place of the result. The spectra are stitched now, and
+  the status says which parts are not matched to each other.
+* **Stitch Spectra…** says in orange where all spectra have a gap inside, and warns of different photon energies only when the ticked spectra
+  have them. The history of the saved spectrum agrees with the sentence now.
+* **Centre histogram** did not say that the histogram has two peaks for large images of more than 500 000 pixels with a fine pattern of
+  vertical stripes: it looked at every second column only.
+* **t profile** and **t–z map** with **Summed ROI intensity**: when more pixels have no value on some chunks or layers than on others,
+  the sum changes with their number. The text under the t profile and the status bar say so now, as the Z profile does.
+* **Peak fitting…** and the Fermi edge in **Calibrate…**: a line (or edge) narrower than about two steps of the energies hangs on a single
+  point, which does not show its noise. In counts the ± came out many times too small (3 times for a line of 1000 counts on 100, 10 times
+  for one of 10 000). The text under the graph says so now; the numbers are the same.
+* **Fit maps** counts a width that reached its limit also in pixels without values at the ends of the range, and no longer counts the
+  unused own width of a line that takes its widths from another line.
+* **Baseline…**, the **Manual** tab: after a fit that failed, the text and the saved record no longer call the curve fitted.
+
+What is faster
+~~~~~~~~~~~~~~
+
+* On Windows with numpy 2.6 a drift correction could take minutes in place of seconds while other programs were at work, on processors
+  without AVX-512. The results were right. The app to download has an older numpy, without this fault.
+
 1.81.6 — 29 December 2026
 -------------------------
 
-Corrections only, from two independent reviews: the console, the averages, tables in text files and Loess.
+Corrections only, from two independent reviews: the console, the averages, tables in text files and Loess. This version is
+not on PyPI; its corrections came there with 1.81.7.
 
 Check these results if you have used them
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

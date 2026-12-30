@@ -555,13 +555,14 @@ def data_background(model: FitModel, x, y) -> np.ndarray | None:
 def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, dict]:
     """:func:`data_background`, and how it was found: the details of
     :func:`xps_background.xps_background`, with ``end_error``, the error of
-    its two ends, each the mean of ``model.end_points`` points, and
-    ``moved_by_ends``, what each end does to it
-    (:func:`xps_background.moved_by_its_ends`)."""
+    its two ends, each the mean of ``model.end_points`` points,
+    ``moved_by_ends``, what the readings of each end do to it
+    (:func:`xps_background.moved_by_its_ends`), and ``shares_of_error``, the
+    error of their mean in ``end_error`` (1, unless the ends overlap)."""
     method = DATA_BACKGROUNDS.get(model.background)
     if method is None:
         return None, {}
-    from pyathina.xps_background import moved_by_its_ends, xps_background
+    from pyathina.xps_background import end_blocks, moved_by_its_ends, xps_background
 
     background, details = xps_background(
         x,
@@ -572,11 +573,11 @@ def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, d
         integrate_to_high_x=not model.binding_energy,
         ev_per_unit=model.ev_per_unit,
     )
-    details["end_error"] = noise_sigma(np.asarray(y)[np.argsort(x, kind="stable")]) / math.sqrt(
-        max(1, min(int(model.end_points), np.size(x)))
-    )
+    points = max(1, min(int(model.end_points), np.size(x)))
+    details["end_error"] = noise_sigma(np.asarray(y)[np.argsort(x, kind="stable")]) / math.sqrt(points)
     if np.all(np.isfinite(x)) and np.all(np.isfinite(y)):
         details["moved_by_ends"] = moved_by_its_ends(x, y, background, details, ev_per_unit=model.ev_per_unit)
+        details["shares_of_error"] = [math.sqrt(points / np.sum(block)) for block in end_blocks(np.size(x), points)]
     return np.asarray(background, dtype=np.float64), details
 
 
@@ -591,16 +592,18 @@ def area_uncertainty(details, felt, area) -> float:
     ends of a background from the data hang on noise (its ``details``, from
     :func:`data_background_details`). ``felt``: how much a change of the
     background at each point changes the area that the fit finds."""
-    first, last = details["moved_by_ends"]
-    error = float(details["end_error"]) * math.hypot(float(felt @ first), float(felt @ last))
+    error = float(details["end_error"]) * math.hypot(*(
+        share * float(felt @ moved) for share, moved in zip(details["shares_of_error"], details["moved_by_ends"])
+    ))
     return error / area if area > 0.0 else (math.inf if error > 0.0 else 0.0)
 
 
 def background_unsure(details: dict) -> bool:
     """Whether a background from the data (its ``details``) cannot be
-    trusted: the iteration did not converge, or the noise of the ends changes
-    the areas by more than a tenth."""
-    return not details.get("converged", True) or details.get("area_uncertainty", 0.0) > 0.1
+    trusted: the iteration did not converge, no scale brings it to its end, or
+    the noise of the ends changes the areas by more than a tenth."""
+    found = details.get("converged", True) and details.get("scaled", True)
+    return not found or details.get("area_uncertainty", 0.0) > 0.1
 
 
 # -------------------------------------------------------------------- fit
@@ -621,6 +624,7 @@ class FitResult:
     data_background: np.ndarray | None = None
     background_details: dict = field(default_factory=dict)
     uneven_errors: bool = False  # the errors count the noise at each point
+    on_single_points: bool = False  # and hang on a point that does not show it
 
     def errors_text(self) -> str:
         """What the ± of this fit are."""
@@ -638,6 +642,11 @@ class FitResult:
                 "The Shirley background of the data did not converge (a weak line, noisy ends): "
                 "choose Shirley, which is fitted with the peaks."
             )
+        elif not self.background_details.get("scaled", True):
+            said.append(
+                "The Tougaard background of the data cannot be brought to its other end, and is flat here: "
+                "choose Shirley, which is fitted with the peaks."
+            )
         elif background_unsure(self.background_details):
             share = self.background_details["area_uncertainty"]
             size = f"about ± {100.0 * share:.0f} %" if share < 1.0 else "more than their size"
@@ -651,12 +660,21 @@ class FitResult:
                 f"Edge average takes {ends} points at each end, and the fit range holds {self.points}: "
                 "the background runs through the lines."
             )
+        # (Before the next line: a strong line on one point leaves no residual.)
+        if self.on_single_points and self.rse > 1e-8 * float(np.ptp(self.y)):
+            said.append(ON_SINGLE_POINTS)
         if self.rse <= 1e-4 * float(np.ptp(self.y)):
             return said  # no noise to speak of (a calculated spectrum)
         if self.free_parameters or residuals_alike(self.x, self.residuals):
             height = np.abs(self.evaluation.total - self.evaluation.background)
             said += filter(None, [doubt_of_errors(self.x, self.residuals, height)])
         return said
+
+
+ON_SINGLE_POINTS = (
+    "Some values hang on a single point (a line narrower than two steps, or at the edge of the range?), "
+    "and one point does not show its noise: some ± can be many times too small."
+)
 
 
 def doubt_of_errors(x, residuals, height, *, larger: str = "on the lines than beside them") -> str:
@@ -782,11 +800,15 @@ def covariance_of(jacobian, variance: float) -> np.ndarray:
     return covariance
 
 
+_MOST_LEVERAGE = 0.9
+
+
 def uneven_covariance_of(jacobian, residuals) -> np.ndarray | None:
     """(JᵀJ)⁻¹ Jᵀ diag(e²/(1−h)²) J (JᵀJ)⁻¹: each residual e counts where it
     is (the noise of counts is larger on a strong line), h its leverage (a
     sandwich estimate, HC3: MacKinnon and White, J. Econometrics 29, 305 (1985)).
-    None below 40 points: fewer do not tell."""
+    None below 40 points: fewer do not tell. h counts as 0.9 at most
+    (:func:`on_single_points`)."""
     residuals = np.asarray(residuals, dtype=np.float64)
     if residuals.size < UNEVEN_FROM:
         return None
@@ -794,13 +816,23 @@ def uneven_covariance_of(jacobian, residuals) -> np.ndarray | None:
     covariance = np.full((size.size, size.size), np.nan)
     if not felt.size:
         return covariance
-    leverage = np.clip(np.sum(left[:, ~lost] ** 2, axis=1), 0.0, 0.9)
+    # 1 - h of a line on two or three points is so small that the whole formula
+    # gave up to 10 000 times what repeated measurements scatter.
+    leverage = np.clip(np.sum(left[:, ~lost] ** 2, axis=1), 0.0, _MOST_LEVERAGE)
     parts = (directions[~lost].T / values[~lost]) @ left[:, ~lost].T * (residuals / (1.0 - leverage))
     part = parts @ parts.T / np.outer(size[felt], size[felt])
     moved = np.any(np.abs(directions[lost]) > 1e-4, axis=0)
     part[moved, :] = part[:, moved] = np.nan
     covariance[np.ix_(felt, felt)] = part
     return covariance
+
+
+def on_single_points(jacobian) -> bool:
+    """Whether a value of the fit hangs on a single point (its leverage is
+    above 0.9), as with a line narrower than two steps: the fit runs through
+    that point, whatever its noise, which its residual then does not show."""
+    _size, felt, left, _values, _directions_, lost = _directions(jacobian)
+    return bool(felt.size and np.max(np.sum(left[:, ~lost] ** 2, axis=1)) > _MOST_LEVERAGE)
 
 
 def error_covariances(jacobian, residuals, variance: float) -> list[np.ndarray]:
@@ -866,7 +898,7 @@ def fit_model(
         return (evaluate(work, xs, fixed_background, curve=curve).total - ys) / unit
 
     evaluations = 1
-    uneven_errors = False
+    uneven_errors = single = False
     success = True
     message = "Nothing to fit: every parameter is fixed."
     if entries:
@@ -901,6 +933,7 @@ def fit_model(
         variance = 2.0 * float(result.cost) / dof
         covariances = error_covariances(result.jac, result.fun, variance)
         uneven_errors = len(covariances) > 1
+        single = uneven_errors and on_single_points(result.jac)
         if fixed_background is not None:
             felt = area_shares(xs) @ result.jac @ np.linalg.pinv(result.jac)
             curves = evaluate(work, xs, fixed_background).total - fixed_background
@@ -947,6 +980,7 @@ def fit_model(
         data_background=fixed_background,
         background_details=background_details,
         uneven_errors=uneven_errors,
+        on_single_points=single,
     )
 
 

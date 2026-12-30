@@ -2107,6 +2107,9 @@ class LiveProfilesMixin:
             y_label, statistic, export_name = "Mean value", "mean value", "mean_value"
         else:
             y_label, statistic, export_name = "Summed ROI intensity", "summed intensity", "summed_roi_intensity"
+            note = uneven_sum_note(pixels_of_layers(full.data[:, layer], mask), "chunk") if np.any(mask) else ""
+            if note:
+                statistic += f" ({note})"
         layer_text = format_axis_value(full.z_value(layer), full.axis_units("z"))
         metadata = analysis_metadata(
             "t_profile",

@@ -31,6 +31,7 @@ from pyathina.image_operations import (
     keep_shared_layer_values,
     mean_direction,
     period_record,
+    on_one_turn,
     shared_value_attrs,
     unlike_values,
 )
@@ -184,7 +185,7 @@ def combine_stacks(
                     f"'{first.name}' is in '{units}', '{stack.name}' in '{other}'."
                 )
     result = ImageStack.from_chunks(
-        stacks,
+        on_one_turn(stacks),
         name=name,
         t_values=t_values,
         t_units=t_units,
@@ -458,7 +459,7 @@ def tz_map(
 
     y_coord, x_coord = axis_of_image("t", "y", "chunk"), axis_of_image("z", "x", "layer")
     data_array = xr.DataArray(
-        image[np.newaxis].astype(np.float32),
+        image[np.newaxis],  # (as float32 a count more in a sum of millions was lost)
         dims=AXES_3D,
         coords={
             "z": xr.DataArray(np.array([0.0]), dims=("z",), attrs={"units": "index", "long_name": "layer"}),

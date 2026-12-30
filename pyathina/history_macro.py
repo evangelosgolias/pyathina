@@ -1865,8 +1865,8 @@ def compared(item: ExperimentItem, theirs, told: Callable[[], None] | None = Non
     # Rounding is of the size of a pixel's own value, or of a usual one (what
     # was subtracted there): not of one that was divided by nearly nothing.
     steps = [max(1, size // 128) if rows.size > 10**7 else 1 for size in rows.shape[1:]]
-    seen = np.abs(rows[(slice(None), *(slice(None, None, step) for step in steps))])
-    seen = seen[np.isfinite(seen) & (seen > 0)].astype(np.float64)
+    seen = np.abs(_finite(rows[(slice(None), *(slice(None, None, step) for step in steps))]))
+    seen = seen[seen > 0].astype(np.float64)
     typical = min(float(np.percentile(seen, 99)), 1e3 * float(np.median(seen))) if seen.size else 0.0
     gaps = beyond = 0
     largest = 0.0
@@ -1876,12 +1876,10 @@ def compared(item: ExperimentItem, theirs, told: Callable[[], None] | None = Non
         if np.array_equal(mine, its):
             continue
         mine, its = mine.astype(kind), its.astype(kind)
-        gaps += int(np.count_nonzero(np.isnan(mine) != np.isnan(its)))
-        with np.errstate(invalid="ignore"):
-            apart = np.abs(mine - its)
-        apart[mine == its] = 0.0  # (inf - inf)
+        gaps += int(np.count_nonzero((np.isnan(mine.real) != np.isnan(its.real)) | (np.isnan(mine.imag) != np.isnan(its.imag))))
+        apart = _apart(mine, its)
         largest = max(largest, float(np.nanmax(apart, initial=0.0)))
-        sizes = np.abs(np.where(np.isfinite(mine), mine, 0.0))
+        sizes = np.abs(_finite(mine))
         beyond += int(np.count_nonzero(apart > 1e-6 * np.maximum(sizes, typical)))
     if gaps:
         return False, f"Not the same: {gaps} pixels have a value in one of them only."
@@ -1890,10 +1888,8 @@ def compared(item: ExperimentItem, theirs, told: Callable[[], None] | None = Non
         # (As double: numpy puts no infinity beside whole numbers.)
         low = min(float(np.nanmin(row.real.astype(np.float64), initial=np.inf)) for row in rows)
         high = max(float(np.nanmax(row.real.astype(np.float64), initial=-np.inf)) for row in rows)
-        return False, (
-            f"Not the same: {beyond} of {one.size} values of {item.name} differ, by up to {largest:.3g} "
-            f"(they go from {low:.4g} to {high:.4g})."
-        )
+        reach = f" (they go from {low:.4g} to {high:.4g})" if low <= high else ""
+        return False, f"Not the same: {beyond} of {one.size} values of {item.name} differ, by up to {largest:.3g}{reach}."
     if axes:
         return False, f"The values are the same, the {axes} axis is another."
     if largest:
@@ -1901,14 +1897,40 @@ def compared(item: ExperimentItem, theirs, told: Callable[[], None] | None = Non
     return True, f"The same as {item.name}, in every value."
 
 
+def _finite(values: np.ndarray) -> np.ndarray:
+    """0 for what is not finite, in the real and the imaginary part each."""
+    if np.iscomplexobj(values):
+        return _finite(values.real) + 1j * _finite(values.imag)
+    return np.where(np.isfinite(values), values, 0)
+
+
+def _apart(mine: np.ndarray, its: np.ndarray) -> np.ndarray:
+    """How far the values lie apart; 0 where both have none. Real and imaginary
+    parts each: of values with one part missing the other can differ."""
+    if np.iscomplexobj(mine):
+        return np.hypot(_apart(mine.real, its.real), _apart(mine.imag, its.imag))
+    with np.errstate(invalid="ignore"):
+        apart = np.abs(mine - its)
+    apart[(mine == its) | np.isnan(apart)] = 0.0  # (inf - inf)
+    return apart
+
+
 def _axes_apart(ours, theirs) -> str:
-    """The first axis whose numbers differ (one image has no z to speak of)."""
+    """The first axis whose numbers differ (one image has no z to speak of):
+    by more than a thousandth of a step, or their own rounding."""
     for axis, other in zip(ours.dims, theirs.dims):
         if axis == "z" and ours.ndim > 1 and ours.sizes["z"] == 1:
             continue
         if axis in ours.coords and other in theirs.coords:
             here, there = (np.asarray(array.coords[name].values, dtype=np.float64) for array, name in ((ours, axis), (theirs, other)))
-            if not np.allclose(here, there, rtol=1e-9, atol=1e-9 * float(np.nanmax(np.abs(here), initial=0.0)), equal_nan=True):
+            known = here[np.isfinite(here)]
+            size = float(np.max(np.abs(known), initial=0.0))
+            steps = np.abs(np.diff(known))
+            steps = steps[steps > 0]
+            # (Of times in seconds since 1970, 1e-9 of their size is more than a step.)
+            allowed = min(2e-9 * size, 1e-3 * float(np.median(steps))) if steps.size else 1e-12 * size
+            allowed += 5e-15 * size  # numbers written with 15 digits
+            if not np.allclose(here, there, rtol=0.0, atol=allowed, equal_nan=True):
                 return str(axis)
     return ""
 

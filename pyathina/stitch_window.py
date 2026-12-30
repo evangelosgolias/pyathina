@@ -70,7 +70,8 @@ class StitchSource:
     title: str
     windows: list[st.Window]  # in eV
     axis: str  # "Kinetic Energy (eV)"
-    warnings: list[str] = field(default_factory=list)  # said in orange
+    # The photon energy of each window, where the lines move with it (else empty).
+    photon: list[float | None] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     record: dict = field(default_factory=dict)  # for the history: the line and its calibration
     keep: object = None  # what the caller needs to save the result
@@ -83,14 +84,22 @@ class StitchSource:
     def same_as(self, other: StitchSource | None) -> bool:
         return (
             other is not None
-            and (self.title, self.axis, self.warnings, self.notes, len(self.windows))
-            == (other.title, other.axis, other.warnings, other.notes, len(other.windows))
+            and (self.title, self.axis, self.photon, self.notes, len(self.windows))
+            == (other.title, other.axis, other.photon, other.notes, len(other.windows))
             and all(
                 one.name == two.name
                 and np.array_equal(one.energy, two.energy) and np.array_equal(one.values, two.values)
+                and np.array_equal(one.broken, two.broken)
                 for one, two in zip(self.windows, other.windows)
             )
         )
+
+    def warnings(self, used: list[int]) -> list[str]:
+        """What is said in orange of the windows that are used."""
+        if len({round(self.photon[k], 6) for k in used if self.photon and self.photon[k]}) < 2:
+            return []
+        which = "spectra" if self.windows[0].position is None else "layers"
+        return [f"The {which} have different photon energies: their lines are at different kinetic energies."]
 
 
 def places_before(ids: list, before: list) -> list[int | None]:
@@ -412,7 +421,7 @@ class StitchWindow(QMainWindow):
         self._fill_table()
         self._draw()
         good, said = st.agreement(self.result)
-        warnings, notes = self.source.warnings, list(self.source.notes)
+        warnings, notes = self.source.warnings(self.result.used), list(self.source.notes)
         first, rest = said[:1], said[1:]
         if good:
             notes = rest + notes
@@ -445,7 +454,8 @@ class StitchWindow(QMainWindow):
         state = result.shift_states[k]
         shift = "not found" if state == "not found" else with_error(result.shifts[k], result.shift_errors[k])
         note = {
-            "not found": "No line in its overlap shows clearly whether it is shifted: it was not moved.",
+            "not found": "No line in its overlap shows clearly whether it is shifted, or too few points would overlap "
+            "after it: it was not moved.",
             "none": "A line in its overlap shows that it needs no shift.",
         }.get(state, "")
         if k in result.unanchored:
@@ -547,6 +557,7 @@ class StitchWindow(QMainWindow):
                     entry["flat_overlap"] = f"only the {result.flat[k]} matched"
             windows.append(entry)
         good, said = st.agreement(result)
+        warnings = source.warnings(result.used)
         record = {
             "operation": "stitch_spectra",
             "match_by": st.MATCHES[result.match],
@@ -561,9 +572,9 @@ class StitchWindow(QMainWindow):
                 }
                 for one in result.overlaps
             ],
-            "without_a_warning": good,
+            "without_a_warning": good and not warnings,
             "remarks": [
-                *said, *source.warnings, *source.notes,
+                *said, *warnings, *source.notes,
                 *([SLOPE_NOTE] if self._from_a_line() and result.match != "nothing" else []),
             ],
             "interpolation": "none was needed: the windows have the same energies" if result.interpolated > 0.999 else (

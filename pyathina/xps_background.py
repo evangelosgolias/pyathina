@@ -161,16 +161,18 @@ def shirley_xps_background(
     converged = False
     step = float(left - right)
     span = abs(float(x_work[-1] - x_work[0]))
+    if abs(step) <= np.finfo(float).eps * max(abs(left), abs(right)):
+        step = 0.0  # both ends at one level: a flat background
     for iterations in range(1, max(1, int(max_iterations)) + 1):
         residual = y_work - background_shape - right
         integral = _cumulative_integral_to_end(x_work, residual)
         denominator = float(integral[0])
-        # No step, or no area under the line: a flat background.
         area_scale = span * float(np.max(np.abs(residual))) if residual.size else 0.0
-        if step == 0.0 or abs(denominator) <= np.finfo(float).eps * area_scale:
-            background_shape = np.zeros_like(background_shape)
+        if step == 0.0:
             converged = True
             break
+        if abs(denominator) <= np.finfo(float).eps * area_scale:
+            break  # no area to share the step out over: there is no such background
         scale = step / denominator
         next_shape = scale * integral
         # The change of the background relative to its step: the same for
@@ -244,6 +246,7 @@ def tougaard_xps_background(
         weight = max(weight, float(np.sum(np.abs(kernel * spacing[slc]))))
 
     effective_scale = float(scale)
+    scaled = True
     if auto_scale:
         anchor_index = 0 if integrate_to_high_x else region_y.size - 1
         denominator = float(shape[anchor_index])
@@ -252,9 +255,14 @@ def tougaard_xps_background(
         numerator = float((left if integrate_to_high_x else right) - endpoint)
         # Relative to the signal, whose unit is not known: below 1e-10 or so (a
         # current in A) the integral is smaller than any fixed limit.
-        limit = np.finfo(float).eps * weight * float(np.max(np.abs(region_y)))
-        if abs(denominator) > limit:
+        rounding = 4.0 * np.finfo(float).eps * float(np.max(np.abs(region_y)))
+        if abs(denominator) > weight * rounding:
             effective_scale = numerator / denominator
+        elif abs(numerator) > rounding or np.any(np.abs(shape) > weight * rounding):
+            # No scale brings it to this end (a flat signal needs none). The
+            # scale of the switched-off box was taken, whatever stood there.
+            effective_scale = 0.0
+            scaled = False
     background = endpoint + effective_scale * shape
     details = {
         "method": "tougaard",
@@ -266,27 +274,39 @@ def tougaard_xps_background(
         "c_d": float(c_d),
         "d": float(d),
         "auto_scale": bool(auto_scale),
+        "scaled": scaled,
         "integrate_to_high_x": bool(integrate_to_high_x),
     }
     return _interpolate_background(x_values, region_x, background), details
 
 
+def end_blocks(size: int, edge_points: int) -> list[np.ndarray]:
+    """The points (1, the others 0) of the first end and of the last, in the
+    order of x; where the two overlap, those of the first alone, of the last
+    alone and of both, so that no reading is in two of them."""
+    points = max(1, min(int(edge_points), size))
+    first = np.arange(size) < points
+    last = first[::-1]
+    return [block.astype(np.float64) for block in (first & ~last, last & ~first, first & last) if np.any(block)]
+
+
 def moved_by_its_ends(
     x_values, y_values, background, details: dict, *, ev_per_unit: float = 1.0
-) -> tuple[np.ndarray, np.ndarray]:
+) -> list[np.ndarray]:
     """How much a Shirley or Tougaard ``background`` (as :func:`xps_background`
     found it from the finite points, with its ``details``) moves at each point
-    when its first end (at the lowest x) or its last is 1 higher: exact for
-    small changes. Not the ends in proportion only: the line above the
-    background, from which it is found, changes as well."""
+    when the readings of its first end (at the lowest x) are 1 higher, and when
+    those of its last are (or of each of :func:`end_blocks`): exact for small
+    changes. Not the ends in proportion only: the line above the background,
+    from which it is found, changes as well."""
     order = np.argsort(np.asarray(x_values, dtype=np.float64), kind="stable")
     x = np.asarray(x_values, dtype=np.float64)[order]
     curve = np.asarray(background, dtype=np.float64)[order]
     above = np.asarray(y_values, dtype=np.float64)[order] - curve
-    # The points of an end ("edge_points" of them) move with it.
     points = min(int(details["edge_points"]), x.size)
-    at_first = (np.arange(x.size) < points).astype(np.float64)
-    at_last = at_first[::-1]
+    blocks = np.column_stack(end_blocks(x.size, points))
+    # What they do to the means of the two ends.
+    at_first, at_last = np.sum(blocks[:points], axis=0) / points, np.sum(blocks[-points:], axis=0) / points
     if details["method"] == "shirley":
         # B = last + (first - last) * I(y - B) / I0(y - B), I the integral up
         # to the last point, I0 the whole one: the equation of a change of B,
@@ -297,25 +317,22 @@ def moved_by_its_ends(
         ratio = float(curve[0] - curve[-1]) / whole if whole else 0.0
         with np.errstate(all="ignore"):
             half = ratio * halves
-            sources = np.column_stack([
-                areas, half * (at_first[:-1] + at_first[1:]), half * (at_last[:-1] + at_last[1:])
-            ])
-            moves = np.zeros((x.size, 3))
-            moves[-1, 2] = 1.0
+            sources = np.column_stack([areas, half[:, None] * (blocks[:-1] + blocks[1:])])
+            moves = np.zeros((x.size, sources.shape[1]))
+            moves[-1, 1:] = at_last
             for index in range(x.size - 2, -1, -1):
                 moves[index] = (moves[index + 1] * (1.0 - half[index]) + sources[index]) / (1.0 + half[index])
             line = moves[:, 0] / moves[0, 0]
-            first = moves[:, 1] + (1.0 - moves[0, 1]) * line
-            last = moves[:, 2] - moves[0, 2] * line
+            moved = moves[:, 1:] + np.outer(line, at_first - moves[0, 1:])
     else:
         energies = x * float(ev_per_unit)
         # B = near + (far - near) * S(y - near) / S(y - near) at the far end.
         to_high = bool(details["integrate_to_high_x"])
         near, far = (-1, 0) if to_high else (0, -1)
-        summed = np.column_stack([
-            above + curve - curve[near], at_first if to_high else at_last, (at_last if to_high else at_first) - 1.0
-        ]) * np.abs(np.gradient(energies))[:, None]
-        sums = np.empty((x.size, 3))
+        at_near, at_far = (at_last, at_first) if to_high else (at_first, at_last)
+        summed = np.column_stack([above + curve - curve[near], blocks - at_near])
+        summed *= np.abs(np.gradient(energies))[:, None]
+        sums = np.empty(summed.shape)
         # The kernel of some points at a time: of all at once it is 14 GB
         # with 24 000 points.
         rows = max(1, 250_000 // x.size)
@@ -325,18 +342,14 @@ def moved_by_its_ends(
             with np.errstate(all="ignore"):
                 kernel = transfer / ((details["c"] + details["c_d"] * transfer**2) ** 2 + details["d"] * transfer**2)
             sums[start:start + rows] = kernel @ summed
-        shape, from_far, from_near = sums.T
         with np.errstate(all="ignore"):
-            line = shape / shape[far]
-            of_far = line + float(details["scale"]) * (from_far - line * from_far[far])
-            of_near = 1.0 - line + float(details["scale"]) * (from_near - line * from_near[far])
-        first, last = (of_far, of_near) if to_high else (of_near, of_far)
-    if not (np.all(np.isfinite(first)) and np.all(np.isfinite(last))):
+            line = sums[:, 0] / sums[far, 0]
+            moved = at_near + np.outer(line, at_far - at_near)
+            moved += float(details["scale"]) * (sums[:, 1:] - np.outer(line, sums[far, 1:]))
+    if not np.all(np.isfinite(moved)):
         # Nothing above the background: a straight line between the ends.
-        first = np.linspace(1.0, 0.0, x.size)
-        last = 1.0 - first
-    back = np.argsort(order, kind="stable")
-    return first[back], last[back]
+        moved = at_last + np.outer(np.linspace(1.0, 0.0, x.size), at_first - at_last)
+    return list(moved[np.argsort(order, kind="stable")].T)
 
 
 def xps_background(
@@ -677,6 +690,11 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
                 auto_scale=bool(self.chk_tougaard_auto_scale.isChecked()),
                 ev_per_unit=ev_per_unit(self._x_label),
             )
+            if not details.get("scaled", True):
+                raise ValueError(
+                    "Tougaard: no scale B brings this background to the other end "
+                    "(untick Scale to endpoint and give B, or take another range)."
+                )
         except ValueError as exc:
             # Not the background of the region before: Subtract saved it.
             self._details = {}

@@ -37,6 +37,10 @@ REFERENCE_LINES = (("Au", "4f7/2"), ("Ag", "3d5/2"), ("Cu", "2p3/2"), ("C", "1s"
 _FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
 # How far from its reference energy a line of a curve is looked for (eV).
 SEARCH_EV = 3.0
+# How much better an edge must describe a curve than a sloping line, in standard
+# deviations of its noise. (Noise alone reaches 4 in 4 of 100 curves of 12
+# points, in 1 of 100 of 30, and in none of 400 of 80 or more.)
+_EDGE_OVER_NOISE = 4.0
 # The name of the strongest peak of a curve among its lines.
 STRONGEST = "Strongest peak"
 # Words in the name of an energy axis, in English, German, Swedish and Greek
@@ -252,6 +256,7 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
     edge = float(even[steepest])
     span = float(xs[-1] - xs[0])
     step = float(np.median(np.diff(once)))
+    no_edge = "No Fermi edge found: the curve has no step there that stands out of its noise."
     tenth = max(xs.size // 10, 2)
     low_side, high_side = float(np.mean(ys[:tenth])), float(np.mean(ys[-tenth:]))
     occupied, empty = (high_side, low_side) if binding_energy else (low_side, high_side)
@@ -278,6 +283,14 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
         raise ValueError(f"The Fermi edge could not be fitted: {result.message}")
     dof = max(xs.size - start.size, 1)
     variance = 2.0 * float(result.cost) / dof
+    # An edge has to say more than a sloping line does. (On a flat curve, or
+    # noise alone, the fit put one somewhere, which the energies were moved by.)
+    level = np.max(np.abs(ys), initial=0.0)
+    line = np.polynomial.Polynomial.fit(xs, ys / unit, 1)
+    without = float(np.sum((ys / unit - line(xs)) ** 2))
+    rounding = xs.size * (1e-12 * level / unit) ** 2
+    if without - 2.0 * float(result.cost) <= max(_EDGE_OVER_NOISE**2 * variance, rounding):
+        raise ValueError(no_edge)
     try:
         # As in Peak fitting: from 40 points on, the noise at each point (that
         # of counts is larger on the occupied side), where that is more.
@@ -286,6 +299,10 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
     except ValueError:
         error = None
     position, sigma, height, tilt, base = (float(v) for v in result.x * units)
+    # A smooth slope, as of a background, has its steepest place at an end, or
+    # is a "step" wider than all of the curve.
+    if not once[1] <= position <= once[-2] or sigma * _FWHM_PER_SIGMA > span:
+        raise ValueError(no_edge)
     full = base + (height + tilt * (x - position)) * _step(
         x, position, sigma, binding_energy=binding_energy
     )
@@ -296,6 +313,8 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
         doubt = pf.doubt_of_errors(
             xs, result.fun, step_height, larger="on the occupied side of the edge than in the dark beyond it"
         )
+        if len(found) > 1 and pf.on_single_points(result.jac):
+            doubt = f"{doubt} {pf.ON_SINGLE_POINTS}".strip()
     return FermiEdge(position, error, sigma * _FWHM_PER_SIGMA, full, doubt)
 
 
@@ -352,28 +371,40 @@ def find_line(
         raise ValueError("The curve needs at least five points to find a peak.")
     smooth = pf.smooth3(mean)
     peaks, properties = find_peaks(smooth, prominence=0.0)
-    if near is not None:
-        near = float(near)
-        inside = np.abs(once[peaks] - near) <= float(search)
-        peaks = peaks[inside]
-        prominences = properties["prominences"][inside]
-        where = f"within ± {float(search):g} eV of {near:.2f} eV"
-    else:
-        prominences = properties["prominences"]
-        where = "in the curve"
+    prominences = properties["prominences"]
+    where = "in the curve" if near is None else f"within ± {float(search):g} eV of {float(near):.2f} eV"
     # Not a peak of the noise (those stay below about 4.5 σ): σ from the
     # point-to-point steps.
     noise = 1.4826 * float(np.median(np.abs(np.diff(mean)))) / math.sqrt(2.0)
     strong = prominences > 6.0 * noise
     peaks, prominences = peaks[strong], prominences[strong]
-    if not peaks.size:
-        raise ValueError(f"No peak {where}.")
-    top = int(peaks[int(np.argmax(prominences))])
-    _widths, _heights, left, right = peak_widths(smooth, [top], rel_height=0.5)
-    indices = np.arange(once.size, dtype=np.float64)
-    step = float(np.median(np.diff(once)))
-    fwhm = float(np.interp(right[0], indices, once) - np.interp(left[0], indices, once))
-    fwhm = max(fwhm, 3.0 * step)
+    if peaks.size:
+        _widths, _heights, left, right = peak_widths(smooth, peaks, rel_height=0.5)
+        indices = np.arange(once.size, dtype=np.float64)
+        widths = np.interp(right, indices, once) - np.interp(left, indices, once)
+        widths = np.maximum(widths, 3.0 * float(np.median(np.diff(once))))
+    for place in np.argsort(-prominences, kind="stable"):
+        top, fwhm = int(peaks[place]), float(widths[place])
+        # The centre says whether a peak is in the search range. Its highest
+        # point can be on the other side of the end: up to half its width.
+        apart = 0.0 if near is None else abs(float(once[top]) - float(near)) - float(search)
+        if apart > fwhm / 2.0:
+            continue
+        try:
+            line = _line_at(xs, ys, once, smooth, top, fwhm, float(prominences[place]), binding_energy)
+        except ValueError:
+            if apart > 0.0:
+                continue
+            raise
+        if near is None or abs(line.position - float(near)) <= float(search):
+            return line
+    raise ValueError(f"No peak {where}.")
+
+
+def _line_at(
+    xs, ys, once, smooth, top: int, fwhm: float, prominence: float, binding_energy: bool | None
+) -> FoundLine:
+    """The line whose highest point is ``once[top]``, fitted (find_line)."""
     center = float(once[top])
     low, high = center - 1.5 * fwhm, center + 1.5 * fwhm
     if np.count_nonzero((once >= low) & (once <= high)) < 7:  # at least seven energies
@@ -393,7 +424,7 @@ def find_line(
         pf.Component(
             name="line", shape="voigt",
             position=pf.Parameter(center),
-            height=pf.Parameter(max(float(smooth[top]) - base, float(prominences.max()) / 2.0)),
+            height=pf.Parameter(max(float(smooth[top]) - base, prominence / 2.0)),
             fwhm_g=pf.Parameter(0.9 * fwhm), fwhm_l=pf.Parameter(0.15 * fwhm),
         )
     )
@@ -405,7 +436,8 @@ def find_line(
         raise ValueError(f"The peak at {center:.2f} eV could not be fitted: {exc}") from exc
     line = result.model.components[0]
     position = float(line.position.value)
-    if not (math.isfinite(position) and low <= position <= high) or line.height.value <= 0:
+    # (That of a shoulder slides toward the line beside it, to where none is.)
+    if not abs(position - center) <= fwhm / 2.0 or line.height.value <= 0:
         raise ValueError(f"The peak at {center:.2f} eV could not be fitted.")
     error = line.position.error
     error = float(error) if error is not None and math.isfinite(error) else None

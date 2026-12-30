@@ -587,6 +587,8 @@ def aligned_profile_values(
     x = np.asarray(x, dtype=np.float64)
     profile_x = np.asarray(profile_x, dtype=np.float64)
     profile_y = np.asarray(profile_y, dtype=np.float64)
+    # (The last point of w2, 1e-16 short of w1's, left that without a value.)
+    x = on_same_points(x, profile_x)
     if profile_x.shape == x.shape and np.array_equal(profile_x, x, equal_nan=True):
         return profile_y.copy()
     if not energies and there_and_back(profile_x):
@@ -621,11 +623,12 @@ def aligned_profile_values(
         values = np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
     if source_x.size < 2:
         return values
-    # Only where the two neighbours are on both sides of the fold.
+    # Only between two neighbours on both sides of the fold: at a point of w2
+    # its value stays (-180° came out as 180°, and w1 - w2 as 360°).
     after = np.clip(np.searchsorted(source_x, x), 1, source_x.size - 1)
     low, high = source_y[after - 1], source_y[after]
-    over = np.isfinite(values) & (np.abs(high - low) > 0.5 * period)
     share = (x - source_x[after - 1]) / (source_x[after] - source_x[after - 1])
+    over = np.isfinite(values) & (np.abs(high - low) > 0.5 * period) & (share > 0.0) & (share < 1.0)
     turned = low + share * (high - low - np.sign(high - low) * period)
     if positive:
         turned = np.mod(turned, period)
@@ -649,10 +652,23 @@ def mean_of_curves(values: np.ndarray, period: float | None = None) -> np.ndarra
     )
 
 
+def _range_on_curve(ends, x, log_x: bool) -> tuple[float, float]:
+    """The x values between which a range drawn on the graph lies. An end on
+    a point, up to rounding, is that point: a region from 0.3 to 0.7 left out
+    the peak at 0.7000000000000001. Found where the graph has them, on a log
+    axis at their log10."""
+    x = np.unique(x[np.isfinite(x) & ((x > 0.0) | (not log_x))])
+    places = np.array([to_view(value, log_x) for value in x])
+    low, high = (
+        float(x[np.searchsorted(places, end)]) if end in places else from_view(end, log_x)
+        for end in on_same_points(np.sort(np.asarray(ends, dtype=np.float64)), places)
+    )
+    return low, high
+
+
 def on_same_points(x, own_x) -> np.ndarray:
-    """``x``, converted from another unit, exactly at the values of ``own_x``
-    it equals up to rounding: the last point of w2 came out 1e-16 short of
-    w1's, whose value was NaN then (aligned_profile_values)."""
+    """``x`` exactly at the values of ``own_x`` it equals up to rounding, as
+    after a change of unit, or 0.7 beside 7 * 0.1."""
     points = np.unique(own_x[np.isfinite(own_x)])
     if points.size == 0:
         return x
@@ -667,6 +683,8 @@ def on_same_points(x, own_x) -> np.ndarray:
     steps = np.concatenate((np.diff(points), np.diff(np.unique(x[np.isfinite(x)]))))
     steps = steps[steps > 4.0 * last_digits]
     rounding = np.clip(1e-3 * steps.min(), last_digits, 1e-9 * largest) if steps.size else last_digits
+    # Over 15 decades these are more than the steps at the small end.
+    rounding = np.where(high > low, np.minimum(rounding, 0.01 * (high - low)), rounding)
     return np.where(np.abs(nearest - x) <= rounding, nearest, x)
 
 
@@ -678,6 +696,27 @@ def _middle(values: np.ndarray):
         return np.median(values)
     far = np.array([np.hypot(*(values - one).T).sum() for one in values])
     return values[far <= far.min() + 1e-9 * len(values)].mean(axis=0)
+
+
+def _along_path(x: np.ndarray) -> np.ndarray:
+    """How far a field loop has gone at each of its points, also at those
+    whose signal is missing: without that at the turn, its two sides were at
+    one place. Where the fields of the turn itself are missing, it went on by
+    the steps beside them."""
+    known = np.flatnonzero(np.isfinite(x))
+    steps, readings = np.diff(x[known]), np.diff(known)
+    lengths = np.abs(steps)
+    moved = np.flatnonzero(steps)
+    turns = [end for _start, end in _runs(x[known])[:-1]]
+    for gap in np.flatnonzero(readings > 1):
+        beside = np.r_[moved[moved < gap][-1:], moved[moved > gap][:1]]
+        # (At the turn: beside its first point, or with only that field between.)
+        if beside.size and any(gap >= turn - 1 and not np.any(steps[turn:gap]) for turn in turns):
+            usual = np.mean(lengths[beside] / readings[beside])
+            lengths[gap] = max(lengths[gap], readings[gap] * usual)
+    path = np.full(x.shape, np.nan)
+    path[known] = np.r_[0.0, np.cumsum(lengths)]
+    return path
 
 
 def _loess_smooth(
@@ -705,8 +744,7 @@ def _loess_smooth(
         # The branches of a field loop are no neighbours: along its path.
         # (They were averaged into one line without hysteresis.) A spectrum
         # scanned up and down has none.
-        x = x.copy()
-        x[finite] = np.cumsum(np.abs(np.diff(x[finite], prepend=x[finite][0])))
+        x = _along_path(x)
     order = np.argsort(x[finite])
     finite_indices = np.flatnonzero(finite)[order]
     xs = x[finite_indices]
@@ -1040,9 +1078,10 @@ def repeat_operation(
         raise ValueError("The spectrum is empty or its x and y differ in length.")
     kind = operation.get("kind")
     if kind == "smoothing":
+        # By its own axis: a field loop beside an energy scan has branches.
+        energies = bool(operation.get("energies")) if x_label is None else over_energies(x_label)
         result, details = smooth_profile(
-            x, y, **_smoothing_arguments(operation["parameters"]), energies=bool(operation.get("energies")),
-            angle_period=angle_period,
+            x, y, **_smoothing_arguments(operation["parameters"]), energies=energies, angle_period=angle_period
         )
         return result, "smooth_" + str(details.get("algorithm", "profile")), details
     if kind == "whole_line_mean":
@@ -1063,9 +1102,7 @@ def repeat_operation(
         }
     if kind == "region":
         low, high = _region_on(operation, x_label)
-        ends = np.array([low, high])
-        if [low, high] != sorted(operation["region"]):
-            ends = on_same_points(ends, x)  # from another unit
+        ends = on_same_points(np.array([low, high]), x)
         mask = (x >= ends[0]) & (x <= ends[1]) & np.isfinite(y)
         if not np.any(mask):
             raise ValueError(f"It has no data between {low:.6g} and {high:.6g}.")
@@ -1506,8 +1543,8 @@ class ProfileOperationsBar(QWidget):
         if self._region is None or data_provider is None or plot_widget is not self._region_plot_widget:
             return False
         log_x = log_axes(plot_widget.getPlotItem())[0]
-        low, high = sorted(from_view(value, log_x) for value in self._region.getRegion())
         x = np.asarray(data_provider()[0], dtype=np.float64)
+        low, high = _range_on_curve(self._region.getRegion(), x, log_x)
         return bool(np.any((x >= low) & (x <= high)))
 
     def _profile_data(self):
@@ -1826,7 +1863,7 @@ class ProfileOperationsBar(QWidget):
         if self._refuse_other_x(self._region_plot_widget):
             return
         log_x = log_axes(self._region_plot_widget.getPlotItem())[0]
-        low, high = sorted(from_view(value, log_x) for value in self._region.getRegion())
+        low, high = _range_on_curve(self._region.getRegion(), self._profile_data()[0], log_x)
         statistic = self._pending_normalization
         if self.normalize_in_range(statistic, low, high):
             self.cancel_region_operation()
@@ -1853,7 +1890,7 @@ class ProfileOperationsBar(QWidget):
                 bar = getattr(plot_widget, "_trace_calcs_bar", None)
                 if bar is not None and not (in_region and bar._refuse_other_x(plot_widget)):
                     log_x = log_axes(plot_widget.getPlotItem())[0]
-                    method(bar, *sorted(from_view(x, log_x) for x in (rect.left(), rect.right())))
+                    method(bar, *_range_on_curve((rect.left(), rect.right()), bar._profile_data()[0], log_x))
             return callback
 
         for text, method in (

@@ -10,12 +10,12 @@ import numpy as np
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from pyathina import chunks as chunk_ops, complex_data
-from pyathina.analysis import source_metadata
+from pyathina.analysis import pixels_of_layers, source_metadata, uneven_sum_note
 from pyathina.cursors import wait_cursor
 from pyathina.drawing import saved_records
 from pyathina.experiment import ExperimentItem
 from pyathina.image_frame import image_frame_record
-from pyathina.image_operations import circular_mean_record, unlike_values
+from pyathina.image_operations import circular_mean_record, one_turn_note, unlike_values
 from pyathina.models import runs_one_way
 from pyathina.operation_dialogs import CombineChunksDialog
 from pyathina.source_files import remember_raw_files
@@ -260,13 +260,13 @@ class ChunksMixin:
             function_name="reduce_chunks",
             statistic=how,
             chunks="all",
-            **(circular_mean_record(item.stack) if how == "mean" else {}),
+            **(circular_mean_record(item.full_stack) if how == "mean" else {}),
         )
         suffix = "tavg" if how == "mean" else "tsum"
         saved = self._save_derived_image(
             result, name=f"{item.name}_{suffix}", kind=title.lower()
         )
-        angles = self._angles_note(item.stack) if how == "mean" else ""
+        angles = self._angles_note(item.full_stack) if how == "mean" else ""
         self.statusBar().showMessage(f"{title} of {item.name} as {saved.name}{angles}.")
 
     def _selection_region(
@@ -308,6 +308,8 @@ class ChunksMixin:
         part = self._shown_part(item, display)
         try:
             result = chunk_ops.tz_map(item.full_stack, mask, statistic=mode, part=part)
+            pixels = (pixels for chunk in item.full_stack.data for pixels in pixels_of_layers(chunk, mask))
+            note = uneven_sum_note(pixels, "layer and chunk") if mode == "sum" else ""
         finally:
             QApplication.restoreOverrideCursor()
         self._record_image_operation(
@@ -318,6 +320,7 @@ class ChunksMixin:
             statistic=mode,
             region=geometry_metadata,
             chunks="all",
+            **({"missing_pixels": note} if note else {}),
             **self._part_details(item, display),
         )
         saved = self._save_derived_image(
@@ -333,7 +336,8 @@ class ChunksMixin:
             )
             if not runs_one_way(coords)
         )
-        self.statusBar().showMessage(f"t–z map of {item.name} as {saved.name}{numbered}.")
+        missing = f"; {note}" if note else ""
+        self.statusBar().showMessage(f"t–z map of {item.name} as {saved.name}{numbered}{missing}.")
 
     def combine_stacks_to_4d(self, item_ids) -> None:
         """Data Browser ▸ Combine into 4D… / 4D data processing ▸ Combine
@@ -406,7 +410,8 @@ class ChunksMixin:
         unlike = unlike_values([item.stack for item in items])
         no_unit = f", without a unit: {unlike}" if unlike else ""
         self.statusBar().showMessage(
-            f"Combined {count} stacks into the 4D dataset {saved.name}{axes}{no_unit}."
+            f"Combined {count} stacks into the 4D dataset {saved.name}{axes}{no_unit}"
+            f"{one_turn_note([item.stack for item in items])}."
             f"{complex_data.real_among_complex([item.stack for item in items])}"
         )
 

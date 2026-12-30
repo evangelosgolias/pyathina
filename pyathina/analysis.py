@@ -396,9 +396,9 @@ def area_profile(data, mask, statistic: str = "mean", *, period: float | None = 
     return np.concatenate([area_statistic(part, statistic, period=period) for part in parts])
 
 
-def uneven_sum_note(values) -> str:
+def uneven_sum_note(values, each: str = "layer") -> str:
     """A word where a sum over the last axis (an area's pixels) leaves out
-    pixels without a value, more on some layers than on others: it then
+    pixels without a value, more on some layers (``each``) than on others: it then
     changes with their number too. Layers without any value are gaps.
     (``values`` may come in parts, as from :func:`pixels_of_layers`.)"""
     missing = np.hstack([np.isnan(part).mean(axis=-1) for part in values])
@@ -407,7 +407,7 @@ def uneven_sum_note(values) -> str:
         return ""
     return (
         f"up to {100.0 * missing.max():.3g} % of the pixels have no value, "
-        "not alike on every layer, and are missing from the sum"
+        f"not alike on every {each}, and are missing from the sum"
     )
 
 

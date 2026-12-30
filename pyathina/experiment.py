@@ -1162,8 +1162,13 @@ class Experiment:
                         f"'{item.name}' in '{item.stack.axis_units(axis)}'."
                     )
 
+        from pyathina.image_frame import image_frame_record
+        from pyathina.image_operations import (
+            DRIFT_KEYS, DRIFT_NOT_KNOWN, _names_fov_rotation, joined_recorded_values, on_one_turn, shared_value_attrs,
+        )
+
         data = np.concatenate(
-            [item.stack.along(first.stack).data for item in selected if item.stack is not None],
+            [stack.along(first.stack).data for stack in on_one_turn([item.stack for item in selected])],
             axis=0,
         )
         z_coords, z_attrs = self._combined_stack_z_axis(selected)
@@ -1174,11 +1179,6 @@ class Experiment:
         }
         stacked_images: list[str] = []
         stacked_sources: list[dict] = []
-        from pyathina.image_frame import image_frame_record
-        from pyathina.image_operations import (
-            DRIFT_KEYS, DRIFT_NOT_KNOWN, _names_fov_rotation, joined_recorded_values, shared_value_attrs,
-        )
-
         for item in selected:
             assert item.stack is not None
             labels, sources = self.layer_provenance(item.item_id)

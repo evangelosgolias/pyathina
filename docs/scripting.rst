@@ -376,6 +376,9 @@ values.
 * Where x goes up and down again, as in a field loop, there are several values
   at one x: ``w(x)``, ``x2pnt``, ``area``, ``faverage`` and ``interp`` say so
   and give none. Take one branch first: ``Duplicate/R=[0,20] loop, up``.
+  A spectrum scanned up and down, or with several readings at every energy, is
+  one curve for ``area`` and ``faverage``: readings at one energy count as
+  their mean. In other curves two values at one x are a step.
 * ``w = {1,2,3}`` sets the values and size from a list (``{{…},{…}}`` gives
   columns); ``w[5] = {5,6,7}`` and ``w[][1] = {…}`` add rows or columns when
   needed. ``dest[indexWave] = expr`` and ``dest[indexWave] = {valueWave}``

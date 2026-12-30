@@ -51,7 +51,8 @@ Sorting
 ``Make stack``
    Combines compatible selected images into a stack. It keeps the unit of
    their values when all of them have the same one. Unlike ones (degrees with
-   radians, the axes of an XMLD angle map with other angles) leave it without,
+   radians, the axes of an XMLD angle map with other angles, an unwrapped phase
+   with angles that wrap) leave it without,
    and the status bar says so. Its layers keep their z values, their energies
    say, when all the z axes have one name and one unit; otherwise they are only
    numbered, and the status bar says that too.
@@ -237,6 +238,10 @@ rest.
    last N points. Linear is the straight line through the two, each at the mean
    energy of its points, so it removes a straight slope for any N; Shirley and
    Tougaard take them for the first and the last energy: on a steep slope take few.
+   When a fit on the **Auto** tab has too few points or does not find a curve, or when no
+   scale B brings a Tougaard background to the other end, the window says so and
+   there is nothing to save. Without **Pre-smooth**, a hull goes below (above, with
+   negative peaks) every reading of an energy measured twice.
    They keep the curve they were opened on; a line under its name says when
    the dataset was changed since.
 
@@ -608,7 +613,8 @@ Processing operations
    selected 1D reference, and so on. The reference needs as many values as
    the stack has layers, and stays selected too. When both give energies (meV,
    eV and keV are converted), these must agree: a curve scanned in the opposite
-   direction is turned round first, one at other energies is refused. A
+   direction is turned round first, one at other energies is refused, also
+   for a single image. A
    reference over anything else (times, a line in µm) goes by number; it is
    turned round too where it was scanned the other way (a field, a voltage).
    One without a unit goes by number, and so does a Z profile of the stack
@@ -621,7 +627,8 @@ Processing operations
    prompt asks which reference layers to use: leave it empty to divide layer
    by layer (both stacks need the same number of layers), enter ``N`` to
    divide every layer by reference layer N, or ``N1-N2`` to divide by the
-   average of layers N1 to N2 (layers count from 0). Pixels where the
+   average of layers N1 to N2 (layers count from 0), taken as **Average
+   stack** does. Pixels where the
    divisor is zero become NaN.
    The result of all three is a ratio: it has no unit, whatever that of the
    source.
@@ -646,7 +653,7 @@ Processing operations
    Subtracts from each layer the centre of a Gaussian fitted to its
    histogram (256 bins from the minimum to the maximum; a stray pixel, such
    as a saturated one, that would make the bins wider than the noise is left
-   out), as Igor athina's "Center image histogram".
+   out; where all pixels but a few strays have one value, it is that), as Igor athina's "Center image histogram".
    That puts the most frequent value at zero. It is
    zero XMCD or XMLD only when non-magnetic ground fills most of the image, or
    when both kinds of domains cover equal areas and noise merges their peaks. With
@@ -783,7 +790,9 @@ Processing operations
    makes ``<name>_rot`` and opens it; **Overwrite** replaces the dataset and
    keeps a backup (``Restore`` undoes it); **Reset** returns to 0°. The
    image grows to hold the rotated corners, pixels outside the source are
-   NaN, and the pixel size and the image centre stay. A map of angles (units
+   NaN, and the pixel size and the image centre stay. Turned by 90°, an image
+   that is then narrower than one pixel becomes one column (or row), its
+   middle. A map of angles (units
    degrees or radians) takes the nearest pixel's angle instead of an
    interpolated one, and a map of numbered particles, domains or classes the
    nearest pixel's number, as ``Rotate (meta)`` does. An image whose x and y are in
@@ -830,10 +839,15 @@ says so.
 
 ``t profile`` and ``t–z map``
    The mean (or sum) of the selected region for every chunk, on the layer
-   shown, or for every layer and chunk as one image.
+   shown, or for every layer and chunk as one image. Pixels without a value
+   are missing from a sum; athina says so when their number is not alike
+   everywhere.
 
 ``Combine stacks → 4D``
-   Joins the stacks selected in the Data Browser into a 4D dataset.
+   Joins the stacks selected in the Data Browser into a 4D dataset. When one
+   map of angles runs from −180 to 180° and another from 0 to 360°, all get
+   the range of the first, and the status bar says so; so do **Make stack**
+   and **Insert**. A phase that goes on beyond one turn stays as it is.
 
 Explore
 -------

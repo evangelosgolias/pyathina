@@ -550,8 +550,18 @@ def _area(wave, x1, x2):
     # (A spectrum scanned up and down has one curve, measured twice.)
     if not over_energies(dims_of(wave).label(0)):
         dims_of(wave).one_way(0)
+    if xs[-1] < xs[0]:  # as it lies from left to right, also where x stays the same
+        xs, values = xs[::-1], values[::-1]
+    turns_back = np.any(np.diff(xs) < 0)
     order = np.argsort(xs, kind="stable")
     xs, values = xs[order], values[order]
+    starts = np.flatnonzero(np.diff(xs, prepend=-np.inf))
+    readings = np.diff(starts, append=xs.size)
+    if turns_back or readings.min() > 1:
+        # Readings at one x are one point of the curve, their mean. (Elsewhere
+        # two values at one x are a step.)
+        values = np.add.reduceat(values, starts) / readings
+        xs = xs[starts]
     low_x, high_x = float(xs[0]), float(xs[-1])
     sign = 1.0
     a = low_x if x1 is None else x1
@@ -563,7 +573,9 @@ def _area(wave, x1, x2):
     b = min(max(b, low_x), high_x)
     inside = (xs > a) & (xs < b)
     grid = np.concatenate([[a], xs[inside], [b]])
-    curve = np.interp(grid, xs, values)
+    curve = np.concatenate([[np.interp(a, xs, values)], values[inside], [np.interp(b, xs, values)]])
+    if b > a and (first := np.searchsorted(xs, b)) < xs.size and xs[first] == b:
+        curve[-1] = values[first]  # a step at b belongs to what follows
     if np.any(np.isnan(curve)) or np.any(np.isnan(values[(xs >= a) & (xs <= b)])):
         return math.nan
     # (np.trapezoid came with NumPy 2 only.)

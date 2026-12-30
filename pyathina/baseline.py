@@ -446,18 +446,42 @@ _X_POWERS = {
 _Y_COEFFICIENTS = {XAS_L23_BASELINE_TYPE: (0, 1, 2), "dblexp": (0, 1, 3)}
 
 
+class _NotSettled(ValueError):
+    """The solver gave up on its way; ``coefficients``: where it had come."""
+
+    def __init__(self, kind: str, coefficients: np.ndarray) -> None:
+        super().__init__(
+            f"The fit of {kind} did not settle: take another number of iterations, other fit points or another type."
+        )
+        self.coefficients = coefficients
+
+
 def _fit_coefficients(model, kind: str, x, y, p0, bounds, *, maxfev: int) -> np.ndarray:
     """``curve_fit`` of ``model``, in a unit of the data's own size."""
-    from scipy.optimize import curve_fit
+    from scipy.optimize import curve_fit, least_squares
+    if np.unique(x).size < len(p0):  # one of many curves came out, or the start
+        raise ValueError(f"{kind} needs fit points at {len(p0)} different x or more.")
     # With bounds the solver does not scale the coefficients itself: counts of
     # 1e3 ended away from the least-squares fit, differently in every unit.
     unit = fit_unit(y)
     units = np.ones(len(p0))
     units[list(_Y_COEFFICIENTS.get(kind, (0, 1)))] = unit
     low, high = bounds if bounds is not None else (-np.inf, np.inf)
-    coeffs, _cov = curve_fit(
-        model, x, y / unit, p0=p0 / units, bounds=(low / units, high / units), maxfev=maxfev
-    )
+    try:
+        coeffs, _cov = curve_fit(
+            model, x, y / unit, p0=p0 / units, bounds=(low / units, high / units), maxfev=maxfev
+        )
+    except RuntimeError as error:
+        # It creeps along where the coefficients hardly change the curve.
+        reached = least_squares(
+            lambda coeffs: model(x, *coeffs) - y / unit, p0 / units, bounds=(low / units, high / units), max_nfev=200
+        )
+        raise _NotSettled(kind, reached.x * units) from error
+    except ValueError as error:
+        LOGGER.debug("The baseline fit of %s failed.", kind, exc_info=True)
+        raise ValueError(
+            f"{kind} could not be fitted to these points: take other fit points or another type."
+        ) from error
     return coeffs * units
 
 
@@ -488,18 +512,19 @@ def _fit_model_baseline(
         y_fit = gaussian_filter1d(y_fit, sigma=max(0.25, float(smoothing) / 2.0), mode="nearest")
 
     kind = str(kind)
-    degree = max(0, int(degree))
+    # No higher order than the different x determine (see _polynomial).
+    different = np.unique(t_fit).size
+    degree = min(max(0, int(degree)), different - 1)
     if kind == "constant":
         value = float(np.nanmedian(y_fit))
         return np.full(x_values.shape, value, dtype=np.float64), {"coefficients": [value]}
     if kind == "line":
-        coeffs = np.polyfit(t_fit, y_fit, 1)
+        coeffs = np.polyfit(t_fit, y_fit, min(1, different - 1))
         return np.polyval(coeffs, t_all), {"coefficients": coeffs.tolist()}
     if kind == "poly":
-        fit_degree = min(degree, max(0, y_fit.size - 1))
         # (np.polyfit on t from 0 to 1 is no least-squares fit any more above
         # order 17 or so: another curve than Chebyshev's of the same order.)
-        polynomial = _polynomial(t_fit, y_fit, fit_degree)
+        polynomial = _polynomial(t_fit, y_fit, degree)
         return polynomial(t_all), {"coefficients": _coefficients(polynomial).tolist()}
     if kind == "spline":
         t_once, y_once = each_energy_once(t_fit, y_fit)
@@ -517,14 +542,13 @@ def _fit_model_baseline(
     if kind in {"Chebyshev", "Chebyshev2"}:
         rel_fit = 2.0 * t_fit - 1.0
         rel_all = 2.0 * t_all - 1.0
-        fit_degree = min(degree, max(0, y_fit.size - 1))
         if kind == "Chebyshev":
-            coeffs = np.polynomial.chebyshev.chebfit(rel_fit, y_fit, fit_degree)
+            coeffs = np.polynomial.chebyshev.chebfit(rel_fit, y_fit, degree)
             baseline = np.polynomial.chebyshev.chebval(rel_all, coeffs)
         else:
-            matrix = _second_kind_cheb_vander(rel_fit, fit_degree)
+            matrix = _second_kind_cheb_vander(rel_fit, degree)
             coeffs, *_ = np.linalg.lstsq(matrix, y_fit, rcond=None)
-            baseline = _second_kind_cheb_vander(rel_all, fit_degree) @ coeffs
+            baseline = _second_kind_cheb_vander(rel_all, degree) @ coeffs
         return np.asarray(baseline, dtype=np.float64), {"coefficients": coeffs.tolist()}
 
     p0, bounds = _initial_fit_guess(kind, t_fit, y_fit)
@@ -538,19 +562,15 @@ def _fit_model_baseline(
             (p0, np.concatenate([ends, p0[2:]])),
             key=lambda start: float(np.sum((fit_func(t_fit, *start) - y_fit) ** 2)),
         )
+    doubt = None
     try:
         coeffs = _fit_coefficients(fit_func, kind, t_fit, y_fit, p0, bounds, maxfev=20000)
-    except Exception as exc:
-        LOGGER.debug(
-            "Model baseline fit failed for %s; using initial guess.",
-            kind,
-            exc_info=True,
-        )
-        coeffs = p0
+    except _NotSettled as error:
+        coeffs, doubt = error.coefficients, error
     baseline = fit_func(t_all, *coeffs)
     if not np.all(np.isfinite(baseline)):
         raise ValueError(f"{kind} fit produced non-finite values.")
-    return np.asarray(baseline, dtype=np.float64), {"coefficients": coeffs.tolist()}
+    return np.asarray(baseline, dtype=np.float64), {"coefficients": coeffs.tolist(), "not_settled": doubt}
 
 
 def _hull_indices(x_values: np.ndarray, y_values: np.ndarray, *, upper: bool = False) -> np.ndarray:
@@ -593,11 +613,18 @@ def hull_baseline(
         fit_mask &= np.asarray(mask, dtype=bool)
     if np.count_nonzero(fit_mask) < 2:
         raise ValueError("Not enough finite fit points.")
-    order = np.argsort(x_values[fit_mask])
-    xs = x_values[fit_mask][order]
-    ys = y_values[fit_mask][order]
+    xs = x_values[fit_mask]
+    ys = y_values[fit_mask]
+    outward = -1.0 if negative_peaks else 1.0  # the hull's own side first
+    order = np.lexsort((outward * ys, xs))
+    xs, ys = xs[order], ys[order]
     if smoothing > 0 and ys.size > 3:
         ys = gaussian_filter1d(ys, sigma=max(0.25, float(smoothing) / 2.0), mode="nearest")
+    # An energy measured twice counts with its outermost value: at the ends of
+    # the range the hull stood on the other one, beyond a point.
+    order = np.lexsort((outward * ys, xs))
+    order = order[np.r_[True, np.diff(xs[order]) > 0.0]]
+    xs, ys = xs[order], ys[order]
     span = float(xs[-1] - xs[0]) or 1.0
     arc = float(depth) * ((xs - xs[0]) ** 2) / ((span / 2.0) ** 2)
     hull_y_source = ys + arc
@@ -720,10 +747,13 @@ def automatic_fit_baseline(
         changed = int(np.count_nonzero(np.abs(updated[fit_mask] - working[fit_mask]) > unchanged))
         working = updated
         used_iterations = index + 1
-        if index > 12 and previous_changed is not None:
+        # A step may stop short on the way there: the next one fits again.
+        if index > 12 and previous_changed is not None and not fit_details.get("not_settled"):
             if changed == 0 or abs(changed - previous_changed) <= max(1, int(0.005 * max(previous_changed, 1))):
                 break
         previous_changed = changed
+    if doubt := fit_details.pop("not_settled", None):
+        raise doubt
     fit_details.update(
         {
             "iterations": used_iterations,
@@ -1783,8 +1813,8 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             if fit_type == "constant":
                 coeffs = np.array([float(np.nanmedian(y_fit))], dtype=np.float64)
             elif fit_type == "line":
-                poly_coeffs = np.polyfit(x_fit, y_fit, 1)
-                coeffs = np.array([poly_coeffs[1], poly_coeffs[0]], dtype=np.float64)
+                order = min(1, np.unique(x_fit).size - 1)
+                coeffs = np.pad(np.polyfit(x_fit, y_fit, order)[::-1], (0, 1 - order))
             elif fit_type == "poly":
                 degree = min(
                     max(0, int(self.spin_manual_degree.value())),
@@ -1793,10 +1823,6 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
                 polynomial = _polynomial(x_fit, y_fit, degree)
                 coeffs = _coefficients(polynomial)
             else:
-                if x_fit.size < p0.size:
-                    raise ValueError(
-                        f"{fit_type} fit needs at least {p0.size} fit points."
-                    )
                 fit_func = (
                     lambda values, *coef: self._manual_model_values(
                         fit_type,
@@ -1819,6 +1845,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             self._manual_fit_result = (np.asarray(baseline, dtype=np.float64), details)
         except Exception as exc:
             details["error"] = str(exc)
+            details["fitted"] = False
             LOGGER.debug(
                 "Manual baseline fit failed; trying interpolation fallback.",
                 exc_info=True,
@@ -1898,6 +1925,12 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             text += f" | {details['error']}"
         self._fit_details = dict(details)
         self.status_label.setText(text)
+        for button in (self.btn_save_corrected, self.btn_save_baseline):
+            button.setEnabled(self._has_baseline())
+
+    def _has_baseline(self) -> bool:
+        """Whether there is one to save (a fit that failed gives none)."""
+        return bool(np.any(np.isfinite(self._baseline)))
 
     def _rebuild_node_items(self) -> None:
         self._updating_node_positions = True
@@ -2121,7 +2154,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
                 "xas_l3_l2_ratio": float(self.spin_manual_xas_ratio.value()),
                 "fitted": bool(
                     self._current_mode() == "manual"
-                    and self._manual_fit_result is not None
+                    and self._fit_details.get("fitted")
                 ),
             },
             "fit_details": dict(self._fit_details),
@@ -2148,6 +2181,8 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
 
     def _emit_subtracted(self) -> None:
         self._finish_refresh()
+        if not self._has_baseline():
+            return
         corrected = self._subrange_output_values(self._y - self._baseline)
         self.result_ready.emit(
             self._x.copy(),
@@ -2158,6 +2193,8 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
 
     def _emit_baseline(self) -> None:
         self._finish_refresh()
+        if not self._has_baseline():
+            return
         self.result_ready.emit(
             self._x.copy(),
             self._baseline.copy(),

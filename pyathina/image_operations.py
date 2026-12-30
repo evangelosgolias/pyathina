@@ -478,12 +478,14 @@ def normalize_stack_by_stack(
     reference: ImageStack,
     *,
     layers: int | tuple[int, int] | None = None,
+    empty: EmptyLayers | None = None,
 ) -> ImageStack:
     """Divide a stack by another stack (Igor athina "Stack with stack").
 
     ``layers`` None divides layer by layer, so both stacks need the same
     number of layers; an int divides every layer by that reference layer; a
-    ``(first, last)`` pair by the average of those reference layers. Pixels
+    ``(first, last)`` pair by the average of those reference layers, as
+    :func:`average_layers` takes it (``empty``: told those left out). Pixels
     where the divisor is zero become NaN.
     """
     if stack.shape2d != reference.shape2d:
@@ -511,11 +513,11 @@ def normalize_stack_by_stack(
                 f"Reference layers {first}-{last} are outside 0-"
                 f"{reference.n_images - 1}."
             )
-        with np.errstate(invalid="ignore"), warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=RuntimeWarning)
-            denominator = np.nanmean(
-                divisor_stack[first:last + 1], axis=0
-            )[np.newaxis, :, :]
+        wanted = list(range(first, last + 1))
+        if empty is not None:
+            empty.seen(reference, wanted)
+        chosen = select_stack_layers(reference, wanted, source_name=reference.name)
+        denominator = np.asarray(average_layers(chosen).along(stack).data, dtype=dtype)
     else:
         layer = int(layers)
         if not 0 <= layer < reference.n_images:
@@ -544,15 +546,27 @@ def _range_without_strays(values: np.ndarray, low: float, high: float, bins: int
     makes one bin of an image wider than all its noise. That is so when the
     middle half of the values (of those that differ, when more than half are
     the same) lies within half a bin. Three times its width is kept at both
-    sides then, which is all of the noise."""
-    first, last = np.percentile(values, [25, 75])
-    if first == last:
-        others = np.percentile(values[values != first], [25, 75])
-        first, last = min(first, others[0]), max(last, others[1])
-    wide = last - first
-    if wide > 0.5 * (high - low) / bins or is_flat(first, last):
-        return low, high
-    return max(low, float(first - 3.0 * wide)), min(high, float(last + 3.0 * wide))
+    sides then, which is all of the noise. Of those that differ, the farthest
+    can all be strays, up to one in a hundred pixels: without them the ends are
+    the one value where no others are left."""
+    first, last = (float(end) for end in np.percentile(values, [25, 75]))
+    middles = [(first, last)]
+    if is_flat(first, last):
+        others = values[(values < first) | (values > last)]
+        near = others[:0]
+        if others.size > values.size // 100:
+            kept = others.size - values.size // 100
+            near = others[np.argpartition(np.abs(others - first), kept - 1)[:kept]]
+        middles = [
+            (min(first, *np.percentile(some, [25, 75])), max(last, *np.percentile(some, [25, 75])))
+            if some.size else (first, last)
+            for some in (others, near)
+        ]
+    for first, last in middles:
+        wide = last - first
+        if wide <= 0.5 * (high - low) / bins:
+            return max(low, float(first - 3.0 * wide)), min(high, float(last + 3.0 * wide))
+    return low, high
 
 
 def gaussian_histogram_centre(
@@ -580,6 +594,8 @@ def gaussian_histogram_centre(
     counts, edges = np.histogram(values, bins=int(bins), range=(low, high))
     if 4 * int(counts.max()) >= values.size:  # else half the values fill more than two bins
         closer = _range_without_strays(values, low, high, int(bins))
+        if is_flat(*closer):
+            return closer[0], True
         if closer != (low, high):
             low, high = closer
             counts, edges = np.histogram(values, bins=int(bins), range=closer)
@@ -626,7 +642,6 @@ def histogram_has_two_peaks(image: np.ndarray, *, bins: int = HISTOGRAM_CENTRE_B
     values = values[np.isfinite(values)]
     if values.size < 100:
         return False
-    values = values[:: 1 + values.size // 500_000]  # enough for the shape
     low, high = np.percentile(values, [0.05, 99.95])  # not over a stray pixel
     if is_flat(low, high):
         return False
@@ -866,6 +881,13 @@ def shared_value_attrs(stacks: Sequence[ImageStack]) -> tuple[dict[str, Any], st
         return {}, f"only some of its images have one ({named})"
     if not all(same_unit(unit, units[0]) for unit in units):
         return {}, f"its images are in {named}"
+    if units[0].casefold() in ANGLE_UNITS:
+        amounts = [is_an_amount(stack) for stack in stacks]
+        if any(amounts) and any(angle_period(stack) is not None for stack in stacks):
+            return {}, "it mixes an unwrapped phase with angles within one turn"  # one mean cannot suit both
+        if all(amounts):  # still none after they are joined: their mean is an ordinary one
+            record = stacks[0].data_array.attrs[complex_data.COMPLEX_METADATA_KEY]
+            return {"units": units[0], complex_data.COMPLEX_METADATA_KEY: {**record, "steps_before": 0}}, ""
     if not is_angle_map(stacks[0]):
         return {"units": units[0]}, ""
     from pyathina.xmld_angle import k2_period
@@ -890,6 +912,60 @@ def unlike_values(stacks: Sequence[ImageStack]) -> str:
     others have none (their numbers are taken as they are)."""
     named = [stack for stack in stacks if str(stack.data_array.attrs.get("units", "") or "").strip()]
     return shared_value_attrs(named)[1] if named and named[0] is stacks[0] else ""
+
+
+def _shared_turn(stacks: Sequence[ImageStack]) -> tuple[float, float] | None:
+    """(start, period) of the turn that maps of angles must be brought to
+    before they are joined; None when they fit together, or when one is not
+    written from -180 to 180 or from 0 to 360 (a phase that goes on, perhaps)."""
+    periods = [angle_period(stack) for stack in stacks]
+    if None in periods or not np.allclose(periods, periods[0]):
+        return None
+    lows, highs = (
+        [float(end.reduce(np.asarray(stack.data), axis=None)) for stack in stacks] for end in (np.fmin, np.fmax)
+    )
+    lows, highs = ([one for one in ends if not np.isnan(one)] for ends in (lows, highs))
+    period, slack = periods[0], 1e-6 * periods[0]
+    if not lows or max(highs) - min(lows) <= period + slack:
+        return None
+    if any(high > (period if low >= 0.0 else 0.5 * period) + slack or low < -0.5 * period - slack
+           for low, high in zip(lows, highs)):
+        return None
+    return (0.0 if lows[0] >= 0.0 else -0.5 * period), period
+
+
+def on_one_turn(stacks: Sequence[ImageStack]) -> list[ImageStack]:
+    """``stacks`` as they go into one dataset. A map of angles from -180 to 180
+    beside one from 0 to 360 spans more than one turn: together they were no map
+    of directions any more (see :func:`angle_period`), and 179° and -179°
+    averaged to 0°. They all get the range of the first: 359° becomes -1°."""
+    turn = _shared_turn(stacks)
+    if turn is None:
+        return list(stacks)
+    start, period = turn
+    slack, turned = 1e-6 * period, []
+    for stack in stacks:
+        values = np.asarray(stack.data)
+        if values.dtype.kind != "f":
+            values = values.astype(np.float64)
+        outside = (values < start - slack) | (values > start + period + slack)
+        if outside.any():
+            stack = _stack_with_replaced_data(
+                stack, np.where(outside, values - period * np.floor((values - start) / period), values)
+            )
+        turned.append(stack)
+    return turned
+
+
+def one_turn_note(stacks: Sequence[ImageStack]) -> str:
+    """What :func:`on_one_turn` does to them, for the status line, or ""."""
+    turn = _shared_turn(stacks)
+    if turn is None:
+        return ""
+    ends = (turn[0], turn[0] + turn[1])
+    if _units(stacks[0]) in DEGREE_UNITS:
+        return f", all angles from {ends[0]:g} to {ends[1]:g}°"
+    return ", all angles from " + " to ".join(f"{end / np.pi:g}π".replace("0π", "0").replace("1π", "π") for end in ends)
 
 
 def angle_period(stack: ImageStack) -> float | None:
@@ -1259,18 +1335,27 @@ def _rotation_grid(
         # (stage positions, single precision), the result got one more row or
         # column, and each of its pixels was the mean of two.
         whole = np.rint((columns, rows))
-        if abs(columns - whole[0]) <= 0.02:
+        # (Only a fiftieth of the larger step was whole pixels of the smaller.)
+        rounding = 3.0 * max(_off_even_axis(axis) if axis.size > 1 else 0.0 for axis in (stack.x_coords, stack.y_coords))
+        near_x, near_y = (
+            max(0.02 * min(x_spacing, y_spacing), rounding * (1.0 + count / max(1, size - 1)))
+            for count, size in ((columns, nx), (rows, ny))
+        )
+        if abs(columns - whole[0]) <= min(0.02, near_x / x_spacing):
             columns = float(whole[0])
             if sine and columns:
                 matrix[0, 1] = -sine * (ny - 1) / columns
-        if abs(rows - whole[1]) <= 0.02:
+        if abs(rows - whole[1]) <= min(0.02, near_y / y_spacing):
             rows = float(whole[1])
             if sine and rows:
                 matrix[1, 0] = sine * (nx - 1) / rows
-    shape = (
-        max(1, int(np.ceil(rows - 1e-12)) + 1),
-        max(1, int(np.ceil(columns - 1e-12)) + 1),
-    )
+        # So near to whole steps, one more would put the first and the last just
+        # outside the image, where they have no value.
+        rows, columns = (np.floor(count) if abs(count - np.rint(count)) <= 0.02 else count for count in (rows, columns))
+    # Of an image narrower than one step of the result, that is its middle: two
+    # columns, one to each side, both lay outside it and had no value.
+    rows, columns = (0.0 if count < 1.0 - 1e-6 else count for count in (rows, columns))
+    shape = (int(np.ceil(rows - 1e-12)) + 1, int(np.ceil(columns - 1e-12)) + 1)
     return matrix, x_step, y_step, shape
 
 
@@ -2596,15 +2681,16 @@ def insert_stack_data(
             "layer count."
         )
 
+    present, *added = on_one_turn([target, *additions])
     addition_data = np.concatenate(
-        [np.asarray(stack.along(target).data) for stack in additions],
+        [np.asarray(stack.along(target).data) for stack in added],
         axis=0,
     )
     data = np.concatenate(
         [
-            np.asarray(target.data[:insertion_index]),
+            np.asarray(present.data[:insertion_index]),
             addition_data,
-            np.asarray(target.data[insertion_index:]),
+            np.asarray(present.data[insertion_index:]),
         ],
         axis=0,
     )
@@ -2778,7 +2864,9 @@ class EmptyLayers:
         empty = [layer for layer in layers if not np.isfinite(data[layer]).any()]
         if empty:
             info = stack.chunk_info
-            self._empty.append((None if info is None else int(info.index), empty))
+            entry = (None if info is None else int(info.index), empty)
+            if entry not in self._empty:  # (one reference for every chunk)
+                self._empty.append(entry)
         return empty
 
     def seen(self, stack: ImageStack, layers: Sequence[int] | None = None) -> ImageStack:

@@ -192,7 +192,8 @@ choose no other (a double-click on its row does it too).
 
 **Join.** *Soft crossover*: in an overlap, each window counts less towards its
 end, and less where it is noisier. *At the middle of the overlap*: one window up
-to there, then the next. *Mean*: all count the same.
+to there, then the next; a window that lies wholly inside another one is used
+only where that one has no values. *Mean*: all count the same.
 
 **Leave out at each end.** The edges of the detector are often darker. This
 leaves out a share of each window at both ends.
@@ -211,7 +212,10 @@ pixels measured every window, so what stays the same along the line is the
 detector, and what moves with the energy is the spectrum. athina finds a smooth
 curve of the sensitivity and divides by it. It needs three windows or more that
 overlap by about 40 %. If these show that the detector is uneven by more than
-2.5 %, the sentence says so: then tick this. Ends that are left out shorten the
+2.5 %, and clearly by more than the noise, the sentence says so: then tick this.
+If the start voltage changes by only a few pixels from layer to layer, or the
+layers are noisy, the curve can be noise too. Its error is large then, the
+sentence says that, and you should untick it. Ends that are left out shorten the
 overlaps: with less than 20 % left, the sensitivity cannot be found.
 
 What to know about the result:
@@ -227,8 +231,12 @@ What to know about the result:
 * A detector that is evenly brighter towards one end cannot be told from the
   spectrum. It is **not** corrected and **not** in the errors: if one end is 5 %
   brighter than the other, each factor is off by up to 5 % from window to window.
-* Where no window measured, the spectrum has no values (NaN). The parts on both
-  sides of a gap are not matched to each other.
+* Where no window measured, the spectrum has no values (NaN), and the sentence
+  says where. The parts on both sides of a gap are not matched to each other.
+* Two windows are matched only by energies where both have values, eight points
+  at least. If fewer would be left, or more than a third of the points would be
+  lost by this, those beside a gap of one or two missing values count too, as in
+  two spectra whose points were measured in turn.
 * The errors come from the noise, and are larger where the overlaps agree less
   well than the noise allows. Each window is matched to its neighbours, so the
   errors grow with the distance from the fixed one. The noise is the scatter of

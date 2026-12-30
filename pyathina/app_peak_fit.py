@@ -22,6 +22,7 @@ import json
 import logging
 import re
 import time
+from bisect import bisect_left
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -50,7 +51,7 @@ from pyathina.fit_maps_dialog import (
     duration,
     spaced,
 )
-from pyathina.formatting import axis_unit, plain_digits
+from pyathina.formatting import axis_unit, no_unit, plain_digits
 from pyathina.image_operations import LIST_OF_OPERATIONS_METADATA_KEY, append_operation_name
 from pyathina.info_cursor import shown_values
 from pyathina.models import ImageStack, unit_scale, within
@@ -283,6 +284,7 @@ class PeakFitMixin:
             (window.dataset_id, x.copy(), self._measured_energies(source), source.stack.axis_label("z"))
             if isinstance(target, ZProfileWindow) and source is not None else None
         )
+        window.dataset_rescaled = self._scale_watch(window.dataset_id)
         window.follow_dataset_axis(self._dataset_axis_shift)
         window.watch_dataset(
             self._change_watch(self._curve_dataset_id(target), calibrated_along=True)
@@ -380,6 +382,7 @@ class PeakFitMixin:
             y_label=str(result.get("y_label") or "Signal"),
             photon_energy=self._photon_energy_in(metadata, profile.attrs),
             changed=self._change_watch(item.item_id, calibrated_along=True),
+            rescaled=self._scale_watch(item.item_id),
         )
 
     # -------------------------------------------------------- photon energy
@@ -565,6 +568,11 @@ class PeakFitMixin:
         dataset_id = getattr(window, "dataset_id", None)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         note = getattr(window, "dataset_note", "")
+        if dataset is not None and not note and not self._fits_on_axis(window, dataset_id):
+            note = (
+                f"{dataset.name} was given other energies or other points after this spectrum was taken: "
+                "open Peak fitting on it again to move its energies."
+            )
         # The dialog's references are in eV: a keV axis is shown in eV, and
         # its shift taken back to keV (it added +707 to 0.706 keV).
         per_unit = window._ev_per_unit()
@@ -593,7 +601,7 @@ class PeakFitMixin:
         if dataset_id and self.experiment.get(dataset_id) is None:
             dataset_id = None  # removed meanwhile
         apply_to = calibration.apply_to
-        if apply_to == "dataset" and dataset_id is None:
+        if apply_to == "dataset" and (dataset_id is None or not self._fits_on_axis(window, dataset_id)):
             apply_to = "spectrum"
         others = [other for other in self.peak_fit_windows if other is not window]
         if apply_to == "open_fits":
@@ -610,9 +618,12 @@ class PeakFitMixin:
 
         def shift_of(other: PeakFitWindow) -> float:
             """In eV: a line that belongs 0.6 eV lower in binding energy
-            belongs 0.6 eV higher in kinetic energy, and in E − E_F. (One dataset has the
-            same energies in every window.)"""
-            if dataset_id is not None and getattr(other, "dataset_id", None) == dataset_id:
+            belongs 0.6 eV higher in kinetic energy, and in E − E_F. (Not of two
+            fits of one dataset on the same energies, whatever Axis says.)"""
+            if (
+                dataset_id is not None and getattr(other, "dataset_id", None) == dataset_id
+                and window.on_the_energies_of(other)
+            ):
                 return shift_ev
             both = {energies_of(window), energies_of(other)}
             opposite = "binding energies" in both and both & {"kinetic energies", "E − E_F"}
@@ -656,13 +667,30 @@ class PeakFitMixin:
         opposite = f" ({' and '.join(kinds)} by {signed(-shift_ev)} eV)" if kinds else ""
         self.statusBar().showMessage(
             f"Shifted the energies of {what} by {signed(shift_ev)} eV{opposite}."
+            + (self._left_behind(dataset_id) if apply_to == "dataset" else "")
         )
 
     @staticmethod
     def _fits_on_axis(window: PeakFitWindow, dataset_id: str) -> bool:
         """Whether a fit is on the energies of a dataset, and not on a scale
-        set by hand (OWN_SCALE), which does not move with them."""
-        return getattr(window, "dataset_id", None) == dataset_id and not getattr(window, "dataset_note", "")
+        set by hand (OWN_SCALE), which does not move with them, or on those
+        the dataset had before it was given another one."""
+        return (
+            getattr(window, "dataset_id", None) == dataset_id
+            and not getattr(window, "dataset_note", "")
+            and not window.on_another_scale()
+        )
+
+    def _left_behind(self, dataset_id: str) -> str:
+        """Said after a dataset's energies were moved: the fits of it that
+        did not go along."""
+        count = sum(
+            window.dataset_id == dataset_id and window.on_another_scale() for window in self.peak_fit_windows
+        )
+        if not count:
+            return ""
+        fits = "One open fit of it was" if count == 1 else f"{count} open fits of it were"
+        return f" {fits} not moved: made before it was given other energies or other points."
 
     def _calibration_stepped(self, before: int, after: int) -> None:
         """Undo or Redo in the window a calibration was made from: its
@@ -689,21 +717,10 @@ class PeakFitMixin:
         if entry is None:
             return True
         # The shift is a number of the energy axis it was made on, in its unit
-        # and its direction. An axis that has another unit since (Change Scaling,
-        # SetScale; after Rotate Axes the layers are rows, in pixels), kinetic
-        # for binding energies, or energies that are not among those it had
-        # (fewer are, after layers were removed), is left as it is.
+        # and its direction: an axis given another scale since is left as it is.
         item = self.experiment.get(dict(entry["actions"]).get("axis", ""))
         if item is not None and (item.is_image or item.profile is not None):
-            now = item.stack.axis_label("z") if item.is_image else self._profile_axis_label(item.profile)
-            measured = self._uncalibrated_axis(item)
-            made_on, then = entry.setdefault("made_on", (now, measured))
-            slack = 1e-3 * (np.nanmax(then) - np.nanmin(then)) / then.size  # (some can be NaN)
-            if (
-                unit_scale(axis_unit(made_on), axis_unit(now)) != 1.0
-                or ec.unlike_energies(made_on, now)
-                or not self._are_among(measured, then, slack)
-            ):
+            if entry.setdefault("rescaled", self._scale_watch(item.item_id, by_points=False))():
                 self.notify(
                     f"{'Undo' if undo else 'Redo'} of the energy calibration left "
                     f"{item.name} as it is: its energies were given another scale since."
@@ -753,26 +770,77 @@ class PeakFitMixin:
             )
         return not left
 
-    @staticmethod
-    def _are_among(energies: np.ndarray, known: np.ndarray, slack: float) -> bool:
-        """Whether each of the ``energies`` is one of the ``known``, both in
-        rising order. (One that is no number says nothing.)"""
-        energies, known = energies[~np.isnan(energies)], known[~np.isnan(known)]
-        if not known.size:
-            return not energies.size
-        above = np.clip(np.searchsorted(known, energies), 0, known.size - 1)
-        apart = np.minimum(np.abs(energies - known[above]), np.abs(energies - known[np.maximum(above - 1, 0)]))
-        return bool(np.all(apart <= slack + 1e-9 * np.abs(energies)))
+    def _scale_watch(self, item_id: str | None, *, by_points: bool = True) -> Callable[[], bool]:
+        """A function that tells whether a dataset was given other energies
+        since now: another unit (Change Scaling, SetScale; after Rotate Axes the
+        layers are rows, in pixels), kinetic for binding energies, or others at
+        its points. Values changed, points turned round with their energies,
+        removed or restored are no other energies, nor is what Calibrate moved
+        them by. ``by_points`` False: the energies alone are compared, not where
+        each point has its own. That is enough to take a shift off them again."""
 
-    def _uncalibrated_axis(self, item: ExperimentItem) -> np.ndarray:
-        """The energies of a dataset without what calibrations moved them by,
-        in rising order (Reverse only turns them round)."""
-        if item.is_image:
-            energies = item.stack.z_coords
-        else:
-            axis = item.profile.dims[0]
-            energies = item.profile[axis].values  # (0, 1, 2… without an axis)
-        return np.sort(np.asarray(energies, dtype=np.float64)) - self._noted_shift(item)
+        def unit(label: str) -> str:
+            given = axis_unit(label).strip()
+            return "eV" if no_unit(given) or given == "V" else given  # as the fits take it
+
+        def held() -> tuple[str, np.ndarray, list] | None:
+            item = self.experiment.get(item_id) if item_id else None
+            if item is None or not (item.is_image or item.profile is not None):
+                return None
+            if item.is_image:
+                label, energies, array = item.stack.axis_label("z"), item.stack.z_coords, item.stack.data_array
+                if "z" not in array.dims:
+                    return None
+                points = np.asarray(array.transpose("z", ...).data)
+                points = points.reshape(len(points), -1)
+                # Some pixels are enough to know a layer again.
+                points = points[:, :: max(points.shape[1] // 10_000, 1)]
+                wide = complex if np.iscomplexobj(points) else float  # the same mean in any type of the pixels
+                valued = np.isfinite(points)
+                points = np.sum(points, axis=1, dtype=wide, where=valued) / np.maximum(valued.sum(axis=1), 1)
+            else:
+                axis = item.profile.dims[0]
+                label, energies = self._profile_axis_label(item.profile), item.profile[axis].values
+                points = np.asarray(item.profile.data)
+            energies = np.asarray(energies, dtype=np.float64) - self._noted_shift(item)
+            if not by_points:
+                return label, energies, [None] * len(energies)
+            return label, energies, [None if value != value else value for value in points.tolist()]
+
+        then = held()
+        if then is None:
+            return lambda: False
+        known = then[1][np.isfinite(then[1])]
+        slack = 1e-3 * float(np.ptp(known)) / known.size if known.size else 0.0
+
+        def rescaled() -> bool:
+            now = held()
+            if now is None:
+                return False
+            if unit_scale(unit(then[0]), unit(now[0])) != 1.0 or ec.unlike_energies(then[0], now[0]):
+                return True
+            if now[1].shape == then[1].shape and np.allclose(now[1], then[1], rtol=1e-9, atol=slack, equal_nan=True):
+                return False
+            return not (self._are_among(now[1:], then[1:], slack) or self._are_among(then[1:], now[1:], slack))
+
+        return rescaled
+
+    @staticmethod
+    def _are_among(points: tuple[np.ndarray, list], known: tuple[np.ndarray, list], slack: float) -> bool:
+        """Whether each of the ``points`` (energies and values) is one of the
+        ``known``. (One whose energy is no number says nothing.)"""
+        energies_of: dict = {}
+        for energy, value in sorted(zip(known[0].tolist(), known[1]), key=lambda point: point[0]):
+            if energy == energy:
+                energies_of.setdefault(value, []).append(energy)
+        for energy, value in zip(points[0].tolist(), points[1]):
+            if energy != energy:
+                continue
+            same = energies_of.get(value, [])
+            place = bisect_left(same, energy - slack - 1e-9 * abs(energy))
+            if place == len(same) or same[place] > energy + slack + 1e-9 * abs(energy):
+                return False
+        return True
 
     @staticmethod
     def _carries_calibration(item: ExperimentItem, record_id: str) -> bool:
@@ -975,6 +1043,7 @@ class PeakFitMixin:
         self.statusBar().showMessage(
             f"Shifted the energies of every spectrum of {dataset.name} by "
             f"{signed(shift_ev)} eV; {native_shortcut_text('Ctrl+Z')} takes it back."
+            + self._left_behind(dataset_id)
         )
 
     def _profile_calibration_steps(self, target) -> CalibrationSteps:

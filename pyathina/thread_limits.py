@@ -12,7 +12,19 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from functools import wraps
 
-from threadpoolctl import threadpool_limits  # comes with scikit-learn
+from threadpoolctl import register, threadpool_limits  # comes with scikit-learn
+from threadpoolctl import OpenBLASController
+
+
+class _OpenBLASOfNumpy(OpenBLASController):
+    """numpy 2.6 calls its library for Windows ``scipy_openblas_64-….dll``,
+    without the "lib" of before. threadpoolctl (3.8) goes by these names and
+    passed over it, so that the limit had no effect there."""
+
+    filename_prefixes = ("scipy_openblas",)
+
+
+register(_OpenBLASOfNumpy)
 
 
 def one_matrix_thread() -> AbstractContextManager:

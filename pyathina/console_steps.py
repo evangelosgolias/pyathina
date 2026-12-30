@@ -28,6 +28,7 @@ from pyathina.file_checks import is_file, is_folder, is_there
 from pyathina.image_frame import frame_record, image_frame_record, reversed_axes
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
+    EmptyLayers,
     LeftOut,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     angle_period,
@@ -41,6 +42,7 @@ from pyathina.image_operations import (
     normalize_stack_by_image,
     normalize_stack_by_line,
     normalize_stack_by_stack,
+    one_turn_note,
     only_numbered_note,
     period_record,
     remove_background,
@@ -745,10 +747,13 @@ def commands(console) -> list[Callable]:
             )
         if percent:
             raise ValueError(only_an_image)
+        empty = EmptyLayers()
         result = worked_out(
             wave, "Normalise",
-            every_chunk(lambda stack: normalize_stack_by_stack(stack, reference, layers=layers)),
+            every_chunk(lambda stack: normalize_stack_by_stack(stack, reference, layers=layers, empty=empty)),
         )
+        if note := empty.note():
+            print(f"Normalise: {note.removeprefix('; ')} in {by.name}.")
         say_by_number(wave, by, layers=layers is None)
         return with_step(
             result, wave, "normalise_by_stack", "normalize_stack_by_stack", others=(by,),
@@ -1028,6 +1033,8 @@ def commands(console) -> list[Callable]:
             raise ValueError("MakeStack: a unit needs the values it belongs to, MakeStack([a, b], [0, 90], \"deg\").")
         elif note := only_numbered_note([item.stack for item in items]):
             print(f"MakeStack: {note.removeprefix(', ')}.")
+        if note := one_turn_note([item.stack for item in items]):
+            print(f"MakeStack: {note.removeprefix(', ')}.")
         sources = {f"image {number + 1}": operand(wave) for number, wave in enumerate(waves)}
         known = stack.data_array.attrs.get(STACKED_IMAGE_SOURCES_METADATA_KEY) if len(items) > 1 else None
         for entry in known or ():  # which dataset each was: that experiment is gone
@@ -1213,7 +1220,10 @@ def commands(console) -> list[Callable]:
             raise ValueError(f"A stack cannot be a {form} picture: use .tif, .pdf, .gif or .webp, or one layer, w[0].")
         if np.iscomplexobj(data.data):
             raise ValueError("Export writes real values: abs(w), or np.angle(w), of complex ones.")
-        from pyathina.image_export import export_image_item, joined_layers_text
+        from pyathina.image_export import export_image_item, joined_layers_text, metadata_file
+
+        if form != "TIFF" and is_there(beside := metadata_file(path)) and not overwrite:
+            raise FileExistsError(f"{beside.name} is there already: Export(w, file, overwrite=True) writes over it.")
 
         item = _unstored(name, stack=data)
         session.long_work("Export", lambda _progress: export_image_item(
