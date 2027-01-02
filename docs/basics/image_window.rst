@@ -224,15 +224,16 @@ curve is removed from the graph does its cursor go too, and athina says so. With
 has a place of its own there, at first in the middle, and returns to the old place when
 you switch it off.
 
-**Two y axes.** With **Compare** the second curve has the axis on the right. A cursor
+**Two y axes.** The curve of **Compare**, and those that you moved there, have the axis on the right. A cursor
 on it reads that axis. The strip then writes *y (left)* or *y (right)*; a free cursor
 reads the left axis. Between the two axes there is no Δy, only Δx. In the same way
 there is no Δx between a curve over nm and one over eV: the strip says *other unit*,
 and the tooltip gives the reason. athina converts no units here.
 
 Points without a value (NaN), or with a value that a log axis cannot show,
-are left out when you drag. The cursors read what is drawn: with an offset, a scale or an
-FFT of the **Plot Options**, the numbers are those of the axes. x has enough digits to
+are left out when you drag. A cursor on a curve reads its data, also where
+the curve is drawn moved or multiplied (:ref:`move-a-curve`); with a derivative or an FFT of
+**Show as** it reads that. x has enough digits to
 tell a point from the next one. In a narrow window a field shows fewer digits, always
 with the exponent; click in it for the whole number. New graphs begin with
 the look you chose last on a graph; images have a look of their own.
@@ -542,7 +543,7 @@ curves you added to it from any image or folder. Its saved graph keeps:
 * the curves, their order, colors and styles, and which of them are hidden;
 * the legend, the names you typed in it, and its place;
 * the titles, ranges and ticks of the axes, the frame and the zoom;
-* **Plot Options** of the right-click menu, such as log axes and the grid;
+* log axes, the grid, and what right-click > **Show as** shows;
 * the drawing, and the marks of **Measure** with their scale;
 * the window's size and place, and its title if you gave it one.
 

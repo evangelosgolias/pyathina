@@ -44,15 +44,25 @@ What to do with the mouse
        stay as they lie over each other. A curve that you add later comes last.
    * - Move the legend
      - **Drag** it by the line beside a name, or drag a name out of it
-   * - Change the color, line or symbols of a curve
-     - **Double-click the curve**
+   * - Change how a curve is drawn: color, line, markers, bars, fill, error bars
+     - **Double-click the curve** (:ref:`below <curves-window>`)
+   * - Move a curve, or make it higher
+     - **Hold the mouse on it** for a moment, then drag; with Option (Alt) it gets higher or lower
+       (:ref:`below <move-a-curve>`)
+   * - Give a curve an axis of its own at the right
+     - Right-click the curve > **Move to Right Axis** (:ref:`below <right-axis>`)
+   * - Show the derivative or the Fourier transform
+     - Right-click beside the curves > **Show as** (:ref:`below <show-as>`)
    * - Write on the graph, draw arrows and shapes
      - **⌘T** (:ref:`below <drawing-on-graphs>`)
    * - See the whole graph again
      - Double-click beside the curves, or **⌘A**
 
-This works in the windows of line, z, t and XPS profiles, in saved profiles and in the window with all saved profiles.
-Plane profiles and images have no legend and no curves; the rest is the same (:ref:`image-axes`).
+The right-click menu is short and depends on what is under the mouse: a curve, an axis or the rest of the graph.
+
+This works in the windows of line, z, t and XPS profiles, in saved profiles and in the window with all saved profiles,
+where the curves keep athina's look. Plane profiles and images have no legend and no curves; the rest is the same
+(:ref:`image-axes`).
 
 .. _axis-dialog:
 
@@ -72,7 +82,7 @@ The dialog Axis
    * - Box
      - What it sets
    * - **Axis**
-     - Which axis you change: **Bottom**, **Left** or **All**. **All** sets the minor ticks, where ticks point, labels and
+     - Which axis you change: **Bottom**, **Left**, **Right** where there is one, or **All**. **All** sets the scale, grid, minor ticks, where ticks point, labels and
        decimals of all axes at once; a box is empty where the axes differ. What belongs to one axis is gray
        there.
    * - **Title**
@@ -83,12 +93,16 @@ The dialog Axis
      - The axis runs the other way: from high to low in a graph, as for binding energies. It is ticked by itself where
        athina draws an axis so. A range typed from high to low ticks it, too. Only the drawing turns: the data, their
        order and what you measure stay, and so does a zoom.
+   * - **Scale**
+     - **Linear** or **Log**. Points at zero and below have no place on a log axis.
    * - **Ticks every**
      - The step from one number to the next.
    * - **Minor ticks**
      - How many small ticks stand between two numbers; 0 for none.
    * - **Ticks point**
-     - **Grid lines**, **Inside**, **Outside** or **No ticks**.
+     - **Inside**, **Outside** or **No ticks**.
+   * - **Grid**
+     - Lines across the graph in place of the ticks of this axis.
    * - **Labels**
      - What is written at the axis: **Numbers and title**, **Title only** or **None**. The graph takes the free room; the
        ticks and the frame stay. Right-click > **Axis…** is the way back when nothing is left to double-click.
@@ -110,6 +124,105 @@ The dialog Axis
 * In the :doc:`console <console_guide>`, ``ModifyGraph noLabel(bottom)=1`` leaves the title only, ``=2`` nothing and
   ``=0`` brings both back, as in Igor; without ``(bottom)`` it is for all axes of the graph or image in front.
 * On a log axis **Ticks every**, **Minor ticks** and **Decimals** do nothing.
+
+* Right-click an axis for its short menu: **Axis…**, **Text…**, **Log**, **Grid** and **Reverse**.
+
+.. _curves-window:
+
+The window Curves
+-----------------
+
+Double-click a curve, press **Style**, or choose right-click > **Curves…**. At the left are the curves of the graph. Select
+several, with ⌘ or ⇧, and a change is for all of them; the boxes show the first. The graph follows at once.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Box
+     - What it sets
+   * - **Axis**
+     - **Left** or **Right** (:ref:`right-axis`).
+   * - **Color**, **Show**
+     - The color, and its opacity: 100 % hides what is behind. Without **Show** the curve stays in the graph and is not drawn.
+   * - **Mode**
+     - **Lines between points**, **Sticks to zero**, **Markers**, **Lines and markers** or **Bars**. A bar goes from the x of its
+       point to that of the next one; the last bar is as wide as the one before it.
+   * - **Line**, **Marker**
+     - Size and style of the line, size and shape of the markers. What does nothing in a mode is gray.
+   * - **Fill to zero**
+     - Fills between the curve and zero, with a color and an opacity of its own.
+   * - **Error bars**
+     - :ref:`Below <error-bars>`.
+   * - **Offset**, **Multiplier**
+     - Where the curve is drawn: **multiplier × data + offset**, along x and y. A multiplier of 1 or 0 is none.
+
+* **Automatic** gives the chosen curves the look of athina again. Axis, offset, multiplier and error bars stay.
+* **Save default** makes new curves begin like this one, without its axis, offset, multiplier and error bars.
+* Right-click a curve for **Bring to Front**, **Send to Back** and **Hide**. The curves of one axis lie together, over or under those of
+  the other.
+
+.. _move-a-curve:
+
+Move a curve
+------------
+
+Hold the mouse still on a curve for about half a second, and the curve goes with the mouse. The offset stands in the lower left corner.
+
+* **Shift**: only along x or only along y.
+* **Option (Alt)**: changes the Y multiplier. Zero stays where it is, or the value of cursor A when that is on this curve.
+* **Esc** puts the curve back while you drag, **⌘Z** after that. Right-click the curve > **Remove Offset** does so at any time.
+* On a log axis the drag changes the multiplier: the curve keeps its shape.
+
+**Your data stay as they are.** Cursors on the curve, fits, **Measure**, copied values and exported numbers are those of the data, not
+of the place where the curve is drawn. While a curve is moved or multiplied, a line under the graph says so. A free cursor reads the
+axes.
+
+.. _right-axis:
+
+The right axis
+--------------
+
+For two curves with other values, such as an XAS spectrum and its XMCD: right-click one of them > **Move to Right Axis**.
+
+* The right axis has its own range, title, ticks and scale, in the windows Axis and Text. Its title is that of the first curve on it.
+* x is common. Dragging and zooming in the graph change both; the wheel over an axis changes only this one; ⌘A shows everything.
+* The axis is there as long as a curve uses it, also a hidden one. With all curves at the right there is no left axis.
+* The curve of **Compare** is at the right from the beginning. Move it to the left to see both with one axis.
+
+.. _error-bars:
+
+Error bars
+----------
+
+Tick **Error bars** in the window Curves. **Options…** has for Y and for X:
+
+* **% of value**, **Square root of value** (for counts) or **Constant**;
+* **Dataset +/−**: the errors are in 1D datasets of the experiment with as many points as the curve, one for the errors upwards (or to
+  the right) and one for the others. **Same as plus** takes the first for both, **None** draws no bars on that side. Errors in meV are
+  converted for a curve in eV; without a unit they are in that of the curve.
+
+**Shading instead of bars** draws a band along the curve. The other boxes set the size and color of the bars and their caps.
+
+* Errors are of the data: a multiplier of the curve multiplies them, too.
+* A point without an error (NaN) has no bar. On a log axis a bar that ends below zero goes down to the edge.
+* When a dataset with errors changes, the bars follow. When it has another number of points then, or is gone, the bars are not drawn and the line
+  under the graph says so.
+* A derivative or a Fourier transform has no error bars.
+* **Export…** as CSV and **Export Profiles…** write the curves without the errors. Errors in datasets can be exported as profiles
+  of their own.
+
+.. _show-as:
+
+Show as
+-------
+
+Right-click beside the curves > **Show as**:
+
+* **Data**, **Derivative**, **Fourier Transform (FFT)** or **Y Against Y′**: one of them, for all curves of the graph.
+* **Subtract Mean** takes the mean off each curve, and **Average Curve** adds the mean of the curves at the left axis.
+
+Only the drawing changes, not the data.
 
 .. _text-window:
 
@@ -252,14 +365,13 @@ the column of the **Slice viewer**, have the dialog, the window Text, the titles
   Slice viewer.
 * These graphs have no **Save default**, and the drawing tools do not work on them.
 * Two graphs under each other share the range of their x axis, and **Reverse**.
-* **Invert Axis** in the right-click menu of a graph turns that one graph only, and **All Automatic** leaves it so. Turn it back
-  in the same menu.
+* The window Curves, the right axis and error bars are not for these graphs.
 * The purple axes at the right of the sum rules cannot be changed.
 
 On the figure page
 ------------------
 
-A panel has the look of its window: titles, range, ticks, frame, legend and drawing (:doc:`figure_page`). Above it
+A panel has the look of its window: curves, axes, titles, range, ticks, frame, legend and drawing (:doc:`figure_page`). Above it
 stands the title that you typed; the name of a dataset, which a window puts there, does not. Double-click
 the numbers of an axis there for the same dialog. What you type on the page is for this panel only, and stays when the
 window changes.
@@ -283,8 +395,8 @@ drawing stay; a message in the window says so.
 What is kept
 ------------
 
-* **Save Experiment** keeps the look and the drawing of every open window of a profile, for a saved profile also its
-  Plot Options (log axes, grid), and the look of the axes of every open image. (What you draw on an image is kept with the dataset.)
+* **Save Experiment** keeps the look and the drawing of every open window of a profile, for a saved profile also **Show
+  as** and log axes, and the look of the axes of every open image. (What you draw on an image is kept with the dataset.)
 * **Closing the window ends its look.** Opened again from the Data Browser, the graph is as new. To keep it, choose
   **Graph > Save Graph…**: a :ref:`saved graph <saved-graphs>` opens again as it was, with all its curves, its legend and
   its axes. Or put it in a figure (**Graph > New Figure**), which keeps its look too.

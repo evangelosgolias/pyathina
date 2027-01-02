@@ -10,6 +10,18 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
+* New: the window **Curves** in place of **Profile Style** (double-click a curve, **Style**, or right-click > **Curves…**). It lists all
+  curves of a graph, changes several at once, and has markers alone, sticks, bars, opacity, **Fill to zero**, offset and multiplier
+  (:ref:`curves-window`).
+* New: **hold the mouse on a curve** and it goes with the mouse; with Option (Alt) it gets higher or lower. The data stay as they are, and so
+  do all numbers that you read, fit or export. A line under the graph says that a curve is moved (:ref:`move-a-curve`).
+* New: a **right axis**: right-click a curve > **Move to Right Axis** (:ref:`right-axis`).
+* New: **error bars** in % of the value, as its square root, constant or from datasets, also as a shading (:ref:`error-bars`).
+* The **right-click menus** of graphs and images are short and depend on what is under the mouse. pyqtgraph's entries are gone: log axes, grid and
+  reverse are in the menu of an axis and in the window Axis, derivative and Fourier transform under **Show as** (:ref:`show-as`).
+* **Derivative** and **Fourier Transform (FFT)** are for the curve of **Compare**, too. It was drawn as its data beside them.
+* **Fill to zero** on a log axis goes down to the edge of the graph. It ended at 1.
+* The legend shows a curve with a fill as a line with a patch of the fill below it.
 * New: **Right-click > Text…** on a graph or an image (also **Graph > Text…**) sets the words, font, size, color, bold, italic, underline
   and strikethrough of each text: the title, the titles and numbers of the axes, and every name in the legend, one by one or all
   together (:ref:`text-window`).

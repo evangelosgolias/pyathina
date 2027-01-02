@@ -40,8 +40,8 @@ Point trace
    :members:
    :show-inheritance:
 
-Transforms of Plot Options
---------------------------
+Show as: derivative, Fourier transform
+--------------------------------------
 
 .. automodule:: pyathina.plot_options
    :members:
