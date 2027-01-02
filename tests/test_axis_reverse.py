@@ -23,6 +23,7 @@ from pyathina.lineslice import LineSliceWindow
 from pyathina.slice_viewer import SliceViewerWindow
 from tests.settled import settle
 from tests.test_axis_dialog import (
+    choose_of_axis,
     ENERGY,
     LEFT,
     GraphCase,
@@ -302,19 +303,17 @@ class ImageTests(ImageAxesCase):
         look.set_range("left", None, None, True)
         self.assertEqual(picture(), plain.mirrored(True, True))
 
-    def test_invert_axis_of_the_menu_is_the_same(self) -> None:
+    def test_reverse_of_the_menu_is_the_same(self) -> None:
         window = self.image()
         look, view = window.viewer.look, window.viewer.plot.vb
-        for number, name in enumerate(("top", "left")):
-            view.menu.updateState()  # (as when it opens)
-            view.menu.ctrl[number].invertCheck.click()
+        for name in ("top", "left"):
+            self.assertFalse(choose_of_axis(look, name, "Reverse"))
             dialog = dialog_of(look, name)
             self.assertEqual(shown(dialog)["reverse"], (True, False))
             self.assertEqual(look.state()["typed"][name]["reverse"], True)
             view.autoRange()
             tick_reverse(dialog)
-            view.menu.updateState()
-            self.assertEqual(view.menu.ctrl[number].invertCheck.isChecked(), bool(number))
+            self.assertEqual(look.reversed(), (False, False))
         self.assertEqual(look.state(), {})
 
     def test_a_range_of_an_older_file_turns_nothing(self) -> None:

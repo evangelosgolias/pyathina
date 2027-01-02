@@ -259,7 +259,7 @@ class RegionTests(GraphCase):
                 maximum(QRectF(50.0, 0.0, 11.0, 20.0))
                 bar._start_normalization("max")
                 self.assertIsNone(bar._region)
-                self.assertIn("Y vs. Y'", said.call_args.args[2])
+                self.assertIn("Show as > Data", said.call_args.args[2])
                 getattr(options(window), box).setChecked(False)
             self.assertEqual((said.call_count, results), (4, []))
             # Turned on after the region was there.

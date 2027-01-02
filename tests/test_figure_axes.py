@@ -29,7 +29,7 @@ from pyathina.plot_defaults import set_plot_defaults
 from pyathina.preferences import Preferences
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from tests import test_figure_window as figure_window_tests
-from tests.test_axis_dialog import choose_side, leave, shown, type_in
+from tests.test_axis_dialog import choose_side, grid_box, leave, shown, tick_grid, type_in
 from tests.settled import settle
 
 LEFT = Qt.MouseButton.LeftButton
@@ -383,10 +383,10 @@ class TypedOnThePageTests(PageAxesTestCase):
         figure = self.still(self.figure())
         drawn = lambda: [step for step in figure.laid.panels[0].drawn.inside.steps if step[0] == "drawLine"]
         self.assertEqual(drawn(), [])  # the grid that every window has stays out, as before
-        choose_side(self.dialog(figure), "Grid lines")
+        tick_grid(self.dialog(figure))
         self.assertGreater(len(drawn()), 5)
-        self.assertEqual(shown(figure.axis_dialog)["ticks"], ("Grid lines", False))
-        choose_side(figure.axis_dialog, "Inside")
+        self.assertEqual(grid_box(figure.axis_dialog), (True, False))
+        tick_grid(figure.axis_dialog)
         self.assertEqual(drawn(), [])
         graph.graph_look.set("left", "ticks", "grid")
         figure.look_again(at_once=True)

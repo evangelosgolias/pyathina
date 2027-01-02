@@ -119,6 +119,17 @@ def tick_reverse(dialog) -> None:
     settle(20)
 
 
+def grid_box(dialog) -> tuple[bool, bool]:
+    """Whether Grid is ticked, and gray."""
+    return dialog.chk_grid.isChecked(), dialog.chk_grid.property("pyathina_style") == "automatic"
+
+
+def tick_grid(dialog) -> None:
+    box = dialog.chk_grid
+    QTest.mouseClick(box, LEFT, pos=QPoint(8, box.height() // 2))
+    settle(20)
+
+
 def choose_side(dialog, text: str, box=None) -> None:
     """In the list Ticks point, or that of ``box``, by the keyboard."""
     box = box or dialog.cmb_ticks
@@ -130,10 +141,11 @@ def choose_side(dialog, text: str, box=None) -> None:
 
 
 def graph_menu(look: GraphLook):
-    """The menu of a right-click on the graph."""
-    viewport = look.plot.getViewWidget().viewport()
-    at = on_screen(look, look.plot.vb.sceneBoundingRect().center())
-    QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=at)
+    """The menu of a right-click on the graph, beside its curves."""
+    viewport, box = look.plot.getViewWidget().viewport(), look.plot.vb.sceneBoundingRect()
+    places = (QPointF(box.center().x(), box.top() + share * box.height()) for share in (0.5, 0.25, 0.75, 0.05))
+    place = next(place for place in places if not getattr(look.window, "curve_at", lambda _place: "")(place))
+    QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=on_screen(look, place))
     settle(30)
     return QApplication.activePopupWidget()
 
@@ -141,6 +153,20 @@ def graph_menu(look: GraphLook):
 def choose_in_menu(look: GraphLook, text: str) -> bool:
     """Click an entry; whether it had a tick before."""
     menu = graph_menu(look)
+    action = next(action for action in menu.actions() if action.text() == text)
+    ticked = action.isChecked()
+    QTest.mouseClick(menu, LEFT, pos=menu.actionGeometry(action).center())
+    settle(30)
+    return ticked
+
+
+def choose_of_axis(look, name: str, text: str) -> bool:
+    """Click an entry of the right-click menu of an axis; whether it had a
+    tick before."""
+    viewport = look.plot.getViewWidget().viewport()
+    QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=on_screen(look, look.plot.mapRectToScene(look.axes[name].geometry()).center()))
+    settle(30)
+    menu = QApplication.activePopupWidget()
     action = next(action for action in menu.actions() if action.text() == text)
     ticked = action.isChecked()
     QTest.mouseClick(menu, LEFT, pos=menu.actionGeometry(action).center())
@@ -390,15 +416,18 @@ class MouseTests(GraphCase):
         self.assertIsNot(axis.grid, False)
         look.open_dialog("bottom")
         dialog = look.dialog
-        self.assertEqual(shown(dialog)["ticks"], ("Grid lines", True))
+        self.assertEqual(grid_box(dialog), (True, True))
+        self.assertFalse(dialog.cmb_ticks.isEnabled())  # lines in place of ticks
         type_in(dialog, "step", "10")  # grid lines at other places
-        self.assertEqual((shown(dialog)["ticks"], axis.grid is False), (("Grid lines", True), False))
+        self.assertEqual((grid_box(dialog), axis.grid is False), ((True, True), False))
+        tick_grid(dialog)
+        self.assertEqual((grid_box(dialog), axis.grid), ((False, False), False))
         for side, text, length in (("inside", "Inside", -9), ("outside", "Outside", 9), ("none", "No ticks", 0)):
             choose_side(dialog, text)
             self.assertEqual((axis.own["ticks"], axis.style["tickLength"], axis.grid), (side, length, False))
             self.assertEqual(shown(dialog)["ticks"], (text, False))
         look.plot.showGrid(x=False, y=False)
-        choose_side(dialog, "Grid lines")
+        tick_grid(dialog)
         self.assertIsNot(axis.grid, False)
         dialog.btn_automatic.click()
         self.assertEqual((shown(dialog)["ticks"], axis.grid), (("Inside", True), False))

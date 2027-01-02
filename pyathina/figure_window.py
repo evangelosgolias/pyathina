@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -569,6 +569,7 @@ class PanelAxes(QObject):
     changed = pyqtSignal()
     kind = None  # no new graph begins like it
     keys = KEYS
+    has_scales = False  # those of the window
 
     def __init__(self, figure: FigureWindow, key: str) -> None:
         super().__init__(figure)
@@ -585,7 +586,6 @@ class PanelAxes(QObject):
     def on_image(self) -> bool:
         return self._panel.kind == "image"
 
-    @property
     def axis_names(self) -> list[str]:
         return sorted(self._content().axes, key=lambda name: name == "left")  # x before y
 
@@ -632,6 +632,17 @@ class PanelAxes(QObject):
                 self._set(name, key, value)
 
         self.window.do(change, typing=box and f"{self.key} {name} {box}")
+
+    def set_reverse(self, name: str, reverse: bool) -> None:
+        typed = self.typed(name)
+        self.set_range(name, typed.get("from"), typed.get("to"), reverse)
+
+    def set_grid(self, names: Sequence[str], shown: bool) -> None:
+        def change() -> None:
+            for name in names:
+                self._set(name, "ticks", "grid" if shown else None)
+
+        self.window.do(change)
 
     def _set(self, name: str, key: str, value) -> None:
         panel, content = self._panel, self._content()
@@ -1351,7 +1362,7 @@ class FigureWindow(QMainWindow):
             panel, window = self.page.panel(key), self._follows[key]
             if size_only and panel.kind == "graph":
                 # (Opened with an experiment of athina 1.81.7 or earlier, the
-                # window has no Plot Options; the page has them still.)
+                # window has no Show as; the page has them still.)
                 panel.look = {**panel.look, "plot": look.get("plot")}
             else:
                 panel.look = self.context.whole_look(window) or panel.look

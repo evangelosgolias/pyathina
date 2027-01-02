@@ -777,7 +777,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def _update_axis_scales(self) -> None:
         """Curve data stays in natural units; only the axis numbers are shown
         scaled, matching the calibrated measurement read-outs. The right-click
-        menu's Plot Options draw other numbers than the data."""
+        menu's Show as draws other numbers than the data."""
         scale = self.x_scale() if self.is_calibrated() else 1.0
         x_scale, y_scale = plot_options.drawn_scales(self.plot_widget.getPlotItem(), scale)
         for name, drawn, data in (("bottom", x_scale, scale), ("left", y_scale, 1.0), ("right", y_scale, 1.0)):
@@ -1150,7 +1150,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         return float(value)
 
     def _distance_scales(self) -> tuple[float, float]:
-        """What distances on the graph are multiplied by, as its Plot Options
+        """What distances on the graph are multiplied by, as its Show as
         are: those along x and those along y."""
         return plot_options.drawn_scales(self.plot_widget.getPlotItem(), self.x_scale(), self.y_scale())
 

@@ -85,7 +85,8 @@ class HoldTests(HoldCase):
         self.assertEqual((place.x_multiplier, place.y_multiplier), (1.0, 1.0))
         self.assertEqual(window.place_of_curve("main"), AS_IT_IS)
         self.release(window, at + way)
-        self.assertFalse(window.curve_drag.is_moving() or window.curve_drag.readout.isVisible())
+        self.assertFalse(window.curve_drag.is_moving())
+        self.assertIsNone(window.curve_drag.readout)
         self.assertIn("Co_plus is drawn moved up by", window.place_note.text())
         # The data, the view and the marquee are as they were.
         self.assertEqual(window.profile_values_text(), text)
@@ -111,19 +112,16 @@ class HoldTests(HoldCase):
         self.assertEqual(window.place_of_curve("main"), AS_IT_IS)
         styled(window, "main", place=placed)
         settle(10)
-        look, entry = window.graph_look, None
-        for on_curve in (False, True):
-            if on_curve:
-                spot = on_screen(look, drawn_at(window, "main", ENERGY[40] + placed.x_offset, FE[40] + placed.y_offset))
-                QTest.mouseClick(window.plot_widget.viewport(), Qt.MouseButton.RightButton, pos=spot)
-                settle(20)
-                menu = QApplication.activePopupWidget()
-            else:
-                menu = graph_menu(look)
-            entry = next(action for action in menu.actions() if action.text() == "Remove Offset")
-            self.assertEqual(entry.isVisible(), on_curve)
-            if not on_curve:
-                menu.close()
+        look = window.graph_look
+        menu = graph_menu(look)  # beside the curve
+        self.assertNotIn("Remove Offset", [action.text() for action in menu.actions()])
+        menu.close()
+        spot = on_screen(look, drawn_at(window, "main", ENERGY[40] + placed.x_offset, FE[40] + placed.y_offset))
+        QTest.mouseClick(window.plot_widget.viewport(), Qt.MouseButton.RightButton, pos=spot)
+        settle(20)
+        menu = QApplication.activePopupWidget()
+        entry = next(action for action in menu.actions() if action.text() == "Remove Offset")
+        self.assertTrue(entry.isVisible())
         QTest.mouseClick(menu, LEFT, pos=menu.actionGeometry(entry).center())
         settle(10)
         self.assertEqual(window.place_of_curve("main"), AS_IT_IS)

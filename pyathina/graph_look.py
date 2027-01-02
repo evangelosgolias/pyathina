@@ -12,7 +12,7 @@ Double-click the numbers of an axis for the Axis dialog (:mod:`pyathina.axis_dia
 a title or a name in the legend to type over it (:mod:`pyathina.graph_text` has the
 codes for small letters, signs and styles); the legend can be dragged. Right-click >
 Text… sets the font, size and color of each text (:mod:`pyathina.text_dialog`). When an axis comes to
-show something else (a scale, another unit, a Plot Option), what was typed for it is
+show something else (a scale, another unit, Show as), what was typed for it is
 forgotten.
 
 :meth:`GraphLook.state` is what an experiment keeps of it::
@@ -65,6 +65,7 @@ from pyathina.graph_axis import (
     usual_size,
     usual_title,
 )
+from pyathina.graph_menu import OF_AXIS, OF_GRAPH, OrderedMenu, show_as_menu, tick
 from pyathina.graph_text import styled_html, taken_style, typed_html, typed_plain
 from pyathina.info_cursor import label_parts, log_axes, to_view
 from pyathina.plain_text import html_text
@@ -159,6 +160,7 @@ class AxesLook(QObject):
     drawn_anew = pyqtSignal()  # an axis with other ticks or numbers
     on_image = False
     keys = KEYS  # what can be typed in the Axis dialog
+    has_scales = False  # whether its axes can be logarithmic
 
     def __init__(
         self, window: QWidget, kind: str | None, plot: pg.PlotItem, autoscale: Callable[[], None], sides: Sequence[str]
@@ -174,7 +176,9 @@ class AxesLook(QObject):
         self._default: dict = {}  # what an axis begins with
         self.dialog: AxisDialog | None = None
         self.text_dialog: TextDialog | None = None
-        self.clicked = QPointF()  # where in the scene, for the right-click menu
+        self.clicked = QPointF()  # where in the scene, for the right-click menus
+        self._axis_menu: OrderedMenu | None = None
+        self._axis_clicked = ""
         plot.scene().sigMouseClicked.connect(self._note_click)
         self.editor: _TypeOver | None = None
 
@@ -204,19 +208,33 @@ class AxesLook(QObject):
 
     # ............................................................ the menu
     def _take_menu(self, menu: QMenu) -> None:
-        """The entries of :meth:`add_to_menu` stand after View All."""
-        actions, view_all = menu.actions(), getattr(menu, "viewAll", None)
-        after = actions.index(view_all) + 1 if view_all in actions else len(actions)
-        self._menu_place = menu, actions[after] if after < len(actions) else None
+        self.menu = OrderedMenu(menu, OF_GRAPH)
+        self.add_to_menu = self.menu.add
 
-    def add_to_menu(self, text: str, clicked: Callable[[], None], update: Callable[[QAction], None] = lambda action: None) -> None:
-        """An entry in the right-click menu; ``update`` is called each time the
-        menu opens."""
-        menu, before = self._menu_place
-        action = QAction(text, menu)
-        action.triggered.connect(lambda _checked=False: clicked())
-        menu.aboutToShow.connect(lambda: update(action))
-        menu.insertAction(before, action)
+    def open_axis_menu(self, axis: LookAxis, event) -> None:
+        """The right-click menu of an axis."""
+        if self._axis_menu is None:
+            self._axis_menu = self._make_axis_menu()
+        self._axis_clicked, self.clicked = axis.orientation, event.scenePos()
+        self._axis_menu.menu.popup(event.screenPos().toPoint())
+
+    def _make_axis_menu(self) -> OrderedMenu:
+        menu = OrderedMenu(QMenu(self.plot.getViewWidget()), OF_AXIS)
+        now = lambda: self._axis_clicked  # noqa: E731
+        menu.add("Axis…", lambda: self.open_dialog(now()))
+        menu.add("Text…", lambda: self.open_text_dialog(self.text_at(self.clicked) or f"{now()} numbers"))
+        ticked = {
+            "Log": (lambda: self.axes[now()].logMode, lambda on: self.set_log(now(), on)),
+            "Grid": (lambda: self.axes[now()].side() == "grid", lambda on: self.set_grid([now()], on)),
+            "Reverse": (lambda: self.turned(now())[0], lambda on: self.set_reverse(now(), on)),
+        }
+        if self.on_image:
+            del ticked["Grid"]
+        if not self.has_scales:
+            del ticked["Log"]
+        for text, (is_on, choose) in ticked.items():
+            menu.add(text, lambda is_on=is_on, choose=choose: choose(not is_on()), lambda action, is_on=is_on: tick(action, is_on()))
+        return menu
 
     def _note_click(self, event) -> None:
         self.clicked = event.scenePos()
@@ -300,8 +318,9 @@ class AxesLook(QObject):
         self._draw(name, ranged=key in ("from", "to"))
 
     def set_all(self, key: str, value) -> None:
-        """:meth:`set`, for every axis."""
-        for name in self.axes:
+        """:meth:`set`, for every axis that is there. (One that comes later with
+        a curve would bring back what was made automatic in the meantime.)"""
+        for name in self.axis_names():
             self.set(name, key, value)
 
     def _take(self, name: str, typed: dict) -> None:
@@ -321,6 +340,17 @@ class AxesLook(QObject):
         self._turn_as_typed(name)
         after = self.typed(name)
         self._draw(name, ranged=any(before.get(key) != after.get(key) for key in ("from", "to")))
+
+    def set_reverse(self, name: str, reverse: bool) -> None:
+        typed = self.typed(name)
+        self.set_range(name, typed.get("from"), typed.get("to"), reverse)
+
+    def set_grid(self, names: Sequence[str], shown: bool) -> None:
+        """Lines across the graph, in place of the ticks of these axes."""
+        for name in names:
+            self.set(name, "ticks", "grid" if shown else None)
+            if not shown and self.axes[name].side() == "grid":  # (Preferences have them)
+                self.set(name, "ticks", "inside")
 
     def forget(self, axis: LookAxis) -> None:
         """An axis shows something else now: as in a new window."""
@@ -439,9 +469,9 @@ class AxesLook(QObject):
 
     # ................................................... kept with the window
     def state(self, *, options: bool = False) -> dict:
-        """What was typed. (An experiment does not keep Plot Options, so
-        neither what was typed for the axes of what they draw. A figure keeps
-        them: ``options``.)"""
+        """What was typed. (An experiment does not keep Show as, so
+        neither what was typed for the axes of what it draws. A figure keeps
+        it: ``options``.)"""
         if not options and any(modes_on(self.plot).values()):
             return {}
         there = self.axis_names()
@@ -616,6 +646,7 @@ class GraphLook(AxesLook):
         legend: pg.LegendItem | None = None,
         legend_usual: Callable[[], bool] = lambda: True,
         curve_clicked: Callable[[QPointF], bool] | None = None,
+        curve_menu: Callable[[QPointF], QMenu | None] = lambda place: None,
         shares_x: GraphLook | None = None,
         right: RightAxis | None = None,
     ) -> None:
@@ -624,6 +655,7 @@ class GraphLook(AxesLook):
         shows all of the graph, as pyqtgraph does without it; ``legend_usual``
         says whether it has a legend while nobody chose; ``curve_clicked`` is
         told of a double-click on the plot and says whether a curve was there;
+        ``curve_menu``: the right-click menu of the curve at a place, if any;
         ``shares_x``: the graph over this one, that its x axis is linked to;
         ``right``: its other y axis."""
         self.right = right
@@ -655,14 +687,20 @@ class GraphLook(AxesLook):
         self._take_title()
         self._take_legend(legend, legend_usual)
         menu = view.menu
+        self.has_scales = menu is not None and kind != "plane"  # (that is an image)
         if menu is None:  # (a small graph, without pyqtgraph's)
             menu, view.mouseClickEvent = QMenu(plot.getViewWidget()), self._open_small_menu
-        self._tell_of_clicks(curve_clicked)
+        self._tell_of_clicks(curve_clicked, curve_menu)
         self._take_menu(menu)
-        self.add_to_menu("Title", self._title_ticked, lambda action: self._tick(action, self.has_title()))
+        self.add_to_menu("Title", self._title_ticked, lambda action: tick(action, self.has_title()))
         if legend is not None:
-            self.add_to_menu("Legend", lambda: self.set_legend(not self.has_legend()), lambda action: self._tick(action, self.has_legend()))
+            self.add_to_menu("Legend", lambda: self.set_legend(not self.has_legend()), lambda action: tick(action, self.has_legend()))
         self._add_dialogs_to_menu()
+        if self.has_scales:
+            self.menu.put("Show as", show_as_menu(plot, menu).menuAction())
+        for action in plot.scene().contextMenu:  # (pyqtgraph's own, which it adds to the menu that is there)
+            action.setText("Export…")
+            self.menu.put("Export…", action)
         self.frame = _Frame(plot)
         for mode, box in boxes(plot).items():
             box.toggled.connect(lambda _on, mode=mode: self._option_toggled(mode))
@@ -671,9 +709,9 @@ class GraphLook(AxesLook):
     def _open_small_menu(self, event) -> None:
         if event.button() == Qt.MouseButton.RightButton:
             event.accept()
-            self._menu_place[0].popup(event.screenPos().toPoint())
+            self.menu.menu.popup(event.screenPos().toPoint())
 
-    def _tell_of_clicks(self, curve_clicked: Callable[[QPointF], bool] | None) -> None:
+    def _tell_of_clicks(self, curve_clicked: Callable[[QPointF], bool] | None, curve_menu: Callable[[QPointF], QMenu | None]) -> None:
         view = self.plot.vb
         clicked = view.mouseClickEvent
 
@@ -681,6 +719,9 @@ class GraphLook(AxesLook):
             self.clicked = event.scenePos()  # (for the menu, which opens before the scene tells of the click)
             if curve_clicked is not None and event.double() and event.button() == Qt.MouseButton.LeftButton and curve_clicked(event.scenePos()):
                 event.accept()
+            elif event.button() == Qt.MouseButton.RightButton and (menu := curve_menu(event.scenePos())) is not None:
+                event.accept()
+                menu.popup(event.screenPos().toPoint())
             else:
                 clicked(event)
 
@@ -692,7 +733,7 @@ class GraphLook(AxesLook):
         view, widget = self.plot.vb, self.plot.getViewWidget()
         self.drawing = DrawingLayer(view, parent=widget)
         self.drawing.on_graph = self.kind != "plane"
-        if self.drawing.on_graph:  # (Plot Options do not move the image of a plane)
+        if self.drawing.on_graph:  # (the image of a plane has no log axes)
             self.drawing.log_axes = lambda: log_axes(self.plot)
         self.drawing.changed.connect(self.changed)
         self.drawing.active_changed.connect(self._drawing_active_changed)
@@ -824,6 +865,19 @@ class GraphLook(AxesLook):
         self._turn_as_typed(name)
         self.show_all(name)
 
+    def is_log(self, name: str) -> bool:
+        return self.axes[name].logMode
+
+    def set_log(self, name: str, log: bool) -> None:
+        right, boxes_of = self.right, self.plot.ctrl
+        if name == RIGHT:
+            right.set_log(log)
+        else:
+            if name == "left" and right is not None and right.axis.isVisible():
+                right.set_log(right.log)  # (it went with the left one until now)
+            (boxes_of.logXCheck if name == "bottom" else boxes_of.logYCheck).setChecked(log)
+        self.changed.emit()
+
     def _option_toggled(self, mode: str) -> None:
         for name in ("left", RIGHT) if self.right is not None else ("left",):
             self.forget(self.axes[name])
@@ -907,7 +961,6 @@ class GraphLook(AxesLook):
     def _put_range(self, name: str) -> None:
         turned, ends = self._typed_range(name, self._seen(self.axes[name]))
         for look in self._sharing(name):
-            # (Invert Axis of the menu is of one graph, a typed range of both.)
             look._turn(name, look._asked_turned(name) if ends is None else turned)
         if ends is not None:
             self.view_of(name).setRange(**{"xRange" if name == "bottom" else "yRange": ends}, padding=0.0, disableAutoRange=False)
@@ -1129,11 +1182,6 @@ class GraphLook(AxesLook):
         self.legend.setVisible(self.has_legend())
         self.changed.emit()
 
-    @staticmethod
-    def _tick(action: QAction, shown: bool) -> None:
-        action.setCheckable(True)
-        action.setChecked(shown)
-
     def _place_legend(self) -> None:
         if self.legend_place is not None:
             self.legend.anchor(self.legend_place, self.legend_place)
@@ -1222,6 +1270,11 @@ class GraphLook(AxesLook):
                 name = typed_plain(self.names[key]) if key in self.names else usual
                 texts[f"name {key}"] = f"Legend, {' '.join(name.split())}"
         return texts
+
+    def name_of(self, curve) -> str:
+        """Its name in the legend, as a text; empty: it is not there."""
+        keys = [key for item, key, _usual in self.rows if item is curve]
+        return f"name {keys[0]}" if keys and self.has_legend() else ""
 
     def text_at(self, place: QPointF) -> str:
         label = self.plot.titleLabel
@@ -1355,24 +1408,10 @@ class ImageLook(AxesLook):
         view.updateAutoRange = self._then_typed_ranges(view.updateAutoRange)
         if view.menu is not None:
             self._take_menu(view.menu)
-            self._take_invert_axis(view.menu)
             self._add_dialogs_to_menu()
 
     def is_drawing(self) -> bool:
         return self._is_drawing()
-
-    def _take_invert_axis(self, menu: QMenu) -> None:
-        """Invert Axis of pyqtgraph's menu is the same as Reverse of the dialog."""
-        for name in self.axes:
-            number = self._number(name)
-            box = menu.ctrl[number].invertCheck
-            box.toggled.disconnect()
-            box.toggled.connect(lambda turned, name=name, number=number: self._invert(name, turned != self.usually_turned[number]))
-
-    def _invert(self, name: str, reverse: bool) -> None:
-        if reverse != self.turned(name)[0]:  # (the menu also puts its box to what is drawn)
-            self._take(name, {"reverse": reverse or None})
-            self._draw(name, ranged=False)
 
     def _number(self, name: str) -> int:
         return 0 if self.axes[name].level else 1

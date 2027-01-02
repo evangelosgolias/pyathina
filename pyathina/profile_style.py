@@ -126,6 +126,7 @@ class ProfileCurveStyle:
     mode: str = ""  # one of MODE_LABELS; "": by the symbol, as before 1.83
     axis: str = ""  # "left", "right" or where the curve usually is
     place: CurvePlace = AS_IT_IS
+    layer: int = 0  # the higher is drawn over the others; of one layer, the later in the graph
 
     def normalized(self, *, default_color: str = "#000000") -> "ProfileCurveStyle":
         line_style = str(self.line_style)
@@ -146,6 +147,7 @@ class ProfileCurveStyle:
             mode=mode,
             axis=self.axis if self.axis in ("left", "right") else "",
             place=self.place.normalized(),
+            layer=int(_number(self.layer)),
             color=_normalized_color(self.color, default_color),
             width=max(0.5, min(float(self.width), 12.0)),
             line_style=line_style,
@@ -174,8 +176,8 @@ class ProfileCurveStyle:
 
     def at_place_of(self, other: ProfileCurveStyle) -> ProfileCurveStyle:
         """This look, with what belongs to the ``other`` curve and to no look:
-        its axis and its place."""
-        return replace(self, axis=other.axis, place=other.place)
+        its axis, its place and its layer."""
+        return replace(self, axis=other.axis, place=other.place, layer=other.layer)
 
     def to_dict(self) -> dict:
         """As plain values. What is new since 1.82 only where it is used: a
@@ -188,6 +190,8 @@ class ProfileCurveStyle:
             later["axis"] = style.axis
         if style.place != AS_IT_IS:
             later["place"] = asdict(style.place)
+        if style.layer:
+            later["layer"] = style.layer
         return {
             "color": style.color,
             "width": float(style.width),
@@ -224,6 +228,7 @@ class ProfileCurveStyle:
             fill_opacity=float(payload.get("fill_opacity", 0.18)),
             mode=str(payload.get("mode", "")),
             axis=str(payload.get("axis", "")),
+            layer=payload.get("layer", 0),
             place=CurvePlace(**{one.name: place[one.name] for one in fields(CurvePlace) if one.name in place}),
         ).normalized(default_color=default_color)
 

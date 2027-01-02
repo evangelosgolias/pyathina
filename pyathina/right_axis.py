@@ -66,7 +66,6 @@ class RightAxis(QObject):
         main = plot.vb
         self.view = _SideView(main, marquee)
         self.view.setParentItem(main)
-        self.view.setZValue(-0.5)  # under the curves of the left axis
         self.view.enableAutoRange(x=False)
         self.axis.linkToView(self.view)
         bounds = main.childrenBounds
@@ -98,16 +97,18 @@ class RightAxis(QObject):
         """Those on it, hidden ones too."""
         return [item for item in self.view.addedItems if item in self.plot.items]
 
-    def place(self, left: Sequence, right: Sequence) -> None:
-        """The curves of the graph that are on the two axes now, each in their
-        order."""
+    def place(self, left: Sequence, right: Sequence, right_above: bool = False) -> None:
+        """The curves of the graph that are on the two axes now, each from the
+        lowest to the uppermost. Those of one axis are drawn together, over or
+        under those of the other."""
+        self.view.setZValue(0.5 if right_above else -0.5)
         for view, other, curves in ((self.plot.vb, self.view, left), (self.view, self.plot.vb, right)):
             for curve, after in zip(reversed(curves), (None, *reversed(curves))):
                 if curve not in view.addedItems:
                     other.removeItem(curve)
                     view.addItem(curve)
-                    if after is not None:
-                        curve.stackBefore(after)
+                if after is not None:
+                    curve.stackBefore(after)
         follows = self.plot.vb.state["autoRange"]
         if right and not self.view.isVisible():
             self.view.state["autoRange"][1] = follows[1]

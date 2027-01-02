@@ -64,7 +64,7 @@ from pyathina.ui_features import UserCommand, add_menu_entry
 from pyathina.window_placement import place_beside
 
 GRAPH_FIGURES = "Graph > Figures"
-# What a graph's right-click menu makes of its curves (pyqtgraph's Plot Options).
+# Log axes, and what Show as makes of the curves of a graph, by pyqtgraph's boxes.
 _GRAPH_OPTIONS = (
     "logXCheck", "logYCheck", "fftCheck", "derivativeCheck", "phasemapCheck", "subtractMeanCheck",
     "averageGroup",
@@ -910,7 +910,7 @@ class FiguresMixin:
             if x is not None and y is not None and (len(x) != len(y) or not len(x)):
                 # (The derivative of a transform, which pyqtgraph draws neither,
                 # or the transform of a curve that turns back.)
-                window.figure_notes.append(f"{name} has no curve with these Plot Options")
+                window.figure_notes.append(f"{name} has no curve that can be drawn as the graph shows them")
             elif x is not None and y is not None:
                 style = ProfileCurveStyle.from_dict(window.profile_curve_style_state(target))
                 curves.append(Curve(

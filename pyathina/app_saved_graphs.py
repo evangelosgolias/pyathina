@@ -351,7 +351,7 @@ class SavedGraphsMixin:
     def _graph_window_state(self, window: SavedProfileWindow) -> dict:
         """What Duplicate Graph, a saved graph and an experiment's layout keep
         of a graph of curves: its datasets in their order, each with its style,
-        its look (:mod:`pyathina.graph_look`), range and Plot Options, what
+        its look (:mod:`pyathina.graph_look`), range and Show as, what
         Measure left on it, its size, its place and the title the user gave it."""
         look = window.graph_look
         return {

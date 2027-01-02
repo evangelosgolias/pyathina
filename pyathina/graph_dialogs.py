@@ -35,7 +35,7 @@ from pyqtgraph.graphicsItems.GradientEditorItem import GradientEditorItem
 from pyqtgraph.GraphicsScene.exportDialog import ExportDialog
 from pyqtgraph.GraphicsScene.GraphicsScene import GraphicsScene
 
-from pyathina import plot_options
+from pyathina import graph_menu, plot_options
 from pyathina.plot_options import transformed
 from pyathina.tiff_export import replaced_when_whole
 
@@ -315,13 +315,12 @@ def _show_color_dialog(gradient, tick) -> None:
 
 
 def _not_for_this_item(_item, *_args) -> None:
-    """Plot Options of the right-click menu (FFT, Downsample, Clip to View,
-    Alpha) ask every item of a graph; the edges of a filled area, a line
+    """pyqtgraph's options (FFT, Downsample, Clip to View, Alpha) ask every item of a graph; the edges of a filled area, a line
     being drawn, dots and bars have no such mode, which was an error."""
 
 
 def _average_with_curve(plot, curve) -> None:
-    """Average of Plot Options: the curves shown at the same x, and made again
+    """Show as > Average Curve: the curves shown at the same x, and made again
     when one of them changes. pyqtgraph took them point by point whatever
     their x, began again where one had another number of points, averaged
     the logarithms on log axes, and kept the line when a curve changed."""
@@ -463,6 +462,7 @@ def without_frame(scene):
 def install() -> None:
     """From now on, for the graphs that are made after this."""
     plot_options.install()
+    graph_menu.install()
     GraphicsScene.showExportDialog = _show_export_dialog
     Exporter.fileSaveDialog = _show_file_dialog
     Exporter.fileSaveFinished = _file_chosen

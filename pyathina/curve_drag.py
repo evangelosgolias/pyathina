@@ -8,6 +8,7 @@ from dataclasses import replace
 
 from PyQt6.QtCore import QEvent, QObject, QPointF, Qt, QTimer
 
+from pyathina.cursors import safe_cursor
 from pyathina.formatting import compact_number
 from pyathina.plot_options import curve_drawn
 from pyathina.profile_style import CurvePlace
@@ -55,9 +56,7 @@ class CurveDrag(QObject):
         self._target = ""  # the curve that moves
         self._began = CurvePlace()
         self._followed: list = []  # whether the view follows new values by itself
-        self.readout = ToastLabel(self._port)
-        self.readout.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.readout.hide()
+        self.readout: ToastLabel | None = None  # while a curve moves
 
     def _views(self) -> list:
         return [self._window.plot_widget.getViewBox(), self._window.right_axis.view]
@@ -114,7 +113,9 @@ class CurveDrag(QObject):
         self._followed = [(view, list(view.state["autoRange"])) for view in self._views()]
         for view in self._views():
             view.enableAutoRange(x=False, y=False)
-        self._port.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.readout = ToastLabel(self._port)
+        self.readout.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._port.setCursor(safe_cursor(Qt.CursorShape.SizeAllCursor))
         self._port.grabKeyboard()
         self._say(self._began)
 
@@ -123,6 +124,8 @@ class CurveDrag(QObject):
         self._port.releaseKeyboard()
         self._port.unsetCursor()
         self.readout.hide()
+        self.readout.deleteLater()
+        self.readout = None
         for view, (across, up) in self._followed:
             view.enableAutoRange(x=across, y=up)
 

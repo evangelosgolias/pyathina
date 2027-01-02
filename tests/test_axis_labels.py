@@ -21,7 +21,7 @@ from pyathina.graph_look import DEFAULTS_KEY
 from pyathina.wave_console import WaveConsole
 from tests.main_window_case import MainWindowTestCase
 from tests.settled import settle
-from tests.test_axis_dialog import GraphCase, choose_side, double_click, drawn_numbers, numbers_place, shown, type_in
+from tests.test_axis_dialog import GraphCase, choose_side, double_click, drawn_numbers, numbers_place, shown, tick_grid, type_in
 from tests.test_axis_dialog_images import ImageAxesCase, dialog_of
 from tests.test_figure_axes import PageAxesTestCase
 
@@ -119,7 +119,7 @@ class AllTests(GraphCase):
 
     def test_all_axes_at_once(self) -> None:
         look = self.saved().graph_look
-        both = list(look.axes.values())
+        both = [look.axes["bottom"], look.axes["left"]]
         for name, typed in (("bottom", {"title": "E", "from": 700.0, "reverse": True, "step": 5.0}), ("left", {"decimals": 3})):
             for key, value in typed.items():
                 look.set(name, key, value)
@@ -144,7 +144,7 @@ class AllTests(GraphCase):
         choose_side(dialog, "Left", dialog.cmb_axis)
         self.assertTrue(dialog.edits["title"].isEnabled() and dialog.chk_reverse.isEnabled())
         choose_labels(dialog, NONE)
-        choose_side(dialog, "Grid lines")
+        tick_grid(dialog)
         choose_side(dialog, "All", dialog.cmb_axis)
         found = shown(dialog)
         self.assertEqual((found["labels"], found["ticks"], found["minor"]), (("", False), ("", False), ("1", False)))

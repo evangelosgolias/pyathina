@@ -230,12 +230,17 @@ def general_entries() -> list[CheatsheetEntry]:
             CheatsheetEntry(
                 MOUSE_CATEGORY,
                 "Double-click a curve of a profile",
-                "Profile Style: color, line and symbols",
+                "The Curves window: color, mode, line, markers, offset and multiplier",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                "Hold the mouse on a curve of a profile, then drag",
+                f"Move the curve ({shift.rstrip('+')}: one direction, {option.rstrip('+')}: its size, Esc: back)",
             ),
             CheatsheetEntry(
                 MOUSE_CATEGORY,
                 "Double-click an axis of a graph",
-                "Title, range, ticks, decimals, text size and frame",
+                "Title, range, scale, ticks, grid, decimals and frame",
             ),
             CheatsheetEntry(
                 MOUSE_CATEGORY,

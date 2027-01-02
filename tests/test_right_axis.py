@@ -23,7 +23,7 @@ from pyathina.info_cursor import info_cursor_for
 from pyathina.plot_marquee import WHEEL_HISTORY_GAP_S
 from pyathina.profile_style import CurvePlace
 from tests.settled import settle
-from tests.test_axis_dialog import CO, ENERGY, FE, double_click, drawn_numbers, graph_menu, numbers_place, on_screen
+from tests.test_axis_dialog import CO, ENERGY, FE, choose_side, double_click, drawn_numbers, graph_menu, numbers_place, on_screen
 from tests.test_axis_dialog import type_in as type_axis
 from tests.test_curve_drag import HoldCase
 from tests.test_curves_dialog import pick, styled, take, type_in
@@ -93,7 +93,7 @@ class AxisTests(RightCase):
         self.assertEqual(window.graph_look.axis_names(), ["bottom", "left"])
         text = window.profile_values_text()
         menu = graph_menu(window.graph_look)
-        self.assertFalse(next(one for one in menu.actions() if one.text().startswith("Move to")).isVisible())
+        self.assertFalse([one for one in menu.actions() if one.text().startswith("Move to")])
         menu.close()
         self.menu_entry(window, in_scene(window, "dropped:0", ENERGY[90], XMCD[90]), "Move to Right Axis")
         self.assertEqual(window.graph_look.axis_names(), ["bottom", "left", "right"])
@@ -300,6 +300,20 @@ class AxisDialogTests(RightCase):
         double_click(look, look.axes["right"].label.sceneBoundingRect().center())
         self.assertIsNotNone(look.editor)
         look.editor.end(keep=False)
+
+    def test_the_window_opens_for_one_that_came_while_it_was_closed(self) -> None:
+        """It was opened for Bottom. All is for the axes that were there."""
+        window = self.two(moved=False)
+        look = window.graph_look
+        look.open_dialog("bottom")
+        choose_side(look.dialog, "All", look.dialog.cmb_axis)
+        type_axis(look.dialog, "decimals", "2")
+        look.dialog.close()
+        window.move_to_axis(["dropped:0"], "right")
+        settle(40)
+        look.open_dialog("right")
+        self.assertEqual(look.dialog.axis, "right")
+        self.assertEqual(look.axes["right"].own, {})
 
     def test_log_of_one_axis(self) -> None:
         window = self.two()

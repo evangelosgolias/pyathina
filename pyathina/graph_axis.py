@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 MOST_TICKS = 1000  # more are not drawn
 TICK = 9  # pixels
 ROOM = 20  # pixels beside the plot for the number at the end of an axis
-SIDES = {"grid": "Grid lines", "inside": "Inside", "outside": "Outside", "none": "No ticks"}
+SIDES = {"inside": "Inside", "outside": "Outside", "none": "No ticks"}
 KEYS = ("title", "from", "to", "reverse", "step", "minor", "ticks", "labels", "decimals")  # of the Axis dialog
 STYLES = ("title_style", "numbers_style")  # of the Text window (pyathina.graph_text)
 # What is written at an axis, as the noLabel 0, 1 and 2 of Igor's ModifyGraph.
@@ -46,7 +46,7 @@ def taken(key: str, value):
     if key in STYLES:
         return taken_style(value) or None
     if key in ("ticks", "labels"):
-        return value if isinstance(value, str) and value in (SIDES if key == "ticks" else LABELS) else None
+        return value if isinstance(value, str) and value in ((*SIDES, "grid") if key == "ticks" else LABELS) else None
     if key == "reverse":
         return value if isinstance(value, bool) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -252,7 +252,7 @@ class LookAxis(pg.AxisItem):
             getattr(self, f"setMinimum{way}")(room)
 
     def side(self) -> str:
-        """Where its ticks point, as :data:`SIDES`."""
+        """Where its ticks point, as :data:`SIDES`, or "grid": lines across the graph in place of ticks."""
         return self.own.get("ticks") or ("grid" if self._grid_asked is not False and self.grid_wanted else "inside")
 
     @property
@@ -273,7 +273,7 @@ class LookAxis(pg.AxisItem):
 
     def setGrid(self, grid) -> None:  # noqa: N802 (pyqtgraph API)
         """pyqtgraph draws grid lines in place of the ticks: what was chosen
-        for this axis goes before the box of its menu."""
+        for this axis goes before what the graph began with."""
         self._grid_asked = grid
         lines = round(255 * GRID_ALPHA) if grid is False else grid
         super().setGrid(lines if self.side() == "grid" else False)
@@ -390,6 +390,10 @@ class LookAxis(pg.AxisItem):
     def mouseClickEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
         if self.look is not None and self.look.is_drawing() and event.button() == Qt.MouseButton.LeftButton:
             event.ignore()  # the mouse is the drawing tools' (and grid lines lie over their canvas)
+            return
+        if self.look is not None and event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            self.look.open_axis_menu(self, event)
             return
         if self.look is None or not event.double() or event.button() != Qt.MouseButton.LeftButton:
             super().mouseClickEvent(event)

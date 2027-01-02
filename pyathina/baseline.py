@@ -1230,7 +1230,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         return low, high
 
     def _log_axes_changed(self) -> None:
-        """Log X or Log Y was turned on or off (Plot Options > Transforms):
+        """Log X or Log Y was turned on or off (Axis…, or right-click an axis):
         the nodes and the regions go where the axes have their values now."""
         regions = [self.subrange_region, *self._mask_regions]
         values = [self._region_values(region) for region in regions]

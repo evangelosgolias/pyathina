@@ -81,7 +81,7 @@ class TitleTests(GraphCase):
     def test_the_menu_hides_a_typed_title_and_brings_it_back(self) -> None:
         look = self.saved().graph_look
         menu = [action.text() for action in look.plot.vb.menu.actions()]
-        self.assertEqual(menu[menu.index("Title") :][:3], ["Title", "Legend", "Axis…"])
+        self.assertEqual(menu[menu.index("Title") :][:3], ["Title", "Legend", ""])
         double_click(look, on_title(look))
         type_over(look, "Fe L_{3}")
         look.plot.setTitle("Of the window")  # (a dataset that gets another name)

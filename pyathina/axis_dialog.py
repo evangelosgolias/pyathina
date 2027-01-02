@@ -3,7 +3,7 @@ set by typing (double-click the numbers of the axis, or right-click > Axis…)."
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -106,6 +106,13 @@ class AxisDialog(QDialog):
             if look.on_image else "From the high numbers to the low ones. The values stay as they are."
         )
         self.chk_reverse.toggled.connect(self._reverse_toggled)
+        self.cmb_scale = QComboBox()
+        for text, log in (("Linear", False), ("Log", True)):
+            self.cmb_scale.addItem(text, log)
+        self.cmb_scale.activated.connect(self._scale_chosen)
+        self.chk_grid = QCheckBox("Grid")
+        self.chk_grid.setToolTip("Lines across the graph, in place of the ticks of this axis.")
+        self.chk_grid.clicked.connect(self._grid_clicked)
         self.cmb_ticks = QComboBox()
         for side in IMAGE_SIDES if look.on_image else SIDES:
             self.cmb_ticks.addItem(SIDES[side], side)
@@ -154,9 +161,13 @@ class AxisDialog(QDialog):
         form.addRow("Title", self.edits["title"])
         form.addRow("Range", row("from", self.edits["from"], "to", self.edits["to"], self.units[0]))
         form.addRow("", self.chk_reverse)
+        if self.look.has_scales:
+            form.addRow("Scale", self.cmb_scale)
         form.addRow("Ticks every", row(self.edits["step"], self.units[1]))
         form.addRow("Minor ticks", row(self.edits["minor"], "between two"))
         form.addRow("Ticks point", self.cmb_ticks)
+        if not self.look.on_image:
+            form.addRow("", self.chk_grid)
         form.addRow("Labels", self.cmb_labels)
         form.addRow("Decimals", row(self.edits["decimals"]))
         if not self.look.on_image:
@@ -178,7 +189,8 @@ class AxisDialog(QDialog):
         return self.cmb_axis.currentData()
 
     def show_axis(self, name: str) -> None:
-        self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(name))
+        self._list_axes()  # (one that came while this window was closed)
+        self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(name)))
         self._look_changed()
 
     def open_for(self, name: str) -> None:
@@ -253,12 +265,34 @@ class AxisDialog(QDialog):
                 # As athina draws them on an image, short, is none of the
                 # entries. (Without any text Qt chooses the first entry.)
                 box.setPlaceholderText(SIDES.get(value, " "))
+                box.setEnabled(value != "grid")
+                self._show_grid(value, key in typed)
             gray(box, key not in typed)
+        if self.look.has_scales:
+            logs = {self.look.is_log(name) for name in (self.look.axis_names() if every else [self.axis])}
+            self.cmb_scale.setPlaceholderText(" ")
+            self.cmb_scale.setCurrentIndex(self.cmb_scale.findData(logs.pop()) if len(logs) == 1 else -1)
         self.hint.setText(
             "An empty box: the axes differ." if every else f"Gray: automatic. {'White' if is_dark() else 'Black'}: set by you."
         )
         with signals_blocked(self.chk_frame):
             self.chk_frame.setChecked(self.look.framed())
+
+    def _show_grid(self, ticks: str, typed: bool) -> None:
+        """``ticks``: where those of the axis point, "" where the axes differ."""
+        self.chk_grid.setChecked(ticks == "grid")
+        gray(self.chk_grid, not typed)
+
+    def _grid_clicked(self) -> None:
+        self.look.set_grid(self._chosen(), self.chk_grid.isChecked())
+
+    def _scale_chosen(self, _index: int) -> None:
+        log = self.cmb_scale.currentData()  # (the box follows each of them)
+        for name in self._chosen():
+            self.look.set_log(name, log)
+
+    def _chosen(self) -> list[str]:
+        return list(self.look.axis_names()) if self.axis == ALL else [self.axis]
 
     def _set(self, key: str, value) -> None:
         self._typing = True  # (it is not what changed by itself)
@@ -286,8 +320,7 @@ class AxisDialog(QDialog):
             self._set(key, value)
 
     def _reverse_toggled(self, reverse: bool) -> None:
-        typed = self.look.typed(self.axis)
-        self.look.set_range(self.axis, typed.get("from"), typed.get("to"), reverse)
+        self.look.set_reverse(self.axis, reverse)
 
     def _frame_toggled(self, shown: bool) -> None:
         self.look.set_frame(shown)

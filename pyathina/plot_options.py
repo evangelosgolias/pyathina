@@ -1,11 +1,12 @@
-"""Plot Options > Transforms of a graph's right-click menu, on its curves.
+"""Show as ▸ of a graph's right-click menu, on its curves.
 
 pyqtgraph draws the Fourier transform, the slope, the signal along x or the
 signal without its mean in place of a curve's own numbers. Here is what that
 makes of the numbers of a graph, and what pyqtgraph got wrong of it: the
 transform of points in falling order, a slope of the transform, the mean of a
 curve with a missing point, Clip to View where x does not rise, and the last
-points, missing points and log axes under Downsample.
+points, missing points and log axes under Downsample (which graphs saved
+before 1.83 can have on).
 """
 
 from __future__ import annotations
@@ -22,11 +23,10 @@ from pyathina.profile_style import AS_IT_IS
 from pyathina.ui_features import say_in_window
 
 NOT_OWN_X = (
-    "The graph shows no distances now: turn Power Spectrum (FFT) and "
-    "Y vs. Y' off in Plot Options, then {again}."
+    "The graph shows no distances now: right-click it, choose Show as > Data, then {again}."
 )
 NO_TRANSFORM = "No Fourier transform of a curve whose x turns back or does not change."
-# In pyqtgraph's words: the boxes of the menu and the modes of a curve.
+# In pyqtgraph's words: the boxes of its menu, which nobody sees, and the modes of a curve.
 _BOXES = {
     "subtractMeanMode": "subtractMeanCheck",
     "fftMode": "fftCheck",
@@ -35,9 +35,15 @@ _BOXES = {
 }
 
 
+# The entries of Show as ▸ that are one or the other, by the mode of each.
+SHOWN_AS = {
+    "Data": None, "Derivative": "derivativeMode", "Fourier Transform (FFT)": "fftMode", "Y Against Y′": "phasemapMode",
+}
+
+
 class GuideLine(pg.PlotDataItem):
-    """A line of Measure: it is between two places of the graph, whatever Plot
-    Options make of the curves. The Fourier transform of an upright one, with
+    """A line of Measure: it is between two places of the graph, whatever Show
+    as makes of the curves. The Fourier transform of an upright one, with
     no length along x, was an error at every cursor set."""
 
     not_a_curve = True  # no numbers for a file
@@ -58,6 +64,21 @@ def boxes(plot) -> dict:
 def modes_on(plot) -> dict[str, bool]:
     ticked = {mode: box.isChecked() for mode, box in boxes(plot).items()}
     return {mode: ticked.get(mode, False) for mode in _BOXES}
+
+
+def shown_as(plot) -> list[str]:
+    """What is drawn of the curves, of :data:`SHOWN_AS`: one of them, or the two
+    of a graph saved before 1.83."""
+    on = modes_on(plot)
+    return [name for name, mode in SHOWN_AS.items() if on.get(mode)] or ["Data"]
+
+
+def show_as(plot, name: str) -> None:
+    """``name``: of :data:`SHOWN_AS`."""
+    there = boxes(plot)
+    for mode in SHOWN_AS.values():
+        if mode in there:
+            there[mode].setChecked(mode == SHOWN_AS[name])
 
 
 def shows_own_x(plot) -> bool:
@@ -126,8 +147,8 @@ def drawn_scales(plot, x_scale: float, y_scale: float = 1.0) -> tuple[float, flo
 
 
 def range_to_keep(plot) -> list[list[float]]:
-    """The x and y ranges a graph shows, for an experiment's layout. Plot
-    Options are not kept, so neither is a range of what they draw."""
+    """The x and y ranges a graph shows, for an experiment's layout. Show
+    as is not kept, so neither is a range of what they draw."""
     return [] if any(modes_on(plot).values()) else info_cursor.shown_values(plot)
 
 

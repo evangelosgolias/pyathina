@@ -18,6 +18,7 @@ from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
 from pyathina.graph_cursors import GraphCurve, GraphCursor, GraphCursors
 from pyathina.graph_look import GraphLook, added_curve_keys
+from pyathina.graph_menu import OF_CURVE, OrderedMenu
 from pyathina.info_cursor import insert_bar_after, label_parts
 from pyathina.plot_defaults import plot_defaults
 from pyathina.plot_options import curve_in_view
@@ -70,7 +71,7 @@ class ProfileGraphMixin(OwnTitle):
         self.right_axis = RightAxis(self.plot_widget.getPlotItem(), self.plot_widget.marquee)
         self.graph_look = GraphLook(
             self, self.plot_widget.getPlotItem(), self.graph_kind, self.autoscale,
-            legend=self.legend, curve_clicked=self._curve_double_clicked,
+            legend=self.legend, curve_clicked=self._curve_double_clicked, curve_menu=self._menu_of_curve,
             legend_usual=lambda: self._profile_legend_default and self._has_profile_legend_entries(), right=self.right_axis,
         )
         self.graph_look.changed.connect(self._say_where_curves_are)  # (an axis turned round)
@@ -92,7 +93,7 @@ class ProfileGraphMixin(OwnTitle):
 
     def curve_at(self, scene_pos) -> str:
         """The curve drawn at a place of the scene, the uppermost; "": none."""
-        return next((target for target in reversed(self.curve_targets()) if self._profile_graph_curve_for_target(target).is_at(scene_pos)), "")
+        return next((target for target in reversed(self.curves_upwards()) if self._profile_graph_curve_for_target(target).is_at(scene_pos)), "")
 
     def _create_profile_graph_controls(self) -> None:
         self.btn_curve_menu = ToolButton(
@@ -215,13 +216,9 @@ class ProfileGraphMixin(OwnTitle):
         action.setShortcut(keys)
         action.triggered.connect(lambda _checked=False: self.copy_profile_values())
         plot = self.plot_widget.getPlotItem()
-        menu = plot.getViewBox().menu
-        menu.insertAction(menu.actions()[0] if menu.actions() else None, action)
-        self.graph_look.add_to_menu("Curves…", lambda: self.show_curves_dialog(self.curve_at(self.graph_look.clicked)))
-        self.graph_look.add_to_menu("Move to Right Axis", self._move_clicked_curve, self._offer_other_axis)
-        self.graph_look.add_to_menu(
-            "Remove Offset", lambda: self.remove_offset(self.curve_at(self.graph_look.clicked)), self._offer_remove_offset
-        )
+        self.graph_look.menu.put("Copy values", action)
+        self.graph_look.add_to_menu("Curves…", self.show_curves_dialog)
+        self._curve_menu = self._make_curve_menu()
         for box in (plot.ctrl.fftCheck, plot.ctrl.derivativeCheck, plot.ctrl.phasemapCheck):
             box.toggled.connect(self._plot_option_toggled)
         self.graph_look.begin()
@@ -521,9 +518,13 @@ class ProfileGraphMixin(OwnTitle):
         if (compared := getattr(self, "comparison_curve", None)) is not None:
             compared.setVisible("comparison" in self.curve_targets() and self.curve_shown("comparison"))
             compared.opts["name"] = self._comparison_name() or None  # (for Export… as CSV)
-        left, right = ([item for target in self.curves_on(axis) for item in self._items_of(target)] for axis in ("left", "right"))
+        order = self.curves_upwards()
+        left, right = (
+            [item for target in order if self.axis_of(target) == axis for item in self._items_of(target)] for axis in ("left", "right")
+        )
         before = self.graph_look.axis_names()
-        self.right_axis.place(left, right)
+        highest = [max((self._layer_of(target) for target in self.curves_on(axis)), default=0) for axis in ("left", "right")]
+        self.right_axis.place(left, right, highest[1] > highest[0])
         self._name_axes()
         for axis in self.graph_look.axis_names():
             if axis not in before:
@@ -572,6 +573,21 @@ class ProfileGraphMixin(OwnTitle):
         low, high = sorted(map(float, ends))
         return [low, high] if math.isfinite(high - low) and high > low else None
 
+    # .................................................. one over the other
+    def _layer_of(self, target: str) -> int:
+        return self._profile_graph_style_for_target(target).layer
+
+    def curves_upwards(self) -> list[str]:
+        """The curves from the lowest to the uppermost."""
+        return sorted(self.curve_targets(), key=self._layer_of)
+
+    def put_in_front(self, target: str, front: bool = True) -> None:
+        """Over all other curves, or under them."""
+        others = [self._layer_of(other) for other in self.curve_targets() if other != target]
+        if others:
+            layer = max(*others, 0) + 1 if front else min(*others, 0) - 1
+            self.set_curve_styles({target: replace(self._profile_graph_style_for_target(target), layer=layer)})
+
     def move_to_axis(self, targets: list[str], axis: str) -> None:
         self.set_curve_styles({
             target: replace(self._profile_graph_style_for_target(target), axis=axis) for target in targets
@@ -605,19 +621,28 @@ class ProfileGraphMixin(OwnTitle):
     def _other_axis(self, target: str) -> str:
         return "left" if self.axis_of(target) == "right" else "right"
 
-    def _offer_other_axis(self, action) -> None:
-        target = self.curve_at(self.graph_look.clicked)
-        action.setVisible(bool(target))
-        if target:
-            action.setText(f"Move to {self._other_axis(target).capitalize()} Axis")
+    def _menu_of_curve(self, scene_pos) -> QMenu | None:
+        """The right-click menu of the curve there."""
+        self._clicked_curve = self.curve_at(scene_pos)
+        return self._curve_menu.menu if self._clicked_curve else None
 
-    def _move_clicked_curve(self) -> None:
-        target = self.curve_at(self.graph_look.clicked)
-        self.move_to_axis([target], self._other_axis(target))
-
-    def _offer_remove_offset(self, action) -> None:
-        target = self.curve_at(self.graph_look.clicked)
-        action.setVisible(bool(target) and self.place_of_curve(target) != AS_IT_IS)
+    def _make_curve_menu(self) -> OrderedMenu:
+        menu, look = OrderedMenu(QMenu(self.plot_widget), OF_CURVE), self.graph_look
+        menu.add("Curves…", lambda: self.show_curves_dialog(self._clicked_curve))
+        menu.add("Text…", lambda: look.open_text_dialog(look.name_of(self._profile_graph_curve_for_target(self._clicked_curve))))
+        menu.add(
+            "Move to Right Axis", lambda: self.move_to_axis([self._clicked_curve], self._other_axis(self._clicked_curve)),
+            lambda action: action.setText(f"Move to {self._other_axis(self._clicked_curve).capitalize()} Axis"),
+        )
+        menu.add(
+            "Remove Offset", lambda: self.remove_offset(self._clicked_curve),
+            lambda action: action.setVisible(self.place_of_curve(self._clicked_curve) != AS_IT_IS),
+        )
+        others = lambda action: action.setEnabled(len(self.curve_targets()) > 1)  # noqa: E731
+        menu.add("Bring to Front", lambda: self.put_in_front(self._clicked_curve), others)
+        menu.add("Send to Back", lambda: self.put_in_front(self._clicked_curve, False), others)
+        menu.add("Hide", lambda: self.show_curves([self._clicked_curve], False))
+        return menu
 
     def remove_offset(self, target: str) -> None:
         """Back to where its data are: no offset and no multiplier."""
