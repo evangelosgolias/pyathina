@@ -22,9 +22,10 @@ from tests.test_legend_order import drag_to, names
 
 TYPED = {
     "title": ("E_{0} (eV)", ""), "from": ("705", "0.5", ""), "to": ("725", "1.8", ""), "step": ("4", "0.2", ""),
-    "minor": ("1", "0", ""), "decimals": ("2", ""), "size": ("9", "16", ""),
+    "minor": ("1", "0", ""), "decimals": ("2", ""),
 }
-FOR_BOTH = ("minor", "decimals", "size")
+FOR_BOTH = ("minor", "decimals")
+STYLES = {"size": (9.0, 16.0, None), "color": ("#0000ff", None), "bold": (True, None), "font": ("Courier New", None)}
 
 
 def one_step(dice: random.Random, look) -> str:
@@ -33,7 +34,14 @@ def one_step(dice: random.Random, look) -> str:
     dialog.activateWindow()
     choose_side(dialog, dialog.cmb_axis.itemText(dice.randrange(dialog.cmb_axis.count())), dialog.cmb_axis)
     every = dialog.cmb_axis.currentText() == "All"
-    what = dice.choice(("box", "box", "box", "ticks", "labels", "reverse", "frame", "automatic"))
+    what = dice.choice(("box", "box", "box", "ticks", "labels", "reverse", "frame", "automatic", "text", "text"))
+    if what == "text":
+        text = dice.choice(["all", *look.texts()])
+        key = dice.choice(list(STYLES))
+        value = dice.choice(STYLES[key])
+        look.open_text_dialog(text)
+        look.text_dialog._choose(key, value)
+        return f"{text} {key} {value}"
     if what == "box":
         key = dice.choice(FOR_BOTH if every else list(TYPED))
         text = dice.choice(TYPED[key])
@@ -55,6 +63,8 @@ def all_back(look) -> None:
     for name in look.axes:
         look.open_dialog(name)
         look.dialog.btn_automatic.click()
+    look.open_text_dialog("all")
+    look.text_dialog.btn_automatic.click()
     look.close_dialog()
 
 

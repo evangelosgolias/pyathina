@@ -32,7 +32,7 @@ from pyathina.stack_display import StackDisplayWindow
 from tests.main_window_case import set_scaling
 from tests.qt_cleanup import dispose
 from tests.settled import differs, settle
-from tests.test_axis_dialog import choose_in_menu, choose_side, double_click, drawn_numbers, leave, shown, type_in, type_over
+from tests.test_axis_dialog import choose_in_menu, choose_side, double_click, drawn_numbers, leave, shown, type_in, type_over, type_size
 from tests.test_figure_axes import PageAxesTestCase
 from tests.test_figure_window import stack_of
 
@@ -119,8 +119,9 @@ class MouseTests(ImageAxesCase):
         window = self.image()
         look = window.viewer.look
         top, dialog = look.axes["top"], dialog_of(look, "top")
-        for key, text in (("title", "Position"), ("step", "2"), ("minor", "1"), ("decimals", "1"), ("size", "18")):
+        for key, text in (("title", "Position"), ("step", "2"), ("minor", "1"), ("decimals", "1")):
             type_in(dialog, key, text)
+        type_size(look, "18", "top title", "top numbers")
         choose_side(dialog, "Outside")
         settle(40)
         self.assertEqual(drawn_numbers(top), ["0.0", "2.0", "4.0"])
@@ -237,7 +238,7 @@ class RangeTests(ImageAxesCase):
         self.assert_seen(window, (1.0, 2.0))
         square()
         self.assertAlmostEqual(np.mean(vb.viewRange()[1]), 1.95)
-        type_in(look.dialog, "size", "24")  # its room is taken from the plot
+        type_size(look, "24", "top title", "top numbers")  # its room is taken from the plot
         settle(60)
         self.assert_seen(window, (1.0, 2.0))
         # Both typed: all of both, and more along one of them.
@@ -277,8 +278,9 @@ class RangeTests(ImageAxesCase):
         look = window.viewer.look
         window.chk_lock_aspect.setChecked(True)
         with patch.object(pg.GraphicsView, "paintEvent", paint):
-            for typed in ({"minor": 1}, {"from": 0.0}, {"to": 4.0}, {"decimals": 1}, {"from": 0.5, "to": 3.2, "size": 20}):
+            for typed in ({"minor": 1}, {"from": 0.0}, {"to": 4.0}, {"decimals": 1}, {"from": 0.5, "to": 3.2, "numbers_style": {"size": 20.0}}):
                 look.automatic("left")
+                look.set("left", "numbers_style", None)
                 for key, value in typed.items():
                     look.set("left", key, value)
                 for tight in (True, False):
@@ -304,14 +306,17 @@ class LookTests(ImageAxesCase):
         before, look = window.viewer.grab().toImage(), window.viewer.look
         for name in look.axes:
             dialog = dialog_of(look, name)
-            for key, text in (("title", "typed"), ("from", "1"), ("step", "0.7"), ("minor", "2"), ("decimals", "3"), ("size", "20")):
+            for key, text in (("title", "typed"), ("from", "1"), ("step", "0.7"), ("minor", "2"), ("decimals", "3")):
                 type_in(dialog, key, text)
+            type_size(look, "20", f"{name} title", f"{name} numbers")
             choose_side(dialog, "Outside")
         settle(60)
         self.assertNotEqual(window.viewer.grab().toImage(), before)
         for name in look.axes:
             dialog.show_axis(name)
             QTest.mouseClick(dialog.btn_automatic, LEFT)
+        look.open_text_dialog("all")
+        QTest.mouseClick(look.text_dialog.btn_automatic, LEFT)
         settle(60)
         self.assertEqual(look.state(), {})
         self.assertEqual(differs(window.viewer, before), "")
@@ -328,23 +333,26 @@ class LookTests(ImageAxesCase):
     def test_save_default(self) -> None:
         look = self.image().viewer.look
         dialog = dialog_of(look, "top")
-        for key, text in (("title", "mine"), ("from", "1"), ("step", "2"), ("minor", "1"), ("decimals", "2"), ("size", "15")):
+        for key, text in (("title", "mine"), ("from", "1"), ("step", "2"), ("minor", "1"), ("decimals", "2")):
             type_in(dialog, key, text)
+        type_size(look, "15", "top title", "top numbers")
         QTest.mouseClick(dialog.btn_default, LEFT)
+        style = {"minor": 1, "decimals": 2, "title_style": {"size": 15.0}, "numbers_style": {"size": 15.0}}
         self.assertEqual(self.image().viewer.look.state()["typed"], {
-            "top": {"minor": 1, "decimals": 2, "size": 15.0, "of": ["x (µm)", -0.05, 5.95]}
+            "top": {**style, "of": ["x (µm)", -0.05, 5.95]}
         })
         # The Slice viewer has x at the bottom.
         cuts = self.shown(SliceViewerWindow("co", stack_of(picture(8), name="Co"), name="Co"), 1100, 480)
-        self.assertEqual(cuts.views["z"].look.axes["bottom"].own, {"minor": 1, "decimals": 2, "size": 15.0})
+        self.assertEqual(cuts.views["z"].look.axes["bottom"].own, style)
 
     def test_copy_and_export(self) -> None:
         window = self.image()
         look = window.viewer.look
         copied = window._render_displayed_image(1600)
         dialog = dialog_of(look, "top")
-        for key, text in (("title", "Position"), ("step", "2"), ("decimals", "2"), ("size", "20")):
+        for key, text in (("title", "Position"), ("step", "2"), ("decimals", "2")):
             type_in(dialog, key, text)
+        type_size(look, "20", "top title", "top numbers")
         settle(40)
         self.assertNotEqual(window._render_displayed_image(1600), copied)
         with tempfile.TemporaryDirectory() as folder:
@@ -399,7 +407,8 @@ class SliceViewerTests(ImageAxesCase):
             view.btn_profile.click()
             for size in (None, 20.0):
                 for name in view.look.axes:
-                    view.look.set(name, "size", size)
+                    style = {"size": size} if size else {}
+                    view.look.put_styles({f"{name} title": style, f"{name} numbers": style})
                 settle(60)
                 with self.subTest(view=axis, size=size):
                     image, top, side = (one.sceneBoundingRect() for one in (view.box, view.top.vb, view.dock_side.vb))
@@ -417,13 +426,16 @@ class SliceViewerTests(ImageAxesCase):
         with patch.object(QMenu, "exec", lambda menu, _where: next(one for one in menu.actions() if one.text() == "Axis…").trigger()):
             window._view_menu(window.views["x"], None)
         self.assertTrue(window.views["x"].look.dialog.isVisible())
+        with patch.object(QMenu, "exec", lambda menu, _where: next(one for one in menu.actions() if one.text() == "Text…").trigger()):
+            window._view_menu(window.views["x"], None)
+        self.assertTrue(window.views["x"].look.text_dialog.isVisible())
 
 
 class KeptTests(PageAxesTestCase):
     """In the program: other axes, experiments, saved graphs, figures."""
 
     CLEAR_SETTINGS = ("figure", "export")
-    TYPED = {"title": "Position", "from": 0.5, "to": 1.5, "step": 0.25, "ticks": "outside", "decimals": 2, "size": 14.0}
+    TYPED = {"title": "Position", "from": 0.5, "to": 1.5, "step": 0.25, "ticks": "outside", "decimals": 2, "numbers_style": {"size": 14.0}}
 
     def typed_image(self, data=None):
         window = self.image("Fe", data)

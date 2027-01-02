@@ -524,6 +524,35 @@ class ExportGraphicsTests(MainWindowTestCase):
         self.assertGreater(sizes[8.0], sizes[14.0])
         self.assertIsNone(display.viewer.plot.getAxis("left").style["tickFont"])
 
+    def test_styles_of_the_axes(self) -> None:
+        """Those of the Text window; a text size chosen here goes before theirs."""
+        display = self._display(self._checkerboard())
+        look = display.viewer.look
+        styles = {"top title": {"size": 20.0, "color": "#aa0000"}, "top numbers": {"size": 16.0, "color": "#0000aa", "bold": True}}
+
+        def svg(font_pt: float) -> str:
+            settings = FigureSettings("SVG", width_pt=12 * CM, font_pt=font_pt, square_pixels=False, height_pt=10 * CM)
+            return display.write_figure(self.directory / "figure.svg", settings)[0].read_text(encoding="utf-8").lower()
+
+        plain = svg(8.0)
+        look.put_styles(styles)
+        look.put_words("top title", r"x \30{\#00aa00{(µm)}}")
+        state = look.state()
+
+        def sizes(text: str) -> list[float]:
+            return sorted({float(size) for size in re.findall(r'font-size="([\d.]+)"', text)})
+
+        own, one = svg(0.0), svg(8.0)
+        for text in (own, one):
+            for color in ("#aa0000", "#00aa00", "#0000aa"):
+                self.assertIn(color, text)
+            self.assertIn('font-weight="700"', text)
+        self.assertEqual(sizes(one), sizes(plain))
+        self.assertGreaterEqual(len(sizes(own)), 4)
+        self.assertEqual(look.state(), state)
+        self.assertEqual(look.axes["top"].style["tickFont"].pointSizeF(), 16.0)
+        self.assertIn("font-size:30pt", look.axes["top"].label.toHtml())
+
 
 
 class ExportGraphicsDialogTests(unittest.TestCase):

@@ -27,7 +27,7 @@ from pyathina import graph_dialogs
 from pyathina.analysis import get_analysis_metadata
 from pyathina.figure_clipboard import render_view
 from pyathina.figure_panels import Axis
-from pyathina.graph_axis import MOST_TICKS, LookAxis, usual_size
+from pyathina.graph_axis import MOST_TICKS, LookAxis
 from pyathina.graph_look import DEFAULTS_KEY, GraphLook
 from pyathina.graph_text import runs, typed_html
 from pyathina.lineprofile import LineProfileWindow
@@ -83,6 +83,20 @@ def type_in(dialog, key: str, text: str) -> None:
     QTest.keyClick(edit, Qt.Key.Key_Delete)
     QTest.keyClicks(edit, text)
     settle(5)
+
+
+def type_size(look, size: str, *texts: str) -> None:
+    """In the Text window, for these texts one after the other."""
+    look.open_text_dialog()
+    dialog = look.text_dialog
+    for text in texts:
+        dialog.cmb_text.setCurrentIndex(dialog.cmb_text.findData(text))
+        edit = dialog.edit_size
+        edit.setFocus()
+        edit.selectAll()
+        QTest.keyClick(edit, Qt.Key.Key_Delete)
+        QTest.keyClicks(edit, size)
+        settle(5)
 
 
 def leave(dialog, key: str) -> None:
@@ -208,7 +222,7 @@ class MouseTests(GraphCase):
         self.assertEqual((dialog.cmb_axis.currentText(), dialog.edits["title"].text()), ("Bottom", "Photon energy (eV)"))
         self.assertEqual(shown(dialog), {
             "title": ("Photon energy (eV)", True), "from": ("696.2", True), "to": ("737.8", True), "step": ("5", True),
-            "minor": ("4", True), "decimals": ("0", True), "size": (f"{usual_size():.12g}", True), "ticks": ("Inside", True),
+            "minor": ("4", True), "decimals": ("0", True), "ticks": ("Inside", True),
             "reverse": (False, True), "labels": ("Numbers and title", True),
         })
         self.assertEqual(dialog.hint.text(), "Gray: automatic. Black: set by you.")
@@ -549,7 +563,7 @@ class ValuesThatAreThereTests(GraphCase):
         look.open_dialog("bottom")
         dialog = look.dialog
         automatic = shown(dialog)
-        for key, text in (("title", "E (eV)"), ("from", "700"), ("step", "10"), ("minor", "1"), ("decimals", "2"), ("size", "18")):
+        for key, text in (("title", "E (eV)"), ("from", "700"), ("step", "10"), ("minor", "1"), ("decimals", "2")):
             type_in(dialog, key, text)
             self.assertEqual(shown(dialog)[key], (text, False))
             type_in(dialog, key, "")
@@ -608,15 +622,20 @@ class ValuesThatAreThereTests(GraphCase):
         look.open_dialog("bottom")
         axis, heights = look.axes["bottom"], []
         for text in ("8", "24"):
-            type_in(look.dialog, "size", text)
+            type_size(look, text, "bottom title", "bottom numbers")
             settle(30)
             heights.append((axis.label.boundingRect().height(), axis.size().height()))
             self.assertEqual(axis.style["tickFont"].pointSizeF(), float(text))
             self.assertIn("700", drawn_numbers(axis))
         self.assertTrue(all(small < large for small, large in zip(*heights)))
-        type_in(look.dialog, "size", "2")  # none that can be read
-        self.assertEqual(axis.own.get("size"), None if "size" not in axis.own else 24.0)
-        look.dialog.btn_automatic.click()
+        type_size(look, "2", "bottom numbers")  # none that can be read
+        self.assertNotEqual(axis.own.get("numbers_style"), {"size": 2.0})
+        look.dialog.btn_automatic.click()  # not a box of the Axis dialog
+        self.assertEqual(set(axis.own), {"title_style"} | axis.own.keys() & {"numbers_style"})
+        for text in ("bottom title", "bottom numbers"):
+            look.open_text_dialog(text)
+            look.text_dialog.btn_automatic.click()
+        self.assertEqual(axis.own, {})
         self.assertIsNone(axis.style["tickFont"])
         self.assertIsNone(look.axes["left"].style["tickFont"])
 
@@ -633,9 +652,9 @@ class TypedTextTests(GraphCase):
             "O^{2-} ^{n-type}": (("O", 0), ("2−", 1), (" ", 0), ("n-type", 1)),
             "^{}_{}": (), "": (),
         }.items():
-            self.assertEqual(runs(text), found, text)
+            self.assertEqual(runs(text), tuple((*piece, {}) for piece in found), text)
         for text in ("Fe_plus", "x^2", "<b>", "\\", "a \\ b", "x_{2", "x^2}", "{a}", "\\Fe", "a-b", "x_"):
-            self.assertEqual(runs(text), ((text, 0),))
+            self.assertEqual(runs(text), ((text, 0, {}),))
         self.assertEqual(typed_html("<b>_{a&b}"), "&lt;b&gt;<sub>a&amp;b</sub>")
 
     def test_titles_and_names_in_a_graph(self) -> None:
@@ -734,13 +753,14 @@ class DefaultTests(GraphCase):
         look = window.graph_look
         look.open_dialog("left")
         dialog = look.dialog
-        for key, text in (("title", "I_{0}"), ("from", "0"), ("step", "0.5"), ("minor", "1"), ("decimals", "2"), ("size", "15")):
+        for key, text in (("title", "I_{0}"), ("from", "0"), ("step", "0.5"), ("minor", "1"), ("decimals", "2")):
             type_in(dialog, key, text)
+        type_size(look, "15", "left title", "left numbers")
         choose_side(dialog, "Outside")
         dialog.chk_frame.click()
         look.legend_place = [1.0, 0.0]
         QTest.mouseClick(dialog.btn_default, LEFT)
-        style = {"minor": 1, "ticks": "outside", "decimals": 2, "size": 15.0}
+        style = {"minor": 1, "ticks": "outside", "decimals": 2, "title_style": {"size": 15.0}, "numbers_style": {"size": 15.0}}
         kept = {"frame": True, "legend_shown": True, "legend": [1.0, 0.0]}
         self.assertEqual(json.loads(app_settings().value(DEFAULTS_KEY)), {"saved": {"typed": {"left": style}, **kept}})
         new = self.saved().graph_look

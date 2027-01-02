@@ -700,12 +700,12 @@ class PanelTests(GraphsCase):
 
 class TypedTextTests(GraphsCase):
     def test_codes(self) -> None:
-        self.assertEqual(_written("Fe, x^2\nCo_b"), ([(("Fe, x^2", 0),), (("Co_b", 0),)], "Fe, x^2\nCo_b"))
+        self.assertEqual(_written("Fe, x^2\nCo_b"), ([[("Fe, x^2", 0, {})], [("Co_b", 0, {})]], "Fe, x^2\nCo_b"))
         self.assertEqual(_written(r"5 \mum")[1], "5 µm")
         self.assertEqual(_written("_{}")[1], "_{}")
         lines, plain = _written("m_{spin}\n10^{-9} mbar")
         self.assertIsNone(plain)
-        self.assertEqual(lines, [(("m", 0), ("spin", -1)), (("10", 0), ("−9", 1), (" mbar", 0))])
+        self.assertEqual(lines, [[("m", 0, {}), ("spin", -1, {})], [("10", 0, {}), ("−9", 1, {}), (" mbar", 0, {})]])
 
     def test_a_text_with_small_letters_on_an_image(self) -> None:
         layer = self.image.viewer.drawing_layer

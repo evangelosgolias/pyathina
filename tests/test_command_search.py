@@ -58,7 +58,7 @@ QUERIES = {
     "image profile": "line_profile", "make backup": "tip:backup", "zoom in": "tip:zoom", "zoom": "tip:zoom", "auto scale": "tip:autoscale",
     "change colormap": "tip:colormap", "grey scale": P + "btn_rgb_to_grayscale", "µm per pixel": "scaling", "pixel size": P + "waves_buttons.scaling",
     "tick marks": "tip:axis", "axis title": "graph_axes", "legend": "tip:axis",
-    "superscript": "tip:axis", "greek letters": "tip:axis", "font size": "tip:axis",
+    "superscript": "tip:axis", "greek letters": "tip:axis", "font size": "graph_text", "bold": "graph_text", "text color": "graph_text",
     "calibration": "tip:calibrate", "save": "action_save_experiment", "save as": "action_save_experiment_as", "open": "action_open_experiment",
     "import": "action_show_import", "load stack": "action_show_import", "history": "metadata", "ROI": P + "btn_draw_rectangle",
     "manual": "manual", "help": "manual", "sort by date": "tip:sort",

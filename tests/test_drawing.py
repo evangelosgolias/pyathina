@@ -949,6 +949,35 @@ class DrawingWindowTests(MainWindowTestCase):
         self.assertIs(palette.layer, self.layer)
         self.assertTrue(self.layer.is_active())
 
+    def test_font_and_style_of_a_text(self) -> None:
+        old = {"font_size": 14.0, "bold": True, "line_color": "#aa0000"}  # as athina 1.82.0 kept it
+        self.layer.set_records([
+            {"id": name, "kind": "text", "pin": "window", "text": text, "points": [[0.2, at]], "style": old}
+            for name, text, at in (("a", "HHH", 0.2), ("b", r"\b{Fe L_{3}}, \24{x}", 0.5))
+        ])
+        first, second = self.layer.items()
+        self.assertEqual({key: first.style[key] for key in old}, old)
+        self.assertEqual((first.style["font"], first.style["italic"]), (None, False))
+        self.assertEqual(first._font().family(), self.app.font().family())
+        palette = self.open_tools()
+        self.layer.select(["a"])
+        self.assertEqual((palette.cmb_font.currentText(), palette.btn_ways["bold"].isChecked()), ("Usual font", True))
+        family = next(palette.cmb_font.itemData(n) for n in range(1, palette.cmb_font.count()) if palette.cmb_font.itemData(n) != self.app.font().family())
+        palette.cmb_font.setCurrentIndex(palette.cmb_font.findData(family))
+        palette.cmb_font.activated.emit(palette.cmb_font.currentIndex())
+        for way in ("bold", "italic", "underline", "strikethrough"):
+            QTest.mouseClick(palette.btn_ways[way], Qt.MouseButton.LeftButton)
+        font = self.layer.items()[0]._font()
+        self.assertEqual((font.family(), font.bold(), font.italic(), font.underline(), font.strikeOut()), (family, False, True, True, True))
+        self.assertEqual(normalize_records(self.saved()), self.layer.records())
+        self.assertEqual({key: self.layer.records()[1]["style"][key] for key in old}, old)  # not the other
+        self.layer.select(["b"])
+        self.assertEqual((palette.cmb_font.currentText(), palette.btn_ways["italic"].isChecked()), ("Usual font", False))
+        # A size in the words makes its box higher.
+        high = second.outline_rect().height()
+        self.layer.set_records([{**self.layer.records()[1], "text": r"\b{Fe L_{3}}, x"}])
+        self.assertLess(self.layer.items()[0].outline_rect().height(), high - 5)
+
     def test_panel_adds_scale_bar_and_wheel_and_clears_everything(self) -> None:
         palette = self.open_tools()
         self.assertFalse(palette.btn_clear_all.isEnabled())  # nothing drawn

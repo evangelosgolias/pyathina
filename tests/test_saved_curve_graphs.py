@@ -101,9 +101,13 @@ class CurveGraphCase(MainWindowTestCase):
         look.set_frame(True)
         for axis, key, value in (
             ("bottom", "title", "h\\nu (eV)"), ("bottom", "from", 720.0), ("bottom", "to", 704.0), ("bottom", "step", 4.0),
-            ("bottom", "ticks", "outside"), ("left", "title", "TEY"), ("left", "size", 14), ("left", "decimals", 3),
+            ("bottom", "ticks", "outside"), ("left", "title", "TEY"), ("left", "decimals", 3),
         ):
             look.set(axis, key, value)
+        look.put_styles({
+            "left title": {"size": 14.0}, "left numbers": {"size": 14.0, "italic": True}, "title": {"font": "Courier New"},
+            "legend": {"bold": True}, f"name {minus}": {"color": "#0000ff", "bold": True},
+        })
         look.drawing.set_records([
             {"kind": "text", "text": "Fe L_{3}", "points": [[712.0, 0.9]], "pin": "image"},
             {"kind": "line", "points": [[710.0, 0.2], [716.0, 0.8]], "pin": "image"},

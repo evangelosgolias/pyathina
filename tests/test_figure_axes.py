@@ -22,8 +22,9 @@ from PyQt6.QtWidgets import QMessageBox, QPushButton
 
 from pyathina.figure_clipboard import render_view
 from pyathina.figure_files import bitmap, write_page
-from pyathina.figure_panels import SMALL, _marked, _pieces, _wrapped, text_width
+from pyathina.figure_panels import SMALL, _wrapped, text_width
 from pyathina.graph_axis import MOST_TICKS
+from pyathina.graph_text import runs
 from pyathina.plot_defaults import set_plot_defaults
 from pyathina.preferences import Preferences
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
@@ -663,17 +664,55 @@ class SmallLettersTests(PageAxesTestCase):
             self.assertIn(text, svg)
         self.assertNotIn("\ue000", svg)
 
+    def test_styles_of_the_window_in_every_file(self) -> None:
+        """Color, bold, italic, underline and strikethrough; the page has one
+        font and one size."""
+        look = self.graph("C+", "C-").graph_look
+        plain = self.still(self.figure())
+        usual = [(box.box.place, box.drawn.room) for box in plain.laid.panels]
+        sizes = {"size": 40.0, "font": "Courier New"}
+        look.put_styles({text: sizes for text in look.texts()})
+        plain.look_again(at_once=True)
+        self.assertEqual([(box.box.place, box.drawn.room) for box in plain.laid.panels], usual)
+        colors = {"title": "#aa0000", "bottom title": "#00aa00", "bottom numbers": "#0000aa", "left title": "#aa00aa", "left numbers": "#aaaa00",
+                  "name main": "#00aaaa"}
+        look.put_styles({text: {**sizes, "color": color, "bold": True} for text, color in colors.items()})
+        look.put_words("title", r"Fe \#ff8800,i,u,30{L_{3}}")
+        look.put_words("bottom title", r"\s{energy} \#888888{(eV)}")
+        figure = self.still(self.figure())
+        self.assertEqual(figure.problems(), [])
+        svg = write_page(figure.laid, self.folder / "page.svg", "SVG").read_text(encoding="utf-8").lower()
+        self.assertNotIn("courier", svg)
+        for color in (*colors.values(), "#ff8800", "#888888"):
+            self.assertIn(color, svg)
+        pictures = [bitmap(figure.laid, 300.0)]
+        pictures += [
+            QImage(str(write_page(figure.laid, self.folder / f"page.{kind.lower()}", kind, dpi=300.0))) for kind in ("PNG", "TIFF")
+        ]
+        for picture in pictures:
+            picture = picture.convertToFormat(QImage.Format.Format_RGB32)
+            pixels = np.frombuffer(picture.constBits().asarray(picture.sizeInBytes()), np.uint8).reshape(-1, 4)[:, 2::-1]
+            seen = {"#%02x%02x%02x" % tuple(color) for color in np.unique(pixels, axis=0)}
+            self.assertLessEqual({*colors.values(), "#ff8800", "#888888"}, seen)
+        self.assertGreater(write_page(figure.laid, self.folder / "page.pdf", "PDF").stat().st_size, 1000)
+        # Typed on the page: the codes are read there, too.
+        key = figure.page.panels()[0].key
+        figure.set_word(key, "left", r"\#123456{Yield}")
+        svg = write_page(figure.laid, self.folder / "page.svg", "SVG").read_text(encoding="utf-8").lower()
+        self.assertIn("#123456", svg)
+        self.assertNotIn("\\#123456", svg)
+
     def test_widths_and_lines(self) -> None:
-        up, down, plain = _marked("x^{aa}"), _marked("x_{aa}"), text_width("x")
+        up, down, plain = runs("x^{aa}"), runs("x_{aa}"), text_width("x")
         self.assertAlmostEqual(text_width(up), plain + SMALL * text_width("aa"))
         self.assertAlmostEqual(text_width(down), text_width(up))
-        self.assertEqual(text_width(_marked("Fe_plus")), text_width("Fe_plus"))
+        self.assertEqual(text_width(runs("Fe_plus")), text_width("Fe_plus"))
         # A long title in two lines, cut inside the braces.
-        long = _marked("a^{one two three four} b")
+        long = runs("a^{one two three four} b")
         lines = _wrapped(long, 0.6 * text_width(long))
         self.assertEqual(len(lines), 2)
-        self.assertEqual("".join(piece for line in lines for piece, _level in _pieces(line)).replace(" ", ""), "aonetwothreefourb")
-        self.assertTrue(all(level == 1 for piece, level in _pieces(lines[1]) if "four" in piece))
+        self.assertEqual("".join(piece for line in lines for piece, _level, _style in line).replace(" ", ""), "aonetwothreefourb")
+        self.assertTrue(all(level == 1 for piece, level, _style in lines[1] if "four" in piece))
 
     def test_nothing_of_them_is_cut_off(self) -> None:
         self.graph("C+", "C-")

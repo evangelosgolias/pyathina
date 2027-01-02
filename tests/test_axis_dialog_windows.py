@@ -48,6 +48,7 @@ from tests.test_axis_dialog import (
     tick_reverse,
     type_in,
     type_over,
+    type_size,
 )
 from tests.test_moment_fit import X as IRON
 from tests.test_moment_fit import iron, reference, stacks
@@ -245,7 +246,7 @@ class EveryWindowTests(WindowCase):
                 np.testing.assert_allclose(view.viewRange()[number], shown, atol=near)
                 self.assertEqual(view.xInverted() and not number, turned)
                 type_in(dialog, "title", r"typed_{%s} (\mu)" % side)
-                type_in(dialog, "size", "15")
+                type_size(look, "15", f"{side} title", f"{side} numbers")
                 settle(30)
                 self.assertIn("typed<sub>%s</sub> (µ)" % side, look.axes[side].labelString().replace("μ", "µ"))
                 self.assertTrue(look.axes[side].label.isVisible())
@@ -253,6 +254,9 @@ class EveryWindowTests(WindowCase):
             for side in ("bottom", "left"):
                 double_click(look, numbers_place(look, side))
                 QTest.mouseClick(dialog.btn_automatic, LEFT)
+            look.open_text_dialog("all")
+            QTest.mouseClick(look.text_dialog.btn_automatic, LEFT)
+            look.text_dialog.close()
             settle(30)
             self.assertEqual([axis.own for axis in look.axes.values()], [{}, {}])
             for now, then in zip(view.viewRange(), before):
@@ -447,7 +451,7 @@ class OtherWindowTests(WindowCase):
 
         window = self.open("peak")  # binding energies
         views = [look.plot.vb for look in looks(window)]
-        window.look.set("bottom", "size", 20.0)  # (its right end has more room now)
+        window.look.put_styles({"bottom numbers": {"size": 20.0}})  # (its right end has more room now)
         settle(50)
         np.testing.assert_allclose(*lefts(*views), atol=2)
         window.set_axis_mode("kinetic")
@@ -522,7 +526,7 @@ class OtherWindowTests(WindowCase):
         look.set("left", "title", "Counts")
         self.assertEqual(axis.width(), 66.0)
         look.set("left", "decimals", 3)
-        look.set("left", "size", 22.0)
+        look.put_styles({"left title": {"size": 22.0}, "left numbers": {"size": 22.0}})
         settle(60)
         self.assertGreater(axis.width(), 90.0)
         picture = QImage(10, 10, QImage.Format.Format_ARGB32)
@@ -532,6 +536,7 @@ class OtherWindowTests(WindowCase):
         title = axis.label.mapRectToParent(axis.label.boundingRect())
         self.assertGreater(numbers, title.center().x() + 0.3 * title.width())  # (its box is higher than its letters)
         look.automatic("left")
+        look.put_styles({"left title": {}, "left numbers": {}})
         settle(60)
         self.assertEqual(axis.width(), 66.0)
 

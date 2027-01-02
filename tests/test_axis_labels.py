@@ -132,7 +132,7 @@ class AllTests(GraphCase):
         self.assertEqual(shown(dialog)["labels"], (BOTH, True))
         self.assertIn("the axes differ", dialog.hint.text())
         before = [dict(axis.own) for axis in both]
-        for key, text in (("minor", "1"), ("decimals", "2"), ("size", "14")):
+        for key, text in (("minor", "1"), ("decimals", "2")):
             type_in(dialog, key, text)
             self.assertEqual([axis.own[key] for axis in both], [int(text)] * 2)
             self.assertEqual(shown(dialog)[key], (text, False))
@@ -147,10 +147,10 @@ class AllTests(GraphCase):
         choose_side(dialog, "Grid lines")
         choose_side(dialog, "All", dialog.cmb_axis)
         found = shown(dialog)
-        self.assertEqual((found["labels"], found["ticks"], found["size"]), (("", False), ("", False), ("14", False)))
+        self.assertEqual((found["labels"], found["ticks"], found["minor"]), (("", False), ("", False), ("1", False)))
         # An emptied box is automatic for all, and so are all boxes that All has.
-        type_in(dialog, "size", "")
-        self.assertEqual([axis.own.get("size") for axis in both], [None, None])
+        type_in(dialog, "minor", "")
+        self.assertEqual([axis.own.get("minor") for axis in both], [None, None])
         dialog.btn_automatic.click()
         before[1].pop("decimals")
         self.assertEqual([axis.own for axis in both], before)
