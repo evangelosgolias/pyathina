@@ -8,7 +8,6 @@ from PyQt6.QtCore import QPointF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QBrush, QPen, QPolygonF
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -31,7 +30,7 @@ from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.plain_text import html_text, plain_label
 from pyathina.theme import apply_plot_theme
-from pyathina.ui_features import say_in_window
+from pyathina.ui_features import ask_color, say_in_window
 from pyathina.window_titles import OwnTitle
 
 
@@ -317,7 +316,7 @@ class DomainPolarDialog(QDialog):
         self.spin_smoothing.setValue(self.spin_smoothing.value() | 1)
 
     def _choose_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._color), self)
+        color = ask_color(QColor(self._color), self)
         if color.isValid():
             self._color = color.name()
             self._update_color_button()

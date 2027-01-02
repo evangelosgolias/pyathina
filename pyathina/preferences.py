@@ -10,7 +10,7 @@ import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
     QMenu, QPushButton, QRadioButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
     QWidget,
@@ -31,6 +31,7 @@ from pyathina.scan_preferences import ScanLines, ScanListPage
 from pyathina.settings import app_settings
 from pyathina.theme import APPEARANCES, DARK, LIGHT, is_dark, set_label_role
 from pyathina.qt_signals import signals_blocked
+from pyathina.ui_features import ask_color
 from pyathina.updates import EXPERIMENTAL, STABLE
 
 PREFERENCES_KEY = "application/preferences"
@@ -522,7 +523,7 @@ class PreferencesDialog(QDialog):
 
     def _choose_curve_color(self) -> None:
         start = QColor(self._curve_color or "#1976d2")
-        color = QColorDialog.getColor(start, self, "Curve color")
+        color = ask_color(start, self, "Curve color")
         if color.isValid():
             self._set_curve_color(color.name())
 

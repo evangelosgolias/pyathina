@@ -7,7 +7,6 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
-    QColorDialog,
     QComboBox,
     QDialog,
     QFormLayout,
@@ -25,6 +24,7 @@ from pyathina.graph_dialogs import _GoesWith
 from pyathina.graph_text import STYLE, TYPE_LIKE, code_around, taken_style, with_code
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import is_dark, set_button_role, set_label_role
+from pyathina.ui_features import ask_color
 
 ALL = "all"
 
@@ -248,6 +248,6 @@ class TextDialog(QDialog):
             self._choose("size", size)
 
     def _pick_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._styles()[1].get("color") or "#000000"), self, "Color of the text")
+        color = ask_color(QColor(self._styles()[1].get("color") or "#000000"), self, "Color of the text")
         if color.isValid():
             self._choose("color", color.name())

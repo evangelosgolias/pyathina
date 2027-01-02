@@ -94,7 +94,7 @@ class ProfileOperationTests(unittest.TestCase):
         window.show_curves_dialog()
 
         with patch(
-            "pyathina.curves_dialog.QColorDialog.getColor",
+            "pyathina.ui_features.QColorDialog.getColor",
             return_value=QColor(),
         ) as get_color:
             window.curves_dialog.btn_color.click()

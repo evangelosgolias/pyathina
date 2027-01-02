@@ -36,7 +36,6 @@ from PyQt6.QtWidgets import (
     QButtonGroup,
     QGraphicsItem,
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -55,6 +54,7 @@ from pyathina.models import NO_DIRECTION, _coord_edges, pixel_places
 from pyathina.number_boxes import being_typed
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_label_role
+from pyathina.ui_features import ask_color
 
 PERIODS = (180, 360)
 LENGTH_MODES = ("uniformity", "fixed", "weight")
@@ -1180,7 +1180,7 @@ class ArrowMapDialog(QDialog):
             self.changed.emit(self.settings())
 
     def _choose_colour(self) -> None:
-        colour = QColorDialog.getColor(self._colour, self, "Arrow color")
+        colour = ask_color(self._colour, self, "Arrow color")
         if colour.isValid():
             self._colour = colour
             self._emit_changed()

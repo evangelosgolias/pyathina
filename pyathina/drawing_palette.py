@@ -14,7 +14,6 @@ from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFrame,
@@ -38,6 +37,7 @@ from pyathina.icons import set_icon
 from pyathina.plain_text import plain_label
 from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.theme import set_button_role, set_label_role, set_themed_style, tokens
+from pyathina.ui_features import ask_color
 
 TOOL_BUTTONS = (
     ("select", "pointer", "Select, move and resize (Esc)"),
@@ -580,17 +580,19 @@ class DrawingPalette(QWidget):
             return
         self.layer.apply_style(changes)
 
+    def _ask_color(self, start: str, title: str) -> QColor:
+        # (The tools belong to the Data Browser: above the graph they draw on.)
+        return ask_color(QColor(start), self, title, over=self.layer.parent())
+
     def _pick_line_color(self) -> None:
-        color = QColorDialog.getColor(
-            QColor(self._line_color), self, "Line and text color"
-        )
+        color = self._ask_color(self._line_color, "Line and text color")
         if color.isValid():
             self._line_color = color.name()
             self.btn_line_color.setIcon(swatch_icon(self._line_color))
             self._apply({"line_color": self._line_color})
 
     def _pick_fill_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._fill_color), self, "Fill color")
+        color = self._ask_color(self._fill_color, "Fill color")
         if color.isValid():
             self._fill_color = color.name()
             self.btn_fill_color.setIcon(swatch_icon(self._fill_color))

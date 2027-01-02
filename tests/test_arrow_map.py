@@ -231,7 +231,7 @@ class ArrowTests(unittest.TestCase):
         self.assertEqual([b for b in dialog.findChildren(QPushButton) if b.isDefault()], [])
         emitted = []
         dialog.changed.connect(emitted.append)
-        with patch("pyathina.arrow_map.QColorDialog.getColor", return_value=QColor()) as picker:
+        with patch("pyathina.ui_features.QColorDialog.getColor", return_value=QColor()) as picker:
             dialog.spin_threshold.setFocus()
             line = dialog.spin_threshold.lineEdit()
             line.selectAll()
@@ -753,7 +753,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         index = dialog.cmb_colour.findData("single")
         dialog.cmb_colour.setCurrentIndex(index)
         before = dialog.btn_colour.icon().pixmap(dialog.btn_colour.iconSize()).toImage().pixelColor(13, 7)
-        with patch("pyathina.arrow_map.QColorDialog.getColor", return_value=QColor("#ff8000")):
+        with patch("pyathina.ui_features.QColorDialog.getColor", return_value=QColor("#ff8000")):
             dialog.btn_colour.click()
         after = dialog.btn_colour.icon().pixmap(dialog.btn_colour.iconSize()).toImage().pixelColor(13, 7)
         self.assertNotEqual(before.name(), after.name())

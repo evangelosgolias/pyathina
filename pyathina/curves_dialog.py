@@ -12,7 +12,6 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -42,6 +41,7 @@ from pyathina.profile_style import (
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import display_color, set_button_role, set_label_role
+from pyathina.ui_features import ask_color
 
 # The modes in which a part of the window does something.
 WITH_LINE = ("lines", "both", "sticks", "bars")
@@ -363,7 +363,7 @@ class CurvesDialog(QDialog):
     def _pick(self, title: str, key: str, opacity: str, colored: Callable) -> None:
         style = self.chosen()[0].style
         start = picker_color(getattr(style, key), getattr(style, opacity))
-        picked = QColorDialog.getColor(start, self, title, QColorDialog.ColorDialogOption.ShowAlphaChannel)
+        picked = ask_color(start, self, title, opacity=True)
         if not picked.isValid():
             return
         color = None if picked.name() == start.name() else picked.name()  # (only the opacity)

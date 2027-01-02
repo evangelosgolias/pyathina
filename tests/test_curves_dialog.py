@@ -176,7 +176,7 @@ class DialogTests(CurvesCase):
         start = window._profile_graph_style_for_target("main").color
         picked = QColor("#c02040")
         picked.setAlphaF(0.4)
-        with patch("pyathina.curves_dialog.QColorDialog.getColor", return_value=picked) as ask:
+        with patch.object(QColorDialog, "getColor", return_value=picked) as ask:
             QTest.mouseClick(dialog.btn_color, LEFT)
         self.assertIn(QColorDialog.ColorDialogOption.ShowAlphaChannel, ask.call_args.args)
         style = window._profile_graph_style_for_target("main")
@@ -185,7 +185,7 @@ class DialogTests(CurvesCase):
         self.assertEqual(dialog.spin_opacity.value(), 40)
         # Only the opacity: a color that follows the look stays one.
         window.set_curve_styles({"main": replace(style, color=start, opacity=1.0)})
-        with patch("pyathina.curves_dialog.QColorDialog.getColor") as ask:
+        with patch.object(QColorDialog, "getColor") as ask:
             def same(color, *_args):
                 color = QColor(color)
                 color.setAlphaF(0.7)

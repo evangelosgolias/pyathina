@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -388,6 +389,21 @@ def run_dialog(dialog: QDialog) -> bool:
     finally:
         with suppress(RuntimeError):  # it went with its window meanwhile
             dialog.deleteLater()
+
+
+def ask_color(start: QColor, parent: QWidget, title: str = "", *, opacity: bool = False, over: QWidget | None = None) -> QColor:
+    """The color the user chooses, not valid when they cancel. The window of
+    ``parent`` is in front again then, above the one it belongs to or ``over``:
+    when the Mac closes its color window it puts one of athina's in front by
+    itself, and that was the Data Browser, over the graph one works on."""
+    options = QColorDialog.ColorDialogOption.ShowAlphaChannel if opacity else QColorDialog.ColorDialogOption(0)
+    color = QColorDialog.getColor(start, parent, title, options)
+    window = parent.window()
+    for one in (over or window.parentWidget(), window):
+        if one is not None and one.window().isVisible():
+            one.window().raise_()
+    window.activateWindow()
+    return color
 
 
 def menu_text(name: str) -> str:

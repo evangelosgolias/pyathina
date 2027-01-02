@@ -32,7 +32,6 @@ from PyQt6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, pyqtSigna
 from PyQt6.QtGui import QActionGroup, QColor, QFont, QPainterPath, QPolygonF, qGray
 from PyQt6.QtWidgets import (
     QApplication,
-    QColorDialog,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -63,7 +62,7 @@ from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
 from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.theme import tokens
-from pyathina.ui_features import say_in_window
+from pyathina.ui_features import ask_color, say_in_window
 
 LETTERS = "ABCD"
 PAIRS = ("AB", "CD")
@@ -924,7 +923,7 @@ class StripCursors(QObject):
         self._show_look()
 
     def _choose_other_color(self, letter: str) -> None:
-        color = QColorDialog.getColor(QColor(self.look[letter]), self.strip, f"Color of {letter}")
+        color = ask_color(QColor(self.look[letter]), self.strip, f"Color of {letter}")
         if color.isValid():
             self._choose(letter, color.name())
 
