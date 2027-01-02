@@ -21,13 +21,13 @@ from collections.abc import Callable
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QEvent, QObject, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPointF, pyqtSignal
 from PyQt6.QtWidgets import QWidget
 
 from pyathina.drawing import above_drawing
 from pyathina.info_cursor import from_view, log_axes, to_view
 from pyathina.plot_defaults import plot_defaults
-from pyathina.plot_options import boxes, curve_on_axes, shows_own_x
+from pyathina.plot_options import boxes, curve_in_view, shows_own_x
 from pyathina.profile_style import AS_IT_IS
 from pyathina.profile_measurement import CURSOR_COLORS
 from pyathina.toolbar import ToolButton
@@ -301,15 +301,13 @@ class PointTrace(QObject):
         if index is None or self._curve is None:
             self.graph_dot.hide()
             return
-        xs, ys = curve_on_axes(self._curve)
-        if index >= len(xs) or index >= len(ys) or not np.isfinite(ys[index]):
+        xs, ys = curve_in_view(self._curve)
+        if index >= len(xs) or index >= len(ys) or not (np.isfinite(xs[index]) and np.isfinite(ys[index])):
             self.graph_dot.hide()
             return
-        log_x, log_y = log_axes(self.plot)
-        x, y = to_view(xs[index], log_x), to_view(ys[index], log_y)
-        if not (np.isfinite(x) and np.isfinite(y)):
-            self.graph_dot.hide()
-            return
+        x, y = float(xs[index]), float(ys[index])
+        if (view := self._curve.getViewBox()) is not None and view is not self.view_box:  # at the right axis
+            y = self.view_box.mapSceneToView(view.mapViewToScene(QPointF(0.0, y))).y()
         self.graph_dot.setData(spots=[dot_spot(x, y, "hover")])
         self.graph_dot.show()
 

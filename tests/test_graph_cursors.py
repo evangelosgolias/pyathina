@@ -833,7 +833,7 @@ class NumbersTests(GraphCursorsCase):
         window.chk_compare_profile.setChecked(True)
         window.set_comparison_profile(x, other, label="Co image (counts)")
         self.show(window)
-        view = window.comparison_view
+        view = window.right_axis.view
         plain = window._x_scale, window._calibration_unit, window._calibration_reference, window._scale_kind
 
         def on(point: int) -> QPoint:
@@ -849,23 +849,25 @@ class NumbersTests(GraphCursorsCase):
         self.assertTrue(rows["A"].shown_text().startswith("y (left) "))
         self.assertEqual(self.pair_text("B"), "Δy: other axis")
         self.assertAlmostEqual(float(self.pair_text("A").split()[1]), x[75] - a.values()["x"])
-        # Plot Options change the other curve only: here x is still the distance.
+        # It follows Show as, as the other curve does.
         window._x_scale, window._calibration_unit = 1000.0, "nm"
         window._calibration_reference, window._scale_kind = (1.0, 1000.0), "real"
         window._update_axis_labels()
         self.settle()
         ctrl = window.plot_widget.getPlotItem().ctrl
-        for box in (ctrl.fftCheck, ctrl.phasemapCheck):
+        for box, scale, unit in ((ctrl.fftCheck, 1e-3, "1/nm"), (ctrl.phasemapCheck, 1.0, "counts")):
             box.setChecked(True)
             self.settle()
-            self.assertEqual((b.values()["x"], b.reading.x.unit), (7500.0, "nm"))
-            self.assertTrue(self.pair_text("A").startswith("Δx: other"), self.pair_text("A"))
-            self.type_in("B", "x", "3000")
-            self.assertEqual((b.point, b.values()["x"]), (30, 3000.0))
-            self.type_in("B", "x", "7500")
+            drawn = np.asarray(curve_drawn(window.comparison_curve)[0]) * scale
+            b.point = 30
+            b.refresh()
+            self.assertAlmostEqual(b.values()["x"], drawn[30])
+            self.assertEqual(b.reading.x.unit, unit)
+            self.type_in("B", "x", str(drawn[12]))
+            self.assertAlmostEqual(b.values()["x"], drawn[12])
             box.setChecked(False)
             self.settle()
-        self.assertEqual(b.values()["x"], 7500.0)
+        self.assertEqual((b.point, b.values()["x"]), (75, 7500.0))
         window._x_scale, window._calibration_unit, window._calibration_reference, window._scale_kind = plain
         window._update_axis_labels()
         self.settle()

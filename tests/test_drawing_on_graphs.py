@@ -354,7 +354,7 @@ class MouseTests(GraphsCase):
         window = self.line()
         window.chk_compare_profile.setChecked(True)
         window.set_comparison_profile(window._x, window._y * 2.0)
-        self.assertTrue(window.comparison_view.isVisible())
+        self.assertTrue(window.right_axis.view.isVisible())
         hand, look = self.alone(window), window.graph_look
         self.tools(window)
         window.plot_widget.scene().lastHoverEvent = None

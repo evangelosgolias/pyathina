@@ -388,7 +388,6 @@ class ExportTests(GraphCase):
         self.assertEqual([len(row) for row in self.rows(window)], [2] * 5)
         window.set_comparison_profile(x, x + 100, label="Co")
         window.chk_compare_profile.setChecked(True)
-        window.comparison_view.show()
         rows = self.rows(window)
         self.assertEqual(rows[0][2:], ["Co_x", "Co_y"])
         self.assertEqual([row[3] for row in rows[1:]], ["100", "101", "102", "103"])

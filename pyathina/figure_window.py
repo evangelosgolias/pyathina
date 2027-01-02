@@ -586,7 +586,7 @@ class PanelAxes(QObject):
         return self._panel.kind == "image"
 
     @property
-    def axes(self) -> list[str]:
+    def axis_names(self) -> list[str]:
         return sorted(self._content().axes, key=lambda name: name == "left")  # x before y
 
     def there(self) -> bool:
@@ -657,14 +657,14 @@ class PanelAxes(QObject):
 
     def set_all(self, key: str, value) -> None:
         def change() -> None:
-            for name in self.axes:
+            for name in self.axis_names():
                 self._set(name, key, value)
 
         self.window.do(change, typing=f"{self.key} all {key}")
 
     def all_automatic(self) -> None:
         def change() -> None:
-            for name in self.axes:
+            for name in self.axis_names():
                 for key in FOR_ALL:
                     self._set(name, key, None)
             self._set_frame(False)

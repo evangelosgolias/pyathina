@@ -374,7 +374,7 @@ class GraphCursor(StripCursor):
         screen pixel: a typed 708.2 comes back from the screen as
         708.2000000000001, and the Δx to a point at 708.2 is 0."""
         found = []
-        sides = ("bottom", "left")
+        sides = ("bottom", "left" if self.plot.getAxis("left").isVisible() else "right")
         names = plot_options.names_drawn(plot_options.modes_on(self.plot), *map(self._axis_name, sides))
         for letter, side, (name, unit), at, (low, high), log in zip(
             "xy", sides, names, (place.x(), place.y()), self.view_box.viewRange(), log_axes(self.plot)
@@ -393,7 +393,7 @@ class GraphCursor(StripCursor):
     # ------------------------------------------------------------- reading
     def _read_point(self) -> PointReading | None:
         curves = self.cursors.curves()
-        two_axes = any(curve.view is not None and not curve.missing for curve in curves)
+        two_axes = len({curve.view is None for curve in curves if not curve.missing}) == 2
         own = next((curve for curve in curves if curve.item is self._trace_item), None)
         self.bar.set_curves(
             [curve for curve in curves if not curve.missing or curve is own],
@@ -420,13 +420,8 @@ class GraphCursor(StripCursor):
     def _nothing(self) -> str:
         return self._why
 
-    def _x_scale(self, item) -> float:
-        """What the x drawn of a curve is multiplied by. Plot Options do not
-        change the curve of Compare: where the axis counts frequencies or the
-        signal, its x still has the scale of the data."""
-        axis = self.plot.getAxis("bottom")
-        own = self._shows(item)[0] == "x" and not plot_options.shows_own_x(self.plot)
-        return float(getattr(axis, "data_scale", axis.scale) if own else axis.scale)
+    def _x_scale(self) -> float:
+        return float(self.plot.getAxis("bottom").scale)
 
     def _values_at_point(self, curve: GraphCurve) -> tuple[Quantity, Quantity] | None:
         """x and y there as the curve's axes count them."""
@@ -442,7 +437,7 @@ class GraphCursor(StripCursor):
         names = plot_options.names_drawn(
             plot_options.curve_modes(curve.item), curve.own_x or self._axis_name("bottom"), self._axis_name(side)
         )
-        across, up = self._x_scale(curve.item), float(self.plot.getAxis(side).scale)
+        across, up = self._x_scale(), float(self.plot.getAxis(side).scale)
         (x_name, x_unit), (y_name, y_unit) = names
         xs = np.asarray(xs, dtype=np.float64) * across
         return (
@@ -462,7 +457,7 @@ class GraphCursor(StripCursor):
     # --------------------------------------------------------------- moves
     def _points(self, curve: GraphCurve) -> tuple[np.ndarray, np.ndarray]:
         """Its points where the graph's own view has them (NaN: not drawn).
-        Compare's view is as large, with another range of y."""
+        The view of the right axis is as large, with another range of y."""
         xs, ys = self._points_in_view(curve.item)
         if curve.view is not None:
             low, high = curve.view.viewRange()[1]
@@ -610,7 +605,7 @@ class GraphCursor(StripCursor):
         curve = self._curve()
         if curve is None:
             return
-        xs = np.asarray(plot_options.curve_drawn(curve.item)[0], dtype=np.float64) * self._x_scale(curve.item)
+        xs = np.asarray(plot_options.curve_drawn(curve.item)[0], dtype=np.float64) * self._x_scale()
         with np.errstate(invalid="ignore"):
             distance = np.abs(xs - value)
         if not np.isfinite(distance).any():

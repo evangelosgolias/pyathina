@@ -201,6 +201,19 @@ def curve_on_axes(curve) -> tuple[np.ndarray, np.ndarray]:
     return (x, y) if x is None or y is None or place == AS_IT_IS else place.on_axes(x, y)
 
 
+def curve_in_view(curve) -> tuple[np.ndarray, np.ndarray]:
+    """All points of a curve where its view has them (log axes: their log10;
+    NaN: no place). ``getData()`` gives only those that are drawn now."""
+    found = []
+    for values, log in zip(curve_on_axes(curve), curve.opts["logMode"]):
+        values = np.zeros(0) if values is None else np.asarray(values, dtype=np.float64)
+        if log:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                values = np.where(values > 0.0, np.log10(np.abs(values)), np.nan)
+        found.append(values)
+    return tuple(found)
+
+
 def thinned(x, y, count: int, method: str, log_x: bool = False, log_y: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Downsample's Mean, or its Peak (the highest and the lowest value), of
     every ``count`` points, before the log10 of log axes. pyqtgraph left out
@@ -336,7 +349,7 @@ def _say_why_not_drawn(curve) -> None:
     if not isinstance(curve, pg.PlotDataItem):
         return
     x = curve.getOriginalDataset()[0] if curve.opts["fftMode"] and not curve.opts["phasemapMode"] else None
-    missing = x is not None and _has_no_transform(np.asarray(x, dtype=np.float64))
+    missing = x is not None and len(x) > 0 and _has_no_transform(np.asarray(x, dtype=np.float64))
     if missing and not getattr(curve, "_missing_said", False):
         view = curve.getViewWidget()
         if view is None:

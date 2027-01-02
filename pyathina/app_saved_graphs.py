@@ -359,7 +359,7 @@ class SavedGraphsMixin:
             "graph_look": look.state(options=True),
             "legend_usual": bool(window._profile_legend_default),
             "plot_options": window.plot_widget.getPlotItem().stateGroup.state(),
-            "shows": {name: look.shows(name) for name in look.axes},
+            "shows": {name: look.shows(name) for name in look.axis_names()},
             **window.measure_state(),
             "geometry": self._geometry_text(window),
             **title_state(window),
@@ -379,8 +379,8 @@ class SavedGraphsMixin:
         boxes.setState({key: value for key, value in (kept or {}).items() if type(value) is type(now.get(key))})
         said, look, shows = "", window.graph_look, state.get("shows") or {}
         typed = (state.get("graph_look") or {}).get("typed") or {}
-        for name, letter in (("bottom", "x"), ("left", "y")):
-            if shows.get(name, look.shows(name)) != look.shows(name):
+        for name, letter in (("bottom", "x"), ("left", "y"), ("right", "right")):
+            if name in look.axis_names() and shows.get(name, look.shows(name)) != look.shows(name):
                 look.show_all(name)  # as an axis of an open window that gets another unit
                 said += f" Its {letter} axis shows something else now: all of it is shown"
                 said += ", without what was typed for it." if name in typed else "."

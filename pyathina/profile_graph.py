@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pyqtgraph as pg
@@ -8,6 +10,7 @@ from PyQt6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QApplication, QLabel, QMenu
 
 from pyathina.analysis import free_color, recorded_angle_period
+from pyathina.curve_drag import CurveDrag
 from pyathina.curve_drawing import ProfileCurve, place_text
 from pyathina.curves_dialog import CurveOfGraph, CurvesDialog
 from pyathina.energy_calibration import unlike_energies
@@ -15,16 +18,18 @@ from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
 from pyathina.graph_cursors import GraphCurve, GraphCursor, GraphCursors
 from pyathina.graph_look import GraphLook, added_curve_keys
-from pyathina.info_cursor import insert_bar_after, label_parts, log_axes
+from pyathina.info_cursor import insert_bar_after, label_parts
 from pyathina.plot_defaults import plot_defaults
-from pyathina.plot_options import curve_on_axes
+from pyathina.plot_options import curve_in_view
 from pyathina.profile_operations import PROFILE_CURVE_COLORS, on_same_points
 from pyathina.profile_style import (
     AS_IT_IS,
+    CurvePlace,
     ProfileCurveStyle,
     apply_profile_curve_style,
     load_profile_curve_style,
 )
+from pyathina.right_axis import RightAxis
 from pyathina.theme import set_label_role
 from pyathina.toolbar import ToolButton
 from pyathina.ui_features import menu_text, say_in_window
@@ -62,22 +67,13 @@ class ProfileGraphMixin(OwnTitle):
 
     def _make_graph_look(self) -> None:
         """How the axes and the legend are drawn (:mod:`pyathina.graph_look`)."""
+        self.right_axis = RightAxis(self.plot_widget.getPlotItem(), self.plot_widget.marquee)
         self.graph_look = GraphLook(
             self, self.plot_widget.getPlotItem(), self.graph_kind, self.autoscale,
             legend=self.legend, curve_clicked=self._curve_double_clicked,
-            legend_usual=lambda: self._profile_legend_default and self._has_profile_legend_entries(),
+            legend_usual=lambda: self._profile_legend_default and self._has_profile_legend_entries(), right=self.right_axis,
         )
         self.graph_look.changed.connect(self._say_where_curves_are)  # (an axis turned round)
-        beside = getattr(self, "comparison_view", None)
-        if beside is not None:  # Compare's curve is linked along x, not turned round with the axis
-            view = self.plot_widget.getViewBox()
-
-            def turn(*_args) -> None:
-                if beside.xInverted() != view.xInverted():
-                    beside.invertX(view.xInverted())
-                    self._update_comparison_view()
-
-            view.sigXRangeChanged.connect(turn)
 
     def _main_curve_of(self, analysis_metadata, name: str) -> None:
         """The main curve is about to show this dataset."""
@@ -140,7 +136,7 @@ class ProfileGraphMixin(OwnTitle):
         cursors = GraphCursors(
             self.plot_widget.getPlotItem(),
             self._info_cursor_curves,
-            getattr(self, "comparison_view", None),
+            self.right_axis.view,
             keys_widget=self,
             bar_parent=central,
         )
@@ -166,9 +162,9 @@ class ProfileGraphMixin(OwnTitle):
         an imaginary part. They are called as in the legend, an own one by
         its dataset."""
         found: list[GraphCurve] = []
-        called = self.graph_look.called()
+        called, beside = self.graph_look.called(), self.right_axis.view
 
-        def add(item, name: str, unlike=None, label: str = "", view=None) -> None:
+        def add(item, name: str, unlike=None, label: str = "") -> None:
             x, _y = item.getOriginalDataset()
             empty = x is None or not len(x)
             own_x = None
@@ -177,6 +173,7 @@ class ProfileGraphMixin(OwnTitle):
                 shown_unit = label_parts(self._shown_x_label())[1]
                 own_x = (unlike[0], shown_unit) if energies else (label_parts(label)[0] or "x", unlike[0])
             missing = "Curve empty" if empty else "" if item.isVisible() else "Curve hidden"
+            view = beside if item in beside.addedItems else None
             found.append(GraphCurve(item, called.get(id(item), ("", ""))[1] or name, missing, view, own_x))
 
         name = str(getattr(self, "_source_name", "") or getattr(self, "_profile_name", "") or "profile")
@@ -184,10 +181,10 @@ class ProfileGraphMixin(OwnTitle):
             add(own, name)
         if callable(getattr(self, "comparison_enabled", None)) and self.comparison_enabled():
             unlike = (self._profile_graph_comparison_entry() or {}).get("unlike")
-            add(self.comparison_curve, self._comparison_label, unlike, view=self.comparison_view)
+            add(self.comparison_curve, self._comparison_label, unlike)
         for entry in self._dropped_profiles:
             add(entry["curve"], str(entry.get("name", "")) or "profile", entry["unlike"], entry["label"])
-        before = {id(curve.item) for curve in found}
+        before = {id(curve.item) for curve in found} | {id(getattr(self, "comparison_curve", None))}
         for index, item in enumerate(self.plot_widget.getPlotItem().listDataItems()):
             if not isinstance(item, pg.PlotDataItem) or id(item) in before:
                 continue
@@ -205,6 +202,7 @@ class ProfileGraphMixin(OwnTitle):
     def _connect_profile_graph_controls(self) -> None:
         self.curve_menu.aboutToShow.connect(self._rebuild_profile_curve_menu)
         self.btn_style.clicked.connect(lambda _checked=False: self.show_curves_dialog())
+        self.curve_drag = CurveDrag(self)
         self.place_note = QLabel()
         set_label_role(self.place_note, "hint")
         self.place_note.setWordWrap(True)
@@ -220,6 +218,10 @@ class ProfileGraphMixin(OwnTitle):
         menu = plot.getViewBox().menu
         menu.insertAction(menu.actions()[0] if menu.actions() else None, action)
         self.graph_look.add_to_menu("Curves…", lambda: self.show_curves_dialog(self.curve_at(self.graph_look.clicked)))
+        self.graph_look.add_to_menu("Move to Right Axis", self._move_clicked_curve, self._offer_other_axis)
+        self.graph_look.add_to_menu(
+            "Remove Offset", lambda: self.remove_offset(self.curve_at(self.graph_look.clicked)), self._offer_remove_offset
+        )
         for box in (plot.ctrl.fftCheck, plot.ctrl.derivativeCheck, plot.ctrl.phasemapCheck):
             box.toggled.connect(self._plot_option_toggled)
         self.graph_look.begin()
@@ -488,6 +490,145 @@ class ProfileGraphMixin(OwnTitle):
         if legend:
             self._curves_changed()
 
+    # ......................................................... the two y axes
+    def axis_of(self, target: str) -> str:
+        """"left" or "right": that of Compare's curve is the right one while
+        nobody moved it."""
+        return self._profile_graph_style_for_target(target).axis or ("right" if target == "comparison" else "left")
+
+    def curves_on(self, axis: str) -> list[str]:
+        """The curves on an axis, hidden ones too, in the order of the graph;
+        all of them are on "bottom". The first gives the axis its title."""
+        return [target for target in self.curve_targets() if axis in ("bottom", self.axis_of(target))]
+
+    def _items_of(self, target: str) -> list[ProfileCurve]:
+        """What is drawn for a curve: of a complex one shown as Real + imaginary
+        two."""
+        imaginary = getattr(self, "curve_imaginary", None) if target == "main" else None
+        return [self._profile_graph_curve_for_target(target), *([] if imaginary is None else [imaginary])]
+
+    def curves_shown(self, axis: str) -> list[ProfileCurve]:
+        """The curves that are to be seen on an axis, as they are drawn
+        (``getData()``)."""
+        return [item for target in self.curves_on(axis) for item in self._items_of(target) if item.isVisible()]
+
+    def view_of_curve(self, target: str) -> pg.ViewBox:
+        return self.graph_look.view_of(self.axis_of(target))
+
+    def _put_on_axes(self) -> None:
+        """Each curve on its axis, an axis for each that has a curve, and the
+        title of its first one."""
+        if (compared := getattr(self, "comparison_curve", None)) is not None:
+            compared.setVisible("comparison" in self.curve_targets() and self.curve_shown("comparison"))
+            compared.opts["name"] = self._comparison_name() or None  # (for Export… as CSV)
+        left, right = ([item for target in self.curves_on(axis) for item in self._items_of(target)] for axis in ("left", "right"))
+        before = self.graph_look.axis_names()
+        self.right_axis.place(left, right)
+        self._name_axes()
+        for axis in self.graph_look.axis_names():
+            if axis not in before:
+                self.graph_look.axis_is_back(axis)
+
+    def _name_axes(self) -> None:
+        plot = self.plot_widget.getPlotItem()
+        own = plot.getAxis("left")
+        name = f"{own.labelText} ({own.labelUnits})" if own.labelUnits else str(own.labelText)
+        for axis in ("left", "right"):
+            first = next(iter(self.curves_on(axis)), "main")
+            if first == "main":  # its title is that which the window gives the left axis
+                title = None if axis == "left" else name
+            elif first == "comparison":
+                title = self._comparison_name()
+            else:
+                entry = self._dropped_profiles[int(first.partition(":")[2])]
+                title = entry["y_label"] or entry["name"]
+            plot.getAxis(axis).set_named(title)
+
+    def extent_shown(self) -> dict[str, list[float]]:
+        """From where to where the curves shown reach along each axis, as its
+        view counts; without an axis that has none."""
+        found = {}
+        for axis in self.graph_look.axis_names():
+            number = int(axis != "bottom")
+            values = np.concatenate([[], *(curve_in_view(curve)[number] for curve in self.curves_shown(axis))])
+            if (values := values[np.isfinite(values)]).size:
+                found[axis] = [float(values.min()), float(values.max())]
+        return found
+
+    def right_axis_state(self) -> dict | None:
+        """For the files: nothing while no curve of a dataset is on it, as
+        Compare's."""
+        if not set(self.curves_on("right")) - {"comparison"}:
+            return None
+        view = self.right_axis.view
+        return {"range": list(view.viewRange()[1]), "inverted": bool(view.yInverted()), "log": self.right_axis.log}
+
+    @staticmethod
+    def right_axis_range(state) -> list[float] | None:
+        """The range in :meth:`right_axis_state`, as it comes from a file."""
+        ends = state.get("range") if isinstance(state, dict) else None
+        if not (isinstance(ends, (list, tuple)) and len(ends) == 2 and all(isinstance(end, (int, float)) for end in ends)):
+            return None
+        low, high = sorted(map(float, ends))
+        return [low, high] if math.isfinite(high - low) and high > low else None
+
+    def move_to_axis(self, targets: list[str], axis: str) -> None:
+        self.set_curve_styles({
+            target: replace(self._profile_graph_style_for_target(target), axis=axis) for target in targets
+        })
+
+    # ................................................... moved with the mouse
+    def place_of_curve(self, target: str) -> CurvePlace:
+        return self._profile_graph_style_for_target(target).place
+
+    def scales_of_curve(self, target: str) -> tuple[float, float]:
+        """What the axes of a curve multiply its x and y by."""
+        plot = self.plot_widget.getPlotItem()
+        return tuple(float(plot.getAxis(side).scale) for side in ("bottom", self.axis_of(target)))
+
+    def place_curve(self, target: str, place: CurvePlace) -> None:
+        self.set_curve_styles({target: replace(self._profile_graph_style_for_target(target), place=place)})
+
+    def curve_was_placed(self, target: str, before: CurvePlace) -> None:
+        """⌘Z puts it back, while the curve is in the graph."""
+        curve = self._profile_graph_curve_for_target(target)
+        if self.place_of_curve(target) == before:
+            return
+
+        def undo() -> None:
+            for one in self.curve_targets():
+                if self._profile_graph_curve_for_target(one) is curve:
+                    self.place_curve(one, before)
+
+        self.plot_widget.marquee.push_step("Curve Move", undo)
+
+    def _other_axis(self, target: str) -> str:
+        return "left" if self.axis_of(target) == "right" else "right"
+
+    def _offer_other_axis(self, action) -> None:
+        target = self.curve_at(self.graph_look.clicked)
+        action.setVisible(bool(target))
+        if target:
+            action.setText(f"Move to {self._other_axis(target).capitalize()} Axis")
+
+    def _move_clicked_curve(self) -> None:
+        target = self.curve_at(self.graph_look.clicked)
+        self.move_to_axis([target], self._other_axis(target))
+
+    def _offer_remove_offset(self, action) -> None:
+        target = self.curve_at(self.graph_look.clicked)
+        action.setVisible(bool(target) and self.place_of_curve(target) != AS_IT_IS)
+
+    def remove_offset(self, target: str) -> None:
+        """Back to where its data are: no offset and no multiplier."""
+        before = self.place_of_curve(target)
+        self.place_curve(target, AS_IT_IS)
+        self.curve_was_placed(target, before)
+
+    def clicks_are_taken(self) -> bool:
+        """Whether clicks on the graph belong to a tool of the window."""
+        return self.graph_look.drawing.is_active() or self.btn_measure_avg.isChecked()
+
     def begin_curves(self) -> None:
         """The next curve shown here is another one: shown, and where its data
         are."""
@@ -499,14 +640,14 @@ class ProfileGraphMixin(OwnTitle):
 
     def curves_of_graph(self) -> list[CurveOfGraph]:
         """For the Curves window: named as in the legend."""
-        called, plot = self.graph_look.called(), self.plot_widget.getPlotItem()
+        called = self.graph_look.called()
         names = {"main": self._profile_graph_main_legend_label(), "comparison": self._comparison_name()}
         names.update((f"dropped:{index}", entry["name"]) for index, entry in enumerate(self._dropped_profiles))
         return [
             CurveOfGraph(
                 target, called.get(id(self._profile_graph_curve_for_target(target)), ("", ""))[1] or names[target],
-                self._profile_graph_style_for_target(target), self.curve_shown(target),
-                tuple(float(plot.getAxis(side).scale) for side in ("bottom", "left")),
+                self._profile_graph_style_for_target(target), self.curve_shown(target), self.scales_of_curve(target),
+                self.axis_of(target),
             )
             for target in self.curve_targets()
         ]
@@ -515,9 +656,14 @@ class ProfileGraphMixin(OwnTitle):
         return str((self._profile_graph_comparison_entry() or {}).get("name", ""))
 
     def set_curve_styles(self, styles: dict[str, ProfileCurveStyle]) -> None:
+        before = [self.axis_of(target) for target in styles]
         for target, style in styles.items():
             self._profile_graph_set_target_style(target, style, legend=False)
         self._curves_changed()
+        if before != [self.axis_of(target) for target in styles]:
+            for axis in ("left", "right"):  # (the zoom along x stays)
+                if self.curves_on(axis):
+                    self.graph_look.show_all(axis)
 
     def usual_curve_style(self, target: str) -> ProfileCurveStyle:
         """The look of a new curve, at the place that this one has."""
@@ -539,9 +685,9 @@ class ProfileGraphMixin(OwnTitle):
         note = getattr(self, "place_note", None)
         if note is None:
             return  # (the window is being made)
-        view = self.plot_widget.getViewBox()
+        x_turned = self.plot_widget.getViewBox().xInverted()
         placed = [
-            (curve.name, place_text(curve.style.place, curve.scales, view.xInverted(), view.yInverted()))
+            (curve.name, place_text(curve.style.place, curve.scales, x_turned, self.view_of_curve(curve.target).yInverted()))
             for curve in self.curves_of_graph() if curve.shown and curve.style.place != AS_IT_IS
         ]
         if len(placed) == 1:
@@ -591,14 +737,6 @@ class ProfileGraphMixin(OwnTitle):
             "unlike": unlike,
             "angle_period": getattr(self, "_comparison_angle_period", None),
         }
-
-    def _comparison_log_mode_changed(self) -> None:
-        """Log axes went on or off. pyqtgraph tells only the graph's own
-        curves; Compare's, in a view of its own beside them, was drawn at its
-        values on axes that read them as powers of ten."""
-        self.comparison_curve.setLogMode(*log_axes(self.plot_widget.getPlotItem()))
-        if self._profile_graph_comparison_entry() is not None:
-            self.autoscale()
 
     def _first_added_number(self) -> int:
         """The w of the first added curve, as in the legend and in formulas:
@@ -696,12 +834,12 @@ class ProfileGraphMixin(OwnTitle):
     def add_dropped_profile(
         self, item_id: str, name: str, x, y, *,
         unit: str | None = None, calibrated: bool = False, label: str = "", legend: bool = True,
-        angle_period: float | None = None, mark_color: str = "",
+        angle_period: float | None = None, mark_color: str = "", y_label: str = "",
     ) -> None:
         """Another curve on this graph. Its x values are in ``unit`` (None:
         in the graph's own) and are drawn, and used in w1/w2, as the graph's
-        axis counts them. ``label``: the name of its x axis. ``angle_period``:
-        that of a curve of angles. ``mark_color``: that of its mark on the image
+        axis counts them. ``label``: the name of its x axis, ``y_label``
+        of its values, for an axis that it is the first on. ``angle_period``: that of a curve of angles. ``mark_color``: that of its mark on the image
         it was saved from, which the curve takes unless the graph has it. ``legend``
         False: others follow, and the caller calls
         :meth:`refresh_added_curves` after the last one (400 curves took two
@@ -740,6 +878,7 @@ class ProfileGraphMixin(OwnTitle):
                 "original_name": original_name,
                 **place,
                 "y": y_values,
+                "y_label": str(y_label),
                 "angle_period": angle_period,
                 "curve": curve,
                 "color": color,
@@ -763,7 +902,7 @@ class ProfileGraphMixin(OwnTitle):
     def update_dropped_profile(
         self, item_id: str, name: str, x, y, *,
         unit: str | None = None, calibrated: bool = False, label: str = "",
-        angle_period: float | None = None,
+        angle_period: float | None = None, y_label: str = "",
     ) -> None:
         """The added curves of one dataset take its values, unit (and name)
         as they are now."""
@@ -775,7 +914,8 @@ class ProfileGraphMixin(OwnTitle):
             if str(entry.get("original_name", entry["name"])) != str(name):
                 entry["name"] = entry["original_name"] = str(name)
             entry.update(
-                given_x=x_values, y=y_values, unit=unit, calibrated=calibrated, label=label, angle_period=angle_period
+                given_x=x_values, y=y_values, unit=unit, calibrated=calibrated, label=label, angle_period=angle_period,
+                y_label=str(y_label),
             )
             self._place_added_curve(entry)
             entry["curve"].setData(entry["x"], y_values)
@@ -789,40 +929,53 @@ class ProfileGraphMixin(OwnTitle):
         entry = self._dropped_profiles.pop(int(index))
         # (The same dataset once more: its typed name stays with it.)
         self.graph_look.curves_gone({gone}, [(key, now) for key, now in zip(keys, self._added_curve_keys()[int(index):]) if now != key])
-        self.plot_widget.removeItem(entry["curve"])
+        self._take_out(entry["curve"])
         if legend:  # as in add_dropped_profile
             self.refresh_added_curves()
+
+    def _take_out(self, curve) -> None:
+        self.right_axis.take_out(curve)
+        self.plot_widget.removeItem(curve)
 
     def clear_dropped_profiles(self) -> None:
         self.graph_look.curves_gone(self._added_curve_keys())
         for entry in self._dropped_profiles:
-            self.plot_widget.removeItem(entry["curve"])
+            self._take_out(entry["curve"])
         self._dropped_profiles.clear()
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
+
+    def autoscale(self) -> None:
+        """All of the curves shown, on both axes, up to the typed ranges."""
+        main, right = self.plot_widget, self.right_axis.view
+        main.enableAutoRange(x=True, y=True)
+        right.enableAutoRange(y=True)
+        self._show_whole_curves()
+        main.enableAutoRange(x=False, y=False)
+        right.enableAutoRange(y=False)
+        self.graph_look.put_ranges()
 
     def _show_whole_curves(self) -> None:
         """The view on all of the profile and the added curves. pyqtgraph cuts
         a curve at a million view heights before it looks how tall it is:
         after a flat profile, one with a value of 1e8 was shown up to 1e6."""
-        plot = self.plot_widget.getPlotItem()
-        self.plot_widget.autoRange()
-        if log_axes(plot)[1]:
-            return  # no view of powers of ten is that low
-        curves = [self._profile_graph_curve_for_target(target) for target in self.curve_targets() if self.curve_shown(target)]
-        values = [y for y in (curve_on_axes(curve)[1] for curve in curves) if y is not None]
-        values = np.concatenate(values) if values else np.zeros(0)
-        values = values[np.isfinite(values)]
-        before = None
-        while values.size:
-            low, high = plot.getViewBox().viewRange()[1]
-            height = high - low
-            if (low, high) == before or (
-                values.max() <= high + height and values.min() >= low - height
-            ):
-                return
-            before = (low, high)
-            self.plot_widget.autoRange()
+        self.plot_widget.autoRange()  # (of both axes)
+        for axis, view in (("right", self.right_axis.view), ("left", self.plot_widget.getViewBox())):
+            curves = self.curves_shown(axis)
+            if not curves:
+                continue
+            if curves[0].opts["logMode"][1]:
+                continue  # no view of powers of ten is that low
+            values = np.concatenate([curve_in_view(curve)[1] for curve in curves])
+            values = values[np.isfinite(values)]
+            before = None
+            while values.size:
+                low, high = view.viewRange()[1]
+                height = high - low
+                if (low, high) == before or (values.max() <= high + height and values.min() >= low - height):
+                    break
+                before = (low, high)
+                view.autoRange()
 
     def _profile_graph_main_legend_label(self) -> str:
         return str(getattr(self, "_profile_name", "") or "main line")
@@ -831,6 +984,7 @@ class ProfileGraphMixin(OwnTitle):
         return added_curve_keys([str(entry["item_id"]) for entry in self._dropped_profiles], *before)
 
     def _refresh_profile_legend(self) -> None:
+        self._put_on_axes()
         self._info_cursor_traces_changed()
         rows = [(self.curve, "main", f"w1 · {self._profile_graph_main_legend_label()}")]
         comparison = self._profile_graph_comparison_entry()

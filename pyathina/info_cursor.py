@@ -838,6 +838,8 @@ class InfoCursor(QObject):
     def _axis_name(self, side: str) -> tuple[str, str]:
         """What an axis is called, and its unit."""
         axis = self.plot.getAxis(side)
+        if (named := getattr(axis, "named", None)) is not None:
+            return label_parts(named)
         name, unit = label_parts(axis.labelText)
         return name, unit or str(axis.labelUnits or "")
 
@@ -884,16 +886,7 @@ class InfoCursor(QObject):
     def _points_in_view(self, item) -> tuple[np.ndarray, np.ndarray]:
         """The points of a trace where the view has them (log axes: their
         log10; NaN: no place)."""
-        xs, ys = plot_options.curve_on_axes(item)
-        log_x, log_y = log_axes(self.plot)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            xs = np.asarray(xs, dtype=np.float64)
-            ys = np.asarray(ys, dtype=np.float64)
-            if log_x:
-                xs = np.where(xs > 0, np.log10(np.abs(xs)), np.nan)
-            if log_y:
-                ys = np.where(ys > 0, np.log10(np.abs(ys)), np.nan)
-        return xs, ys
+        return plot_options.curve_in_view(item)
 
     def _pixel_size(self) -> tuple[float, float]:
         """Of a screen pixel, in the view's numbers."""

@@ -12,7 +12,8 @@ happen when you pick an item from its menu.
   Previous view at the top of the plot menu.
 * Option/Alt-drag (or middle-drag) pans.
 * ⌘A autoscales the plot under the mouse (or the last one used in the
-  active window); ⌘Z returns to the previous view.
+  active window); ⌘Z returns to the previous view, or takes back a curve that
+  was moved after it (:meth:`MarqueeController.push_step`).
 
 Items that handle the mouse themselves (ROIs, cursors, handles, markings)
 keep doing so: the marquee only uses drags and clicks the view box would
@@ -24,6 +25,8 @@ from __future__ import annotations
 import time
 import weakref
 from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
@@ -46,6 +49,15 @@ HISTORY_DEPTH = 50
 WHEEL_HISTORY_GAP_S = 0.8
 
 MarqueeCallback = Callable[[QRectF], None]
+
+
+@dataclass(frozen=True)
+class Step:
+    """Of the history, when it is no view: its name in the menus and what takes
+    it back."""
+
+    name: str
+    undo: Callable[[], None]
 
 
 def _rect_pen(color: str, dashed: bool) -> QPen:
@@ -72,7 +84,10 @@ class MarqueeController(QObject):
         self.widget = widget
         self.view_box = view_box
         self._autoscale = autoscale
-        self._history: list[tuple[list[float], list[float]]] = []
+        # Views over this one that share its x axis and go along in y
+        # (:mod:`pyathina.right_axis`).
+        self.beside: list[pg.ViewBox] = []
+        self._history: list[tuple[list[float], ...] | Step] = []  # the range of x, and each one of y
         self._last_wheel = 0.0
         self._marquee: QRectF | None = None
         self._drag_mode: str | None = None  # "draw", "move" or "pan"
@@ -156,12 +171,22 @@ class MarqueeController(QObject):
     # -------------------------------------------------------------- views
     def push_history(self) -> None:
         """Remember the current view for Previous view / ⌘Z."""
-        x_range, y_range = self.view_box.viewRange()
-        state = ([float(v) for v in x_range], [float(v) for v in y_range])
+        ranges = [*self.view_box.viewRange(), *(view.viewRange()[1] for view in self.beside)]
+        state = tuple([float(v) for v in one] for one in ranges)
         if self._history and self._history[-1] == state:
             return
         self._history.append(state)
         del self._history[:-HISTORY_DEPTH]
+
+    def push_step(self, name: str, undo: Callable[[], None]) -> None:
+        """A change of the graph for Previous view / ⌘Z to take back."""
+        self._history.append(Step(name, undo))
+        del self._history[:-HISTORY_DEPTH]
+
+    def last_step(self) -> str:
+        """What ⌘Z takes back, for the menus."""
+        last = self.history_mark()
+        return last.name if isinstance(last, Step) else "View Change"
 
     def has_history(self) -> bool:
         return bool(self._history)
@@ -176,8 +201,10 @@ class MarqueeController(QObject):
         """New x and y coordinates on the same pixels (Set scaling): the
         marquee and the views to go back to stay on theirs."""
         self._history = [
-            (sorted(map(map_x, x_range)), sorted(map(map_y, y_range)))
-            for x_range, y_range in self._history
+            one if isinstance(one, Step) else tuple(
+                sorted(map(map_x if number == 0 else map_y, ends)) for number, ends in enumerate(one)
+            )
+            for one in self._history
         ]
         rect = self._marquee
         if rect is not None:
@@ -199,11 +226,34 @@ class MarqueeController(QObject):
         """Go back to the view before the last zoom, pan or autoscale."""
         if not self._history:
             return False
-        x_range, y_range = self._history.pop()
+        last = self._history.pop()
+        if isinstance(last, Step):
+            last.undo()
+            return True
+        x_range, y_range, *others = last
         self.clear_marquee()
         self.view_box.enableAutoRange(x=False, y=False)
         self.view_box.setRange(xRange=x_range, yRange=y_range, padding=0.0)
+        for view, ends in zip(self.beside, others):
+            view.enableAutoRange(y=False)
+            view.setYRange(*ends, padding=0.0)
         return True
+
+    @contextmanager
+    def _taking_along(self):
+        """What is done to y meanwhile is done to the other views, too: the
+        same part of their height."""
+        before, others = self.view_box.viewRange()[1], [view.viewRange()[1] for view in self.beside]
+        yield
+        after, height = self.view_box.viewRange()[1], before[1] - before[0]
+        if after == before or not height:
+            return
+        low, high = ((end - before[0]) / height for end in after)
+        for view, (first, last) in zip(self.beside, others):
+            if view.isVisible():
+                parts = (1.0 - high, 1.0 - low) if view.yInverted() != self.view_box.yInverted() else (low, high)
+                view.enableAutoRange(y=False)
+                view.setYRange(*(first + part * (last - first) for part in parts), padding=0.0)
 
     def expand(self, horizontal: bool = True, vertical: bool = True) -> None:
         """Zoom into the marquee."""
@@ -217,7 +267,8 @@ class MarqueeController(QObject):
             kwargs["xRange"] = (rect.left(), rect.right())
         if vertical:
             kwargs["yRange"] = (rect.top(), rect.bottom())
-        self.view_box.setRange(**kwargs)
+        with self._taking_along():
+            self.view_box.setRange(**kwargs)
         self.clear_marquee()
 
     def shrink(self, horizontal: bool = True, vertical: bool = True) -> None:
@@ -237,7 +288,8 @@ class MarqueeController(QObject):
             low = y0 - (rect.top() - y0) * scale
             kwargs["yRange"] = (low, low + (y1 - y0) * scale)
         self.view_box.enableAutoRange(x=False, y=False)
-        self.view_box.setRange(**kwargs)
+        with self._taking_along():
+            self.view_box.setRange(**kwargs)
         self.clear_marquee()
 
     # -------------------------------------------------------------- menus
@@ -262,7 +314,7 @@ class MarqueeController(QObject):
             action = QAction(text, menu)
             action.triggered.connect(callback)
             if text == "Previous view":
-                action.setEnabled(self.has_history())
+                self._show_last_step(action)
             menu.addAction(action)
         if self._actions:
             menu.addSeparator()
@@ -304,9 +356,12 @@ class MarqueeController(QObject):
         menu.insertAction(first, self._menu_previous)
         # One line between our commands and pyqtgraph's built-in items.
         self._menu_separator = menu.insertSeparator(first)
-        menu.aboutToShow.connect(
-            lambda: self._menu_previous.setEnabled(self.has_history())
-        )
+        menu.aboutToShow.connect(lambda: self._show_last_step(self._menu_previous))
+
+    def _show_last_step(self, action: QAction) -> None:
+        last = self.history_mark()
+        action.setText(f"Undo {last.name}" if isinstance(last, Step) else "Previous view")
+        action.setEnabled(last is not None)
 
     def add_context_action(
         self, text: str, callback, *, enabled=None, update=None
@@ -352,7 +407,11 @@ class MarqueeController(QObject):
             if panning:
                 self._pan(event)
                 return
-            self._view_drag(event, axis)
+            if axis is None:
+                with self._taking_along():
+                    self._view_drag(event, axis)
+            else:
+                self._view_drag(event, axis)
             return
         event.accept()
         start = self.view_box.mapToView(event.buttonDownPos())
@@ -381,7 +440,8 @@ class MarqueeController(QObject):
             event.pos()
         )
         self.view_box.enableAutoRange(x=False, y=False)
-        self.view_box.translateBy(x=shift.x(), y=shift.y())
+        with self._taking_along():
+            self.view_box.translateBy(x=shift.x(), y=shift.y())
 
     def _mouse_click(self, event) -> None:
         self._mark_used()
@@ -402,12 +462,20 @@ class MarqueeController(QObject):
         self._view_click(event)
 
     def _wheel(self, event, axis=None) -> None:
+        self.wheel_begins()
+        if axis is None:
+            with self._taking_along():
+                self._view_wheel(event, axis)
+        else:
+            self._view_wheel(event, axis)
+
+    def wheel_begins(self) -> None:
+        """Remember the view, once for turns that follow each other."""
         self._mark_used()
         now = time.monotonic()
         if now - self._last_wheel > WHEEL_HISTORY_GAP_S:
             self.push_history()
         self._last_wheel = now
-        self._view_wheel(event, axis)
 
 
 def _is_double(event) -> bool:

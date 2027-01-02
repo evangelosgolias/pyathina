@@ -492,7 +492,7 @@ class MouseTests(GraphCase):
             window.chk_compare_profile.setChecked(True)
             values = {"profile": 1.0 + x / x[-1], "x_values" if isinstance(window, ZProfileWindow) else "distance_axis": x}
             window.set_comparison_profile(**values, label="Co_plus")
-            look, view, beside = window.graph_look, window.plot_widget.getViewBox(), window.comparison_view
+            look, view, beside = window.graph_look, window.plot_widget.getViewBox(), window.right_axis.view
             for low, high in ((x[0], x[-1]), (x[-1], x[0]), (x[0], x[-1])):
                 look.set("bottom", "from", float(low))
                 look.set("bottom", "to", float(high))
@@ -876,7 +876,7 @@ class ForgottenTests(GraphCase):
                 look.set(name, "to", 800.0)
             getattr(look.plot.ctrl, box).setChecked(True)
             settle(20)
-            self.assertEqual({name for name, axis in look.axes.items() if not axis.own}, gone, box)
+            self.assertEqual({name for name in look.axis_names() if not look.axes[name].own}, gone, box)
             self.assertNotIn("typed", look.state())  # nor kept, as the option is not
             getattr(look.plot.ctrl, box).setChecked(False)
             self.assertEqual(set(look.state().get("typed", {})), {"bottom", "left"} - gone)  # it does not come back

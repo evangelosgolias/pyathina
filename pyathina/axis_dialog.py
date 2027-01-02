@@ -88,9 +88,7 @@ class AxisDialog(QDialog):
     def _make_boxes(self) -> None:
         look = self.look
         self.cmb_axis = QComboBox()
-        for name in look.axes:
-            self.cmb_axis.addItem(name.capitalize(), name)
-        self.cmb_axis.addItem("All", ALL)
+        self._list_axes()
         self.edits = {key: QLineEdit() for key in look.keys if key not in ("ticks", "labels", "reverse")}
         for key, edit in self.edits.items():
             if key != "title":
@@ -120,6 +118,18 @@ class AxisDialog(QDialog):
         self.chk_frame.toggled.connect(self._frame_toggled)
         self.hint = QLabel()
         set_label_role(self.hint, "hint")
+
+    def _list_axes(self) -> None:
+        """Those that are there now: an axis comes and goes with its curves."""
+        names, box = [*self.look.axis_names(), ALL], self.cmb_axis
+        if [box.itemData(index) for index in range(box.count())] == names:
+            return
+        now = box.currentData()
+        with signals_blocked(box):
+            box.clear()
+            for name in names:
+                box.addItem(name.capitalize(), name)
+            box.setCurrentIndex(names.index(now) if now in names else 0)
 
     def _make_buttons(self) -> None:
         look = self.look
@@ -206,13 +216,14 @@ class AxisDialog(QDialog):
     def _of_all(self) -> tuple[dict, dict]:
         """What was typed for all axes, and what they show: nothing where they
         differ, and for what belongs to one axis."""
-        each = [(self.look.typed(name), self.look.now(name)) for name in self.look.axes]
+        each = [(self.look.typed(name), self.look.now(name)) for name in self.look.axis_names()]
         seen = [now | typed for typed, now in each]
         now = {key: seen[0].get(key, "") for key in FOR_ALL if all(one.get(key, "") == seen[0].get(key, "") for one in seen)}
         return {key: now.get(key, "") for key in FOR_ALL if any(key in typed for typed, _now in each)}, now
 
     def refill(self) -> None:
         """What the axis shows now, but in the box that is being typed in."""
+        self._list_axes()
         every = self.axis == ALL
         typed, now = self._of_all() if every else (self.look.typed(self.axis), self.look.now(self.axis))
         for key, box in (*self.edits.items(), ("reverse", self.chk_reverse)):

@@ -36,6 +36,7 @@ LABELS = {"both": "Numbers and title", "title": "Title only", "none": "None"}
 # What can be the same for all axes: a title and a range belong to one.
 FOR_ALL = ("minor", "ticks", "labels", "decimals")
 GRAPH_AXES = ("bottom", "left")  # x and y, as pyqtgraph numbers them
+RIGHT = "right"  # the other y of a graph that has one (pyathina.right_axis)
 
 
 def taken(key: str, value):
@@ -122,6 +123,8 @@ def usual_size() -> float:
 
 def usual_title(axis: pg.AxisItem) -> str:
     """The title athina gives an axis."""
+    if getattr(axis, "named", None) is not None:
+        return axis.named
     return f"{axis.labelText} ({axis.labelUnits})" if axis.labelUnits else str(axis.labelText)
 
 
@@ -136,6 +139,10 @@ class LookAxis(pg.AxisItem):
     _grid_asked: int | float | bool = False
     _step_drawn = 0.0
     width_is_the_least = False  # a fixed width: longer numbers get more
+    # The title of the first curve on it, where that is not the curve that the
+    # labels are of (the graph's own, whose axis is the left one); None: it is.
+    named: str | None = None
+    grid_wanted = True  # False: the lines of the axis opposite are enough, unless they are chosen
     drawn: tuple = ([], [])  # the places of its ticks, and (place, text) of its numbers
     one_size = False  # Export graphics gives all its text one size
 
@@ -163,6 +170,17 @@ class LookAxis(pg.AxisItem):
         if self.look is not None and (self.labelText, self.labelUnits) != before:
             self.look.forget(self)
 
+    def want_grid(self, wanted: bool) -> None:
+        if wanted != self.grid_wanted:
+            self.grid_wanted = wanted
+            self.setGrid(self._grid_asked)
+
+    def set_named(self, title: str | None) -> None:
+        if title != self.named:
+            self.named = title
+            self.showLabel(bool(self.own.get("title") or usual_title(self)))
+            self._updateLabel()
+
     def setScale(self, scale=1.0) -> None:  # noqa: N802 (pyqtgraph API)
         before = self.scale
         super().setScale(scale)
@@ -177,10 +195,12 @@ class LookAxis(pg.AxisItem):
         parts = ("labelText", "labelUnits", "labelUnitPrefix", "autoSIPrefixScale", "labelStyle")
         kept, title = {part: getattr(self, part) for part in parts}, runs(self.own.get("title", ""))
         style = dict(self.own.get("title_style", {}))
+        if "title" not in self.own and self.named is not None:
+            title = [(self.named, 0, {})]
         if self.one_size:
             title = without(title, "size")
             style.pop("size", None)
-        if "title" in self.own:
+        if "title" in self.own or self.named is not None:
             self.labelText, self.labelUnits = "\0", ""
         if self.labels != "both":  # a factor is that of the numbers
             self.labelUnitPrefix, self.autoSIPrefixScale = "", 1.0
@@ -233,7 +253,7 @@ class LookAxis(pg.AxisItem):
 
     def side(self) -> str:
         """Where its ticks point, as :data:`SIDES`."""
-        return self.own.get("ticks") or ("inside" if self._grid_asked is False else "grid")
+        return self.own.get("ticks") or ("grid" if self._grid_asked is not False and self.grid_wanted else "inside")
 
     @property
     def room(self) -> int:
@@ -283,7 +303,7 @@ class LookAxis(pg.AxisItem):
             self.textWidth, self.textHeight = 30, 18  # as pyqtgraph starts: they only grow
         self.setStyle(**style)
         self.setGrid(self._grid_asked)
-        self.showLabel(bool(self.own.get("title") or self.labelText or self.labelUnits))
+        self.showLabel(bool(self.own.get("title") or usual_title(self)))
         self._updateLabel()
         self.resizeEvent()
 

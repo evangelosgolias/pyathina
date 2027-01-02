@@ -381,7 +381,8 @@ class StyleTests(TextCase):
             title, seen = plot.titleLabel, view.sceneBoundingRect()
             with self.subTest(type(window).__name__):
                 self.assertLessEqual(title.item.sceneBoundingRect().bottom(), seen.top() + 12)  # (its letters end above its box)
-                for name, axis in look.axes.items():
+                for name in look.axis_names():
+                    axis = look.axes[name]
                     label = axis.label.sceneBoundingRect()
                     self.assertTrue(whole.adjusted(-5, -5, 5, 5).contains(label), name)
                     self.assertFalse(label.adjusted(6, 6, -6, -6).intersects(seen), name)

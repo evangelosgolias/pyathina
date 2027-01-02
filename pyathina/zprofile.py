@@ -32,7 +32,7 @@ from pyathina.profile_operations import (
     branch_of,
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
-from pyathina.plot_options import curve_on_axes, shows_own_x
+from pyathina.plot_options import curve_in_view, shows_own_x
 from pyathina.models import is_uneven, runs_one_way
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow, scale_still_holds
@@ -391,29 +391,15 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._marker_log_watcher = LogModeWatcher(
             self.plot_widget.getPlotItem(), self._update_current_marker
         )
-        self.comparison_view = pg.ViewBox()
-        self.plot_widget.showAxis("right")
-        self.plot_widget.scene().addItem(self.comparison_view)
-        self.plot_widget.getAxis("right").linkToView(self.comparison_view)
-        self.comparison_view.setXLink(self.plot_widget)
         self.comparison_curve = ProfileCurve(
             [],
             [],
             symbol=None,
             connect="finite",
         )
-        self.comparison_view.addItem(self.comparison_curve)
-        self._comparison_log_watcher = LogModeWatcher(
-            self.plot_widget.getPlotItem(), self._comparison_log_mode_changed
-        )
+        self.plot_widget.getPlotItem().addItem(self.comparison_curve, skipAverage=True)
         self._profile_graph_apply_target_style("comparison")
-        self.comparison_view.hide()
-        self.plot_widget.getAxis("right").setLabel("Comparison")
-        self.plot_widget.hideAxis("right")
         self._make_graph_look()
-        self.plot_widget.getViewBox().sigResized.connect(
-            self._update_comparison_view
-        )
         self.operations_bar = ProfileOperationsBar(
             self.plot_widget,
             self._operation_profile_data,
@@ -508,7 +494,6 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.setLabel("bottom", self._x_label)
         self._refresh_scale_hint()
         self.plot_widget.setLabel("left", self._y_label)
-        self.plot_widget.getAxis("right").setLabel("Comparison")
 
     x_scale = LineProfileWindow.x_scale
     y_scale = LineProfileWindow.y_scale
@@ -997,12 +982,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._update_current_marker()
 
     def autoscale(self) -> None:
-        self.plot_widget.enableAutoRange(x=True, y=True)
-        self.comparison_view.enableAutoRange(x=False, y=True)
-        self._show_whole_curves()
-        self.comparison_view.autoRange()
-        self.plot_widget.enableAutoRange(x=False, y=False)
-        self.comparison_view.enableAutoRange(x=False, y=False)
+        super().autoscale()
         self._fix_zero_width_ranges()
         self.graph_look.put_ranges()
 
@@ -1015,32 +995,20 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         pyqtgraph pads a zero-width range from the current view, so each
         autoscale (every ROI move) would otherwise widen it without limit.
         """
-        view = self.plot_widget.getViewBox()
-        # As drawn: Plot Options can show frequencies along x, or slopes.
-        curves = [
-            self._profile_graph_curve_for_target(target) for target in self.curve_targets()
-            if target != "comparison" and self.curve_shown(target)
-        ]
-        drawn = [curve_on_axes(curve) for curve in curves]
-        x_values, y_values = ([one[axis] for one in drawn if one[axis] is not None] for axis in (0, 1))
-        comparison = self._profile_graph_comparison_entry()
-        if comparison is not None:  # its y has an axis of its own
-            curves.append(self.comparison_curve)
-            x_values.append(curve_on_axes(self.comparison_curve)[0])
-        for axis, values, setter, tight in (
-            (0, x_values, view.setXRange, True),
-            (1, y_values, view.setYRange, False),
-        ):
-            finite = np.concatenate([self._in_view(np.concatenate([[], *values]), axis), *(
-                curve.shapes_ends(axis) for curve in (curves if axis == 0 else curves[: len(drawn)])
-            )])
+        # As drawn: Show as can have frequencies along x, or slopes.
+        for axis, view in (("bottom", self.plot_widget.getViewBox()), ("left", self.plot_widget.getViewBox()), ("right", self.right_axis.view)):
+            number = int(axis != "bottom")
+            curves = self.curves_shown(axis)
+            ends = [curve_in_view(curve)[number] for curve in curves]
+            finite = np.concatenate([[], *ends, *(curve.shapes_ends(number) for curve in curves)])
             finite = finite[np.isfinite(finite)]
             if not finite.size:
                 continue
             low, high = float(finite.min()), float(finite.max())
+            setter = view.setYRange if number else view.setXRange
             if low == high:
                 setter(low - 0.5, high + 0.5, padding=0.0)
-            elif tight:
+            elif not number:
                 setter(low, high, padding=0.0)
 
     def _refresh_curve(self) -> None:
@@ -1062,27 +1030,8 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def _comparison_toggled(self, enabled: bool) -> None:
         self.edit_compare_path.setEnabled(bool(enabled))
         self.edit_compare_path.setVisible(bool(enabled))
-        self._update_comparison_visibility()
         self.comparison_requested.emit()
         self._refresh_profile_legend()
-
-    def _update_comparison_visibility(self) -> None:
-        visible = self.comparison_enabled() and self._comparison_y.size > 0
-        self.comparison_view.setVisible(visible)
-        if visible:
-            self.plot_widget.showAxis("right")
-        else:
-            self.plot_widget.hideAxis("right")
-
-    def _update_comparison_view(self) -> None:
-        # (sceneBoundingRect() is half a pixel larger: the curve stood two
-        # pixels beside its place on an axis turned round.)
-        view = self.plot_widget.getViewBox()
-        self.comparison_view.setGeometry(view.mapRectToScene(view.rect()))
-        self.comparison_view.linkedViewChanged(
-            self.plot_widget.getViewBox(),
-            self.comparison_view.XAxis,
-        )
 
     def _refresh_comparison_curve(self) -> None:
         self.comparison_curve.setData(
@@ -1092,8 +1041,6 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             connect="finite",
         )
         self._profile_graph_apply_target_style("comparison")
-        self._update_comparison_visibility()
-        self._update_comparison_view()
 
     def set_comparison_profile(
         self,
@@ -1108,7 +1055,6 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._comparison_x = self._comparison_on_scale()
         self._comparison_y = np.asarray(profile, dtype=np.float64)
         self._comparison_label = str(label)
-        self.plot_widget.getAxis("right").setLabel(str(label))
         self._refresh_comparison_curve()
         self._refresh_profile_legend()
         self.autoscale()
@@ -1119,7 +1065,6 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._comparison_y = np.array([], dtype=np.float64)
         self._comparison_label = "comparison dataset"
         self.comparison_curve.setData([], [])
-        self._update_comparison_visibility()
         self._refresh_profile_legend()
 
     def set_annotation_color(self, color: str) -> None:

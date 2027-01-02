@@ -55,6 +55,7 @@ from pyathina.graph_axis import (
     GRAPH_AXES,
     KEYS,
     STYLES,
+    RIGHT,
     LookAxis,
     low_to_high,
     own_of,
@@ -68,6 +69,7 @@ from pyathina.graph_text import styled_html, taken_style, typed_html, typed_plai
 from pyathina.info_cursor import label_parts, log_axes, to_view
 from pyathina.plain_text import html_text
 from pyathina.plot_options import boxes, modes_on
+from pyathina.right_axis import RightAxis
 from pyathina.settings import app_settings
 from pyathina.text_dialog import TextDialog
 from pyathina.theme import tokens
@@ -249,6 +251,8 @@ class AxesLook(QObject):
 
     def unit(self, name: str) -> str:
         axis = self.axes[name]
+        if axis.named is not None:
+            return label_parts(axis.named)[1]
         return "" if any(modes_on(self.plot).values()) else axis.labelUnits or label_parts(axis.labelText)[1]
 
     def shows(self, name: str):
@@ -256,9 +260,17 @@ class AxesLook(QObject):
         else."""
         return self.usual(name)
 
+    def axis_names(self) -> list[str]:
+        """The axes that are there now."""
+        return list(self.axes)
+
+    def view_of(self, name: str) -> pg.ViewBox:
+        """The view that an axis is of."""
+        return self.plot.vb
+
     def _seen(self, axis: LookAxis) -> Sequence[float]:
         """The ends of an axis in the window."""
-        return self.plot.vb.viewRange()[0 if axis.level else 1]
+        return self.view_of(axis.orientation).viewRange()[0 if axis.level else 1]
 
     def now(self, name: str) -> dict:
         """What is seen of an axis, whoever chose it."""
@@ -363,7 +375,8 @@ class AxesLook(QObject):
         if self.dialog is None:
             self.dialog = AxisDialog(self)
             self.drawn_anew.connect(self.dialog.drawn_anew, Qt.ConnectionType.QueuedConnection)
-            self.plot.vb.sigRangeChanged.connect(self.dialog.drawn_anew)
+            for view in {self.view_of(name) for name in self.axes}:
+                view.sigRangeChanged.connect(self.dialog.drawn_anew)
         self.dialog.open_for(name or self.dialog.axis)
 
     def close_dialog(self) -> None:
@@ -383,7 +396,7 @@ class AxesLook(QObject):
     def texts(self) -> dict[str, str]:
         """Its texts, by what the Text window calls them."""
         return {
-            f"{name} {part}": f"{name.capitalize()} axis, {part}" for name in self.axes for part in ("title", "numbers")
+            f"{name} {part}": f"{name.capitalize()} axis, {part}" for name in self.axis_names() for part in ("title", "numbers")
         }
 
     def text_at(self, place: QPointF) -> str:
@@ -431,7 +444,11 @@ class AxesLook(QObject):
         them: ``options``.)"""
         if not options and any(modes_on(self.plot).values()):
             return {}
-        typed = {name: {**axis.own, "of": self.shows(name)} for name, axis in self.axes.items() if axis.own}
+        there = self.axis_names()
+        typed = {
+            name: {**axis.own, "of": self.shows(name)} for name, axis in self.axes.items()
+            if axis.own and (name in there or axis.own != self._default.get(name))
+        }
         return {"typed": typed} if typed else {}
 
     def restore(self, state) -> list[str]:
@@ -449,10 +466,12 @@ class AxesLook(QObject):
         return forgotten
 
     def begin(self) -> None:
-        """As a new one: with the default of its kind, if there is one."""
-        default = _defaults().get(self.kind)
-        typed = _part(default, "typed")
-        self.restore({**default, "typed": {name: typed.get(self._kept_as(name)) for name in self.axes}} if typed else default)
+        """As a new one: with the default of its kind, if there is one. The
+        right axis of a graph is as the left one while none was kept for it."""
+        default = _part(_defaults(), self.kind)
+        typed = {"right": _part(default, "typed").get("left"), **_part(default, "typed")}
+        typed = {name: typed.get(self._kept_as(name)) for name in self.axes}
+        self.restore({**default, "typed": typed})
         self._default = {name: dict(axis.own) for name, axis in self.axes.items()}
 
     def _kept_as(self, name: str) -> str:
@@ -466,11 +485,13 @@ class AxesLook(QObject):
     def save_default(self) -> None:
         """New ones of this kind begin like this one."""
         default = self._style()
-        typed = {
-            self._kept_as(name): style for name, axis in self.axes.items()
-            if (style := {key: axis.own[key] for key in (*FOR_ALL, *STYLES) if key in axis.own})
-        }
-        defaults = {kind: one for kind, one in _defaults().items() if kind != self.kind}
+        defaults = _defaults()
+        # (What was kept for an axis that is not there now stays.)
+        typed = {**_part(defaults.pop(self.kind, None), "typed"), **{
+            self._kept_as(name): {key: self.axes[name].own[key] for key in (*FOR_ALL, *STYLES) if key in self.axes[name].own}
+            for name in self.axis_names()
+        }}
+        typed = {name: style for name, style in typed.items() if style}
         if typed:
             default["typed"] = typed
         if default:
@@ -508,8 +529,8 @@ def _lined_up(view: pg.ViewBox) -> Callable:
 
 
 class _Frame(pg.GraphicsObject):
-    """The lines above and at the right of a graph, with the ticks inside of
-    the axes opposite. (Compare has an axis of its own at the right.)"""
+    """The lines of a graph where it has no axis: above, and at the right or
+    the left, with the ticks inside of the axes opposite."""
 
     def __init__(self, plot: pg.PlotItem) -> None:
         super().__init__(plot)
@@ -544,13 +565,16 @@ class _Frame(pg.GraphicsObject):
         for pen, x, length in self._ticks.get("bottom", ()):
             p.setPen(pen)
             p.drawLine(QPointF(area.left() + x, area.top()), QPointF(area.left() + x, area.top() + length))
-        if self.plot.getAxis("right").isVisible():
-            return
-        p.setPen(QPen(self.plot.getAxis("left").pen()))
-        p.drawLine(area.topRight(), area.bottomRight())
-        for pen, y, length in self._ticks.get("left", ()):
-            p.setPen(pen)
-            p.drawLine(QPointF(area.right(), area.top() + y), QPointF(area.right() - length, area.top() + y))
+        ends = {"left": (area.topLeft(), area.bottomLeft(), 1.0), RIGHT: (area.topRight(), area.bottomRight(), -1.0)}
+        for name, opposite in (("left", RIGHT), (RIGHT, "left")):
+            if self.plot.getAxis(name).isVisible():
+                continue
+            start, end, inwards = ends[name]
+            p.setPen(QPen(self.plot.getAxis(opposite).pen()))
+            p.drawLine(start, end)
+            for pen, y, length in self._ticks.get(opposite, ()):
+                p.setPen(pen)
+                p.drawLine(QPointF(start.x(), area.top() + y), QPointF(start.x() + inwards * length, area.top() + y))
 
 
 class _LegendGrip(QGraphicsRectItem):
@@ -593,18 +617,36 @@ class GraphLook(AxesLook):
         legend_usual: Callable[[], bool] = lambda: True,
         curve_clicked: Callable[[QPointF], bool] | None = None,
         shares_x: GraphLook | None = None,
+        right: RightAxis | None = None,
     ) -> None:
         """``kind``: "line", "z", "t", "plane", "xps" or "saved"; None: a graph
         of a tool, whose look lasts while its window is open. ``autoscale``
         shows all of the graph, as pyqtgraph does without it; ``legend_usual``
         says whether it has a legend while nobody chose; ``curve_clicked`` is
         told of a double-click on the plot and says whether a curve was there;
-        ``shares_x``: the graph over this one, that its x axis is linked to."""
-        super().__init__(window, kind, plot, autoscale or plot.autoRange, GRAPH_AXES)
+        ``shares_x``: the graph over this one, that its x axis is linked to;
+        ``right``: its other y axis."""
+        self.right = right
+        super().__init__(window, kind, plot, autoscale or plot.autoRange, GRAPH_AXES if right is None else (*GRAPH_AXES, RIGHT))
         view = plot.vb
         # A typed end holds wherever pyqtgraph chooses the range.
-        view.autoRange = self._then_typed_ranges(view.autoRange, always=True)
-        view.updateAutoRange = self._then_typed_ranges(self._typed_at_once(view.updateAutoRange))
+        show_all = self._then_typed_ranges(view.autoRange, always=True)
+        view.autoRange = show_all
+        view.updateAutoRange = self._then_typed_ranges(self._typed_at_once(view, GRAPH_AXES))
+        if right is not None:
+            beside = right.view
+            whole = beside.autoRange
+
+            def all_of_it(*args, **kwargs) -> None:
+                whole(*args, **kwargs)
+                self._put_range(RIGHT)
+
+            def all_of_both(*args, **kwargs) -> None:
+                show_all(*args, **kwargs)
+                all_of_it()
+
+            beside.autoRange, view.autoRange = all_of_it, all_of_both
+            beside.updateAutoRange = self._typed_at_once(beside, (None, RIGHT))
         self.x_mate = shares_x
         if shares_x is not None:
             shares_x.x_mate = self
@@ -612,11 +654,10 @@ class GraphLook(AxesLook):
                 one.linkedViewChanged = _lined_up(one)
         self._take_title()
         self._take_legend(legend, legend_usual)
-        if curve_clicked is not None:
-            self._tell_of_double_clicks(curve_clicked)
         menu = view.menu
         if menu is None:  # (a small graph, without pyqtgraph's)
             menu, view.mouseClickEvent = QMenu(plot.getViewWidget()), self._open_small_menu
+        self._tell_of_clicks(curve_clicked)
         self._take_menu(menu)
         self.add_to_menu("Title", self._title_ticked, lambda action: self._tick(action, self.has_title()))
         if legend is not None:
@@ -632,12 +673,13 @@ class GraphLook(AxesLook):
             event.accept()
             self._menu_place[0].popup(event.screenPos().toPoint())
 
-    def _tell_of_double_clicks(self, curve_clicked: Callable[[QPointF], bool]) -> None:
+    def _tell_of_clicks(self, curve_clicked: Callable[[QPointF], bool] | None) -> None:
         view = self.plot.vb
         clicked = view.mouseClickEvent
 
         def click(event) -> None:
-            if event.double() and event.button() == Qt.MouseButton.LeftButton and curve_clicked(event.scenePos()):
+            self.clicked = event.scenePos()  # (for the menu, which opens before the scene tells of the click)
+            if curve_clicked is not None and event.double() and event.button() == Qt.MouseButton.LeftButton and curve_clicked(event.scenePos()):
                 event.accept()
             else:
                 clicked(event)
@@ -700,13 +742,18 @@ class GraphLook(AxesLook):
         return False
 
     # ............................................................ the axes
-    def turned(self, name: str) -> tuple[bool, bool]:
-        number = GRAPH_AXES.index(name)
-        return self._is_turned(number), self._usually_turned(number)
+    def axis_names(self) -> list[str]:
+        return [name for name, axis in self.axes.items() if axis.isVisible() or name == "bottom"]
 
-    def _is_turned(self, number: int) -> bool:
-        view = self.plot.vb
-        return view.yInverted() if number else view.xInverted()
+    def view_of(self, name: str) -> pg.ViewBox:
+        return self.plot.vb if name in GRAPH_AXES else self.right.view
+
+    def turned(self, name: str) -> tuple[bool, bool]:
+        return self._is_turned(name), self._usually_turned(name)
+
+    def _is_turned(self, name: str) -> bool:
+        view = self.view_of(name)
+        return view.xInverted() if name == "bottom" else view.yInverted()
 
     def automatic(self, name: str) -> None:
         super().automatic(name)
@@ -738,17 +785,24 @@ class GraphLook(AxesLook):
             self._take("bottom", ends)
             self._draw("bottom", ranged=False)
 
-    def _make_room(self, x: int, y: int = 1) -> None:
+    def _make_room(self, x: int, *y: int) -> None:
         # (A title stands 5 pixels out: subscripts of a large one were cut there.)
         below = 5 if self.axes["bottom"].large_title else 1
-        self.plot.layout.setContentsMargins(1, max(1, y // 2), x, below)
+        self.plot.layout.setContentsMargins(1, max(1, max(y) // 2), x, below)
 
     def show_all(self, name: str) -> None:
         view, mate, leading = self.plot.vb, self.x_mate, self._leading(name)
         if leading is not self:
             leading.show_all(name)
             return
+        if name == RIGHT:  # (the autoscale of the window moves the other axes, too)
+            view = self.right.view
+            follows = view.state["autoRange"][1]
+            view.autoRange()
+            view.state["autoRange"][1] = follows
+            return
         kept, follows = view.viewRange(), list(view.state["autoRange"])
+        beside = None if self.right is None else (self.right.view.viewRange()[1], self.right.view.state["autoRange"][1])
         if name == "left" and mate is not None:
             mate.plot.vb.blockLink(True)
         self.autoscale()
@@ -761,23 +815,32 @@ class GraphLook(AxesLook):
                 mate.plot.vb.blockLink(False)
         # (pyqtgraph's autoRange ends it: new values are still followed.)
         view.state["autoRange"] = [was or now for was, now in zip(follows, view.state["autoRange"])]
+        if beside is not None and not self.right.left_is_empty:
+            self.right.view.setRange(yRange=beside[0], padding=0.0, disableAutoRange=False)
+            self.right.view.state["autoRange"][1] = beside[1]
+
+    def axis_is_back(self, name: str) -> None:
+        """A curve came to an axis that was not there."""
+        self._turn_as_typed(name)
+        self.show_all(name)
 
     def _option_toggled(self, mode: str) -> None:
-        self.forget(self.axes["left"])
+        for name in ("left", RIGHT) if self.right is not None else ("left",):
+            self.forget(self.axes[name])
         if mode in ("fftMode", "phasemapMode"):
             self.forget(self.axes["bottom"])
 
-    def _typed_at_once(self, update: Callable) -> Callable:
-        """``update`` of the view, that sets the typed ends with the range it
-        finds. Not all of the graph first: what is drawn at a size of the
-        screen then asked for another range, at every paint."""
-        view = self.plot.vb
-        set_range = view.setRange
+    def _typed_at_once(self, view: pg.ViewBox, names: Sequence[str | None]) -> Callable:
+        """``updateAutoRange`` of ``view``, that sets the typed ends of its axes,
+        ``names``, with the range it finds. Not all of the graph first: what is
+        drawn at a size of the screen then asked for another range, at every
+        paint."""
+        update, set_range = view.updateAutoRange, view.setRange
 
         def set_typed(**found) -> None:
-            for number, key in enumerate(("xRange", "yRange")):
-                if key in found:
-                    found[key] = self.with_typed_ends(number, found[key])
+            for name, key in zip(names, ("xRange", "yRange")):
+                if key in found and name is not None:
+                    found[key] = self.with_typed_ends(name, found[key])
             view.setRange = set_range
             set_range(**found)
 
@@ -790,21 +853,20 @@ class GraphLook(AxesLook):
 
         return call
 
-    def _usually_turned(self, number: int) -> bool:
-        """Whether the window itself has x (0) or y (1) from high to low, as
-        binding energies."""
-        before = self.axes[GRAPH_AXES[number]].turned_before
-        return self._is_turned(number) if before is None else before
+    def _usually_turned(self, name: str) -> bool:
+        """Whether the window itself has an axis from high to low, as binding
+        energies."""
+        before = self.axes[name].turned_before
+        return self._is_turned(name) if before is None else before
 
-    def _asked_turned(self, number: int) -> bool:
+    def _asked_turned(self, name: str) -> bool:
         """Whether an axis whose two ends are not both typed runs from high to
         low: as the user wants it, else as the window has it."""
-        return self.axes[GRAPH_AXES[number]].own.get("reverse", self._usually_turned(number))
+        return self.axes[name].own.get("reverse", self._usually_turned(name))
 
     def _turn_as_typed(self, name: str) -> None:
-        number = GRAPH_AXES.index(name)
-        turned, ends = self._typed_range(number, self.plot.vb.viewRange()[number])
-        self._turn(number, self._asked_turned(number) if ends is None else turned)
+        turned, ends = self._typed_range(name, self._seen(self.axes[name]))
+        self._turn(name, self._asked_turned(name) if ends is None else turned)
 
     def _leading(self, name: str) -> GraphLook:
         """The graph that this axis is lined up with: the upper one of two with
@@ -812,51 +874,55 @@ class GraphLook(AxesLook):
         mate = self.x_mate
         return mate if name == "bottom" and mate is not None and self.plot.vb.linkedView(0) is mate.plot.vb else self
 
-    def _typed_range(self, number: int, now: Sequence[float]) -> tuple[bool, list[float] | None]:
+    def _typed_range(self, name: str, now: Sequence[float]) -> tuple[bool, list[float] | None]:
         """Whether an axis runs from high to low, and its range with the typed
         ends in place of those it has ``now``; None: none is typed."""
-        axis = self.axes[GRAPH_AXES[number]]
+        axis = self.axes[name]
         ends = [axis.own.get(key) for key in ("from", "to")]
         typed = [None if end is None else to_view(end / axis.scale, axis.logMode) for end in ends]
         typed = [None if end is None or not math.isfinite(end) else end for end in typed]
         both = None not in typed and typed[0] != typed[1]
-        turned = typed[0] > typed[1] if both else self._leading(GRAPH_AXES[number])._asked_turned(number)
+        turned = typed[0] > typed[1] if both else self._leading(name)._asked_turned(name)
         first, last = (now if end is None else end for end, now in zip(typed, now[::-1] if turned else now))
         fits = typed != [None, None] and (both or first != last and (first > last) == turned)
         return turned, sorted((first, last)) if fits else None
 
-    def with_typed_ends(self, number: int, ends: Sequence[float]) -> Sequence[float]:
-        """A range of x (0) or y (1), as the view has it, with the typed ends."""
-        return self._typed_range(number, ends)[1] or ends
+    def with_typed_ends(self, name: str, ends: Sequence[float]) -> Sequence[float]:
+        """A range of an axis, as the view has it, with the typed ends."""
+        return self._typed_range(name, ends)[1] or ends
 
-    def shows_whole(self, number: int, seen: Sequence[float], values: Sequence[float]) -> bool:
-        """Whether the range ``seen`` of x (0) or y (1) has all of the curves,
-        which reach over ``values``, or what the typed ends leave of them: not
+    def shows_whole(self, name: str, seen: Sequence[float], values: Sequence[float]) -> bool:
+        """Whether the range ``seen`` of an axis has all of its curves, which
+        reach over ``values``, or what the typed ends leave of them: not
         zoomed."""
         all_of_it = min(seen[0], values[0]), max(seen[1], values[1])
-        ends = self.with_typed_ends(number, all_of_it)
+        ends = self.with_typed_ends(name, all_of_it)
         return all(abs(one - end) <= 1e-6 * (ends[1] - ends[0]) for one, end in zip(seen, ends))
 
     def put_ranges(self, chosen: Sequence[bool] = (True, True)) -> None:
-        view = self.plot.vb
-        for number, key in enumerate(("xRange", "yRange")):
-            if chosen[number]:
-                turned, ends = self._typed_range(number, view.viewRange()[number])
-                for look in self._sharing(GRAPH_AXES[number]):
-                    # (Invert Axis of the menu is of one graph, a typed range of both.)
-                    look._turn(number, look._asked_turned(number) if ends is None else turned)
-                if ends is not None:
-                    view.setRange(**{key: ends}, padding=0.0, disableAutoRange=False)
+        for name, wanted in zip(GRAPH_AXES, chosen):
+            if wanted and (name == "bottom" or self.axes[name].isVisible()):
+                self._put_range(name)
 
-    def _turn(self, number: int, turned: bool) -> None:
-        view, usual = self.plot.vb, self._usually_turned(number)
-        self.axes[GRAPH_AXES[number]].turned_before = None if turned == usual else usual
-        (view.invertY if number else view.invertX)(turned)
+    def _put_range(self, name: str) -> None:
+        turned, ends = self._typed_range(name, self._seen(self.axes[name]))
+        for look in self._sharing(name):
+            # (Invert Axis of the menu is of one graph, a typed range of both.)
+            look._turn(name, look._asked_turned(name) if ends is None else turned)
+        if ends is not None:
+            self.view_of(name).setRange(**{"xRange" if name == "bottom" else "yRange": ends}, padding=0.0, disableAutoRange=False)
+
+    def _turn(self, name: str, turned: bool) -> None:
+        if name == "left" and self.right is not None and self.right.left_is_empty:
+            return  # the view follows the right axis; turned as it was typed when it comes back
+        view, usual = self.view_of(name), self._usually_turned(name)
+        self.axes[name].turned_before = None if turned == usual else usual
+        (view.invertX if name == "bottom" else view.invertY)(turned)
 
     def turn_x(self, turned: bool) -> None:
         """The window has its x axis from high to low now, or no more. So has
         an axis with a typed range, unless Reverse was ticked for it."""
-        others = [look for look in self._sharing("bottom") if look._usually_turned(0) != turned]
+        others = [look for look in self._sharing("bottom") if look._usually_turned("bottom") != turned]
         for look in others:
             typed = look.typed("bottom")
             look.axes["bottom"].turned_before = None

@@ -58,6 +58,7 @@ class CurveOfGraph:
     style: ProfileCurveStyle
     shown: bool
     scales: tuple[float, float]  # what its axes multiply its x and y by
+    axis: str  # "left" or "right"
 
 
 class CurvesDialog(QDialog):
@@ -97,6 +98,13 @@ class CurvesDialog(QDialog):
         set_label_role(self.hint, "hint")
 
     def _make_boxes(self) -> None:
+        self.cmb_axis = QComboBox()
+        for axis in ("left", "right"):
+            self.cmb_axis.addItem(axis.capitalize(), axis)
+        self.cmb_axis.setAccessibleName("Axis")
+        self.cmb_axis.activated.connect(
+            lambda _index: self.graph.move_to_axis([curve.target for curve in self.chosen()], self.cmb_axis.currentData())
+        )
         self.btn_color, self.spin_opacity = self._color_boxes("Color", self._pick_color)
         self.spin_opacity.setMinimum(5)
         self.chk_show = QCheckBox("Show")
@@ -164,6 +172,7 @@ class CurvesDialog(QDialog):
 
     def _form(self) -> QFormLayout:
         form = self.form = QFormLayout()
+        form.addRow("Axis", row(self.cmb_axis))
         form.addRow("Color", row(self.btn_color, self.spin_opacity, self.chk_show))
         form.addRow("Mode", row(self.cmb_mode))
         form.addRow("Line", row(self.spin_width, self.cmb_line))
@@ -239,7 +248,7 @@ class CurvesDialog(QDialog):
                 if number >= self.list.count():
                     self.list.addItem(QListWidgetItem())
                 item, color = self.list.item(number), QColor(display_color(curve.style.color))
-                item.setText(curve.name)
+                item.setText(curve.name if curve.axis == "left" else f"{curve.name} (right)")
                 item.setToolTip(curve.name if curve.shown else f"{curve.name}\nNot shown")
                 item.setIcon(swatch_icon(color.name()))
                 item.setForeground(self.palette().brush(
@@ -254,11 +263,12 @@ class CurvesDialog(QDialog):
     def _show(self) -> None:
         chosen = self.chosen()
         for box in (
-            self.btn_color, self.spin_opacity, self.chk_show, self.cmb_mode, self.btn_automatic, self.btn_default,
+            self.cmb_axis, self.btn_color, self.spin_opacity, self.chk_show, self.cmb_mode, self.btn_automatic, self.btn_default,
             *self.edits.values(),
         ):
             box.setEnabled(bool(chosen))
         style = chosen[0].style if chosen else ProfileCurveStyle().normalized()
+        self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(chosen[0].axis if chosen else "left"))
         color, fill = (QColor(display_color(one)).name() for one in (style.color, style.fill_color))
         with signals_blocked(self.spin_opacity, self.chk_show, self.spin_width, self.spin_marker, self.chk_fill, self.spin_fill):
             self.spin_opacity.setValue(round(100 * style.opacity))

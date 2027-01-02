@@ -178,14 +178,8 @@ def _file_chosen(exporter, file_name: str) -> None:
 def _curves_of(plot) -> list[tuple[str | None, np.ndarray, np.ndarray]]:
     """(name, x, y) of each curve shown that has numbers: the curve's own, not
     the points drawn (their log10 on log axes, thinned out, or only those
-    shown), with x as the axis of a scaled line profile counts it. Compare's
-    is in a view of its own beside the graph's, which the axis at the right
-    is of; the lines of Measure and the dot of Point trace are no curves."""
+    shown), with x as the axis of a scaled line profile counts it. The lines of Measure and the dot of Point trace are no curves."""
     items = [(item, item.name()) for item in plot.curves]
-    right = plot.getAxis("right")
-    beside = right.linkedView()
-    if beside is not None and beside is not plot.getViewBox() and beside.isVisible():
-        items += [(item, item.name() or right.labelText or None) for item in beside.addedItems if isinstance(item, PlotDataItem)]
     scale = float(getattr(plot.getAxis("bottom"), "data_scale", 1.0))
     curves = []
     for item, name in items:
@@ -357,14 +351,24 @@ def _is_averaged(curve) -> bool:
 
 
 def _average_again(curve) -> None:
-    view = None if sip.isdeleted(curve) else curve.getViewBox()
-    plot = view.parentItem() if view is not None else None
-    if isinstance(plot, PlotItem) and curve in plot.curves:
+    plot = None if sip.isdeleted(curve) else _plot_of(curve)
+    if plot is not None and curve in plot.curves:
         _draw_average(plot)
 
 
+def _plot_of(curve) -> PlotItem | None:
+    """(The view of the right axis is in that of the graph.)"""
+    item = curve.getViewBox()
+    while item is not None and not isinstance(item, PlotItem):
+        item = item.parentItem()
+    return item
+
+
 def _averaged_curves(plot) -> list[tuple]:
-    data = [(curve, *curve.getOriginalDataset()) for curve in plot.curves if _is_averaged(curve) and curve.isVisible()]
+    """Those of one axis: the left one, if it is there."""
+    shown = [curve for curve in plot.curves if _is_averaged(curve) and curve.isVisible()]
+    shown = [curve for curve in shown if curve.getViewBox() is plot.vb] or shown
+    data = [(curve, *curve.getOriginalDataset()) for curve in shown]
     return [(curve, x, y) for curve, x, y in data if x is not None and len(y)]
 
 
@@ -372,11 +376,10 @@ def _mean_spectrum(line, modes: dict) -> tuple[np.ndarray, np.ndarray]:
     """Average with Power Spectrum (FFT) on: the mean of the magnitudes shown. A
     magnitude is not linear: of the mean of two waves half a period apart it
     was 0, where both curves have their peak."""
-    view = line.getViewBox()
-    plot = view.parentItem() if view is not None else None
+    plot = _plot_of(line)
     curves = [
         transformed(x, y, modes, line.opts["logMode"][0])
-        for _curve, x, y in (_averaged_curves(plot) if isinstance(plot, PlotItem) else ())
+        for _curve, x, y in (_averaged_curves(plot) if plot is not None else ())
     ]
     curves = [(x, y) for x, y in curves if x.size]
     return _mean_curve(curves) if curves else (np.empty(0), np.empty(0))

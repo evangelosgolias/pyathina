@@ -122,8 +122,8 @@ from pyathina.experiment_versions import FileVersion
 from pyathina.fft_filter import FFTFilterWindow
 from pyathina.file_checks import is_folder
 from pyathina.image_rotation import ImageRotationWindow
-from pyathina.info_cursor import log_axes
 from pyathina.pca_background import PCABackgroundWindow
+from pyathina.plot_options import curve_in_view
 from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
 from pyathina import complex_data, graph_dialogs, number_boxes, plain_text, qt_gc
@@ -2166,44 +2166,41 @@ class MainWindow(
             x_label = result["x_label"] = self._profile_axis_label(profile)
             profile.attrs = {**profile.attrs, ANALYSIS_METADATA_KEY: record}
         for viewer in viewers:
-            box = viewer.plot_widget.getPlotItem().getViewBox()
-            (left, right), (bottom, top) = box.viewRange()
-            x_auto, y_auto = (bool(flag) for flag in box.autoRangeEnabled())
+            y_axis = viewer.axis_of("main")
+            box, box_y = viewer.plot_widget.getPlotItem().getViewBox(), viewer.view_of_curve("main")
+            (left, right), (bottom, top) = box.viewRange()[0], box_y.viewRange()[1]
+            x_auto, y_auto = bool(box.autoRangeEnabled()[0]), bool(box_y.autoRangeEnabled()[1])
             # A window's auto range is off from its start (and after
             # Autoscale): a view that showed the whole curve, or what the
             # typed ends of the axes leave of it, was not zoomed.
-            with np.errstate(divide="ignore", invalid="ignore"):
-                old = [
-                    np.log10(values) if log else values
-                    for values, log in zip((viewer._x, viewer._y), log_axes(viewer.plot_widget.getPlotItem()))
-                ]
+            old = curve_in_view(viewer.curve)
             seen = np.isfinite(old[0]) & np.isfinite(old[1])
             whole = not seen.any() or all(
-                viewer.graph_look.shows_whole(number, ends, (float(values[seen].min()), float(values[seen].max())))
-                for number, (ends, values) in enumerate(zip(box.viewRange(), old))
+                viewer.graph_look.shows_whole(name, ends, (float(values[seen].min()), float(values[seen].max())))
+                for name, ends, values in zip(("bottom", y_axis), ((left, right), (bottom, top)), old)
             )
             viewer.set_profile(x, profile.values, x_label=x_label, x_unit=x_unit)
             viewer.set_profile_name(item.name)
             # The zoom of the user stays while it still shows points; a view
             # left to fit the data fits the new values (y stayed at -0.05 to
             # 1.05 after prof = prof*1000 + 500: the curve was off screen).
-            finite = x[np.isfinite(x)]
+            places, values = curve_in_view(viewer.curve)
+            finite = places[np.isfinite(places)]
             if x_auto or whole or not (
                 finite.size and left <= float(finite.max()) and right >= float(finite.min())
             ):
                 continue
             box.setRange(xRange=(left, right), padding=0.0)
-            values = np.asarray(viewer._y, dtype=np.float64)  # as drawn (complex: the part shown)
-            shown = values[(x >= left) & (x <= right) & np.isfinite(values)]
+            shown = values[(places >= left) & (places <= right) & np.isfinite(values)]
             if (
                 not y_auto
                 and shown.size
                 and bottom <= float(np.max(shown))
                 and top >= float(np.min(shown))
             ):
-                box.setRange(yRange=(bottom, top), padding=0.0)
+                box_y.setRange(yRange=(bottom, top), padding=0.0)
             else:
-                box.enableAutoRange(axis="y")
+                box_y.enableAutoRange(axis="y")
         self._refresh_added_curves(item)
         self._refresh_profile_overviews({item.item_id})
 

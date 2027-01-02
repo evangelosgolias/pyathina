@@ -470,29 +470,15 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.addItem(self.curve)
         self._profile_graph_apply_target_style("main")
         self.legend.hide()
-        self.comparison_view = pg.ViewBox()
-        self.plot_widget.showAxis("right")
-        self.plot_widget.scene().addItem(self.comparison_view)
-        self.plot_widget.getAxis("right").linkToView(self.comparison_view)
-        self.comparison_view.setXLink(self.plot_widget)
         self.comparison_curve = ProfileCurve(
             [],
             [],
             symbol=None,
             connect="finite",
         )
-        self.comparison_view.addItem(self.comparison_curve)
-        self._comparison_log_watcher = LogModeWatcher(
-            self.plot_widget.getPlotItem(), self._comparison_log_mode_changed
-        )
+        self.plot_widget.getPlotItem().addItem(self.comparison_curve, skipAverage=True)
         self._profile_graph_apply_target_style("comparison")
-        self.comparison_view.hide()
-        self.plot_widget.getAxis("right").setLabel("Comparison")
-        self.plot_widget.hideAxis("right")
         self._make_graph_look()
-        self.plot_widget.getViewBox().sigResized.connect(
-            self._update_comparison_view
-        )
         self.plot_widget.getViewBox().sigRangeChanged.connect(
             self._sync_measurement_edge_handles
         )
@@ -703,13 +689,13 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         return f" {unit}" if unit else ""
 
     def autoscale(self) -> None:
-        self.plot_widget.enableAutoRange(x=True, y=True)
-        self.comparison_view.enableAutoRange(x=False, y=True)
-        self._show_whole_curves()
-        self.comparison_view.autoRange()
-        self.plot_widget.enableAutoRange(x=False, y=False)
-        self.comparison_view.enableAutoRange(x=False, y=False)
-        self.graph_look.put_ranges()  # (the view of Compare moved this one)
+        """All of the curves, with a margin twice as wide beside the two ends
+        of the line, or the usual one beside an axis at the right."""
+        super().autoscale()
+        if not self.curves_on("right"):
+            view = self.plot_widget.getViewBox()
+            view.setXRange(*view.viewRange()[0])
+            self.graph_look.put_ranges()
 
     def _refresh_curve(self) -> None:
         self.curve.setData(
@@ -733,27 +719,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def _comparison_toggled(self, enabled: bool) -> None:
         self.edit_compare_path.setEnabled(bool(enabled))
         self.edit_compare_path.setVisible(bool(enabled))
-        self._update_comparison_visibility()
         self.comparison_requested.emit()
         self._refresh_profile_legend()
-
-    def _update_comparison_visibility(self) -> None:
-        visible = self.comparison_enabled() and self._comparison_y.size > 0
-        self.comparison_view.setVisible(visible)
-        if visible:
-            self.plot_widget.showAxis("right")
-        else:
-            self.plot_widget.hideAxis("right")
-
-    def _update_comparison_view(self) -> None:
-        # (sceneBoundingRect() is half a pixel larger: the curve stood two
-        # pixels beside its place on an axis turned round.)
-        view = self.plot_widget.getViewBox()
-        self.comparison_view.setGeometry(view.mapRectToScene(view.rect()))
-        self.comparison_view.linkedViewChanged(
-            self.plot_widget.getViewBox(),
-            self.comparison_view.XAxis,
-        )
 
     def _refresh_comparison_curve(self) -> None:
         self.comparison_curve.setData(
@@ -763,8 +730,6 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             connect="finite",
         )
         self._profile_graph_apply_target_style("comparison")
-        self._update_comparison_visibility()
-        self._update_comparison_view()
 
     def set_comparison_profile(
         self,
@@ -778,7 +743,6 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._comparison_x = np.asarray(distance_axis, dtype=np.float64)
         self._comparison_y = np.asarray(profile, dtype=np.float64)
         self._comparison_label = str(label)
-        self.plot_widget.getAxis("right").setLabel(str(label))
         self._refresh_comparison_curve()
         self._refresh_profile_legend()
         self.autoscale()
@@ -788,7 +752,6 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._comparison_y = np.array([], dtype=np.float64)
         self._comparison_label = "comparison dataset"
         self.comparison_curve.setData([], [])
-        self._update_comparison_visibility()
         self._refresh_profile_legend()
 
     def x_scale(self) -> float:
@@ -817,7 +780,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         menu's Plot Options draw other numbers than the data."""
         scale = self.x_scale() if self.is_calibrated() else 1.0
         x_scale, y_scale = plot_options.drawn_scales(self.plot_widget.getPlotItem(), scale)
-        for name, drawn, data in (("bottom", x_scale, scale), ("left", y_scale, 1.0)):
+        for name, drawn, data in (("bottom", x_scale, scale), ("left", y_scale, 1.0), ("right", y_scale, 1.0)):
             axis = self.plot_widget.getAxis(name)
             axis.data_scale = data
             axis.setScale(drawn)

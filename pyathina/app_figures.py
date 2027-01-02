@@ -450,6 +450,7 @@ class FiguresMixin:
         look = {
             "view_range": [list(ends) for ends in view.viewRange()],
             "inverted": [bool(view.xInverted()), bool(view.yInverted())],
+            **({"right": state} if (state := window.right_axis_state()) is not None else {}),
             "options": [name for name in _GRAPH_OPTIONS if (box := getattr(plot.ctrl, name, None)) is not None and box.isChecked()],
             "curves": curves,
         }
@@ -479,7 +480,9 @@ class FiguresMixin:
         return plain(look)
 
     def _extent_shown(self, window) -> list | None:
-        return _extent_of(self._shown_curves(window))
+        """Of x, y and a right axis beside the left one."""
+        found = [*window.extent_shown().values()]
+        return found if len(found) == len(window.graph_look.axis_names()) else None
 
     @staticmethod
     def _numbering_of(item: ExperimentItem) -> dict:
@@ -493,15 +496,6 @@ class FiguresMixin:
         if item.is_4d:
             found["chunks"] = chunks_record(item.full_stack)
         return found
-
-    @staticmethod
-    def _shown_curves(window) -> list[tuple[np.ndarray, np.ndarray]]:
-        curves = [window._profile_graph_curve_for_target(one) for one in window.curve_targets() if window.curve_shown(one) and one != "comparison"]
-        imaginary = getattr(window, "curve_imaginary", None)
-        if imaginary is not None and imaginary.isVisible():
-            curves.append(imaginary)
-        data = [curve.getData() for curve in curves]
-        return [(np.asarray(x), np.asarray(y)) for x, y in data if x is not None and y is not None]
 
     # ....................................................... a panel of a window
     def _figure_panel_of(self, window) -> Panel | None:
@@ -837,7 +831,8 @@ class FiguresMixin:
             view = window.plot_widget.getPlotItem().getViewBox()
             panel.look.update(plain({
                 **look_state(window.graph_look, options=True), "view_range": view.viewRange(),
-                "inverted": [view.xInverted(), view.yInverted()], "extent": _extent_of(self._shown_curves(window)),
+                "inverted": [view.xInverted(), view.yInverted()], "extent": self._extent_shown(window),
+                "right": window.right_axis_state(),
             }))
         return window
 
@@ -869,17 +864,26 @@ class FiguresMixin:
             box = getattr(plot.ctrl, name, None)
             if box is not None and box.isChecked() != (name in options):
                 box.setChecked(name in options)
+        right = look.get("right")
+        if isinstance(right, dict):
+            window.right_axis.set_log(right.get("log") is True)
         forgotten = window.graph_look.restore(look.get("graph_look"))
         box = plot.getViewBox()
         inverted = look.get("inverted") or [False, False]
-        for name, turn, turned in zip(("bottom", "left"), (box.invertX, box.invertY), inverted):
+        turns = {"bottom": (box.invertX, inverted[0]), "left": (box.invertY, inverted[1])}
+        if isinstance(right, dict):
+            turns["right"] = window.right_axis.view.invertY, right.get("inverted") is True
+        for name, (turn, turned) in turns.items():
             if name not in forgotten:  # (its typed range may have turned it)
                 turn(bool(turned))
-        ranges = _range_now(look, _extent_of(self._shown_curves(window)), window.graph_look)
+        ranges = _ranges_now(look, self._extent_shown(window), window)
         if ranges is None:
             window._show_whole_curves()
         else:
-            box.setRange(xRange=ranges[0], yRange=ranges[1], padding=0.0, disableAutoRange=True)
+            for name, ends in ranges.items():
+                window.graph_look.view_of(name).setRange(
+                    **{"xRange" if name == "bottom" else "yRange": ends}, padding=0.0, disableAutoRange=True
+                )
             for name in forgotten:
                 window.graph_look.show_all(name)
         return notes
@@ -1072,36 +1076,25 @@ def _panel_entries(record: dict) -> list[dict]:
     ]
 
 
-def _extent_of(curves) -> list | None:
-    """The lowest and highest x and y of the curves."""
-    ends = []
-    for axis in (0, 1):
-        values = np.concatenate([curve[axis][np.isfinite(curve[axis])] for curve in curves]) if curves else np.empty(0)
-        if not values.size:
-            return None
-        ends.append([float(values.min()), float(values.max())])
-    return ends
-
-
-def _range_now(look: dict, extent, graph_look: GraphLook) -> list | None:
-    """The range of a graph's axes: as it was, but with its margins around the
-    data, or its typed ends, where it was not zoomed and the data reach
-    elsewhere now (a spectrum in other units lay outside its axes)."""
+def _ranges_now(look: dict, extent, window) -> dict[str, list[float]] | None:
+    """The ranges of a graph's axes: as they were, but with their margins
+    around the data, or their typed ends, where they were not zoomed and the
+    data reach elsewhere now (a spectrum in other units lay outside its axes)."""
     if _rect_of(look.get("view_range")) is None:
         return None
     # (Not those of the rectangle: its width rounds the last digit.)
     ranges = [sorted(map(float, ends)) for ends in look["view_range"]]
+    names, graph_look = window.graph_look.axis_names(), window.graph_look
+    ranges = {"bottom": ranges[0], "left": ranges[1], "right": window.right_axis_range(look.get("right")) or ranges[1]}
+    ranges = {name: ranges[name] for name in names}
     before = look.get("extent")
-    if not (isinstance(before, list) and len(before) == 2 and extent is not None):
+    if not (isinstance(before, list) and extent is not None and len(before) == len(extent)):
         return ranges
-    result = []
-    for number, ((low, high), (first, last), (start, end)) in enumerate(zip(ranges, before, extent)):
-        size = last - first
+    for name, (first, last), (start, end) in zip(names, before, extent):
+        size, (low, high) = last - first, ranges[name]
         moved = max(abs(start - first), abs(end - last)) > 1e-9 * max(abs(first), abs(last), size)
-        if moved and size > 0 and end > start and graph_look.shows_whole(number, (low, high), (first, last)):
+        if moved and size > 0 and end > start and graph_look.shows_whole(name, (low, high), (first, last)):
             scale = (end - start) / size
             margins = max(0.0, first - low) * scale, max(0.0, high - last) * scale
-            low, high = graph_look.with_typed_ends(number, (start - margins[0], end + margins[1]))
-        result.append([low, high])
-    return result
-
+            ranges[name] = graph_look.with_typed_ends(name, (start - margins[0], end + margins[1]))
+    return ranges

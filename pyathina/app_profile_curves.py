@@ -248,6 +248,7 @@ class ProfileCurvesMixin:
             **x_unit,
             angle_period=self._profile_angle_period(item),
             mark_color=str(mark.get("color", "")),
+            y_label=self._profile_value_label(item.profile, stored_analysis_metadata(item) or {}),
             legend=False,
         )
 
@@ -262,9 +263,9 @@ class ProfileCurvesMixin:
             if not any(entry.get("item_id") == item.item_id for entry in window._dropped_profiles):
                 continue
             x, x_unit = self._added_curve_x(item.profile)
-            extent, seen = self._extent_shown(window), window.plot_widget.viewRange()
-            whole = extent is None or all(
-                window.graph_look.shows_whole(number, ends, curves) for number, (ends, curves) in enumerate(zip(seen, extent))
+            extent, look = window.extent_shown(), window.graph_look
+            whole = all(
+                look.shows_whole(name, look.view_of(name).viewRange()[int(name != "bottom")], ends) for name, ends in extent.items()
             )
             window.update_dropped_profile(
                 item.item_id,
@@ -273,8 +274,9 @@ class ProfileCurvesMixin:
                 self._profile_values(item),
                 **x_unit,
                 angle_period=self._profile_angle_period(item),
+                y_label=self._profile_value_label(item.profile, stored_analysis_metadata(item) or {}),
             )
-            if whole and self._extent_shown(window) != extent:
+            if whole and window.extent_shown() != extent:
                 window._show_whole_curves()
             self._refresh_1d_operations_target(window)
 

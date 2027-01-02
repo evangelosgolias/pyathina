@@ -605,6 +605,7 @@ class CompareOnLogAxesTests(LiveProfileCase):
             self.addCleanup(window.deleteLater)
             window.chk_compare_profile.setChecked(True)
             window.set_comparison_profile(*compared)
+            window.show()
             graph = window.plot_widget.getPlotItem()
             for log in ((False, True), (True, True), (True, False), (False, False)):
                 graph.setLogMode(*log)
@@ -613,7 +614,8 @@ class CompareOnLogAxesTests(LiveProfileCase):
                     lambda: np.allclose(window.comparison_curve.getData()[1], shown[1])
                     and np.allclose(window.comparison_curve.getData()[0], shown[0])
                 ))
-                for curve_view in (graph.vb, window.comparison_view):
+                window.grab()  # (new ranges are found when it is painted)
+                for curve_view in (graph.vb, window.right_axis.view):
                     for (low, high), values in zip(curve_view.viewRange(), shown):
                         margin = 0.11 * np.ptp(values)
                         self.assertTrue(values[0] - margin <= low <= values[0] + 1e-9, (log, low, high))

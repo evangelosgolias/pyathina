@@ -383,11 +383,6 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
             self._refresh_scale_hint()
         self._show_whole_curves()
 
-    def autoscale(self) -> None:
-        self.plot_widget.enableAutoRange(x=True, y=True)
-        self._show_whole_curves()
-        self.plot_widget.enableAutoRange(x=False, y=False)
-
     def _operation_profile_data(self):
         return self._profile_graph_operation_data(self._x, self._y)
 

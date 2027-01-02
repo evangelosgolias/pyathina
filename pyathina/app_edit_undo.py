@@ -190,11 +190,11 @@ class EditUndoMixin:
                 if controller is not None else (_never, _nothing)
             )
             return UndoTarget(
-                "View Change", *views, steps.can_redo, steps.redo,
+                controller.last_step() if controller is not None else "View Change", *views, steps.can_redo, steps.redo,
                 redo_name="Energy Calibration",
             )
         if controller is not None:
-            return UndoTarget("View Change", controller.has_history, controller.previous_view)
+            return UndoTarget(controller.last_step(), controller.has_history, controller.previous_view)
         return None
 
     @staticmethod
