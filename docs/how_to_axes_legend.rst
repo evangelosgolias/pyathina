@@ -303,8 +303,8 @@ In titles, also the one above the graph, in names in the legend, in text you dra
      - Text in this color: an English name or a number
    * - ``\16{text}``
      - Text of 16 points (4 to 72)
-   * - ``\Arial{text}``, ``\Times New Roman{text}``
-     - Text in this font
+   * - ``\Arial{text}``, ``\Times{text}``
+     - Text in this font. The first word of its name is enough: ``\Times`` is Times New Roman.
    * - ``\red,b,16{text}``
      - All of them at once
    * - ``\b{Fe L_{3}} edge``

@@ -84,7 +84,15 @@ def _wish(word: str) -> dict:
         return {WAYS[word]: True}
     if re.fullmatch(r"[0-9]+(\.[0-9]+)?", word):
         return taken_style({"size": float(word)})
-    return taken_style({"color": word}) or taken_style({"font": font_families().get(word.casefold())})
+    return taken_style({"color": word}) or taken_style({"font": _font_called(word)})
+
+
+def _font_called(word: str) -> str | None:
+    """The font of this name, or the one with the shortest name that begins
+    with this word: "Times" is Times New Roman where there is no other."""
+    fonts, name = font_families(), word.casefold()
+    longer = (key for key in fonts if name and key.startswith(f"{name} "))
+    return fonts.get(name) or fonts.get(min(longer, key=lambda key: (len(key), key), default=""))
 
 
 def _code_at(text: str, opened: int) -> tuple[int, dict] | None:

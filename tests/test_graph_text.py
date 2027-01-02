@@ -6,6 +6,7 @@ import os
 import random
 import re
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -127,6 +128,19 @@ class CodeTests(TextCase):
             "<span style='font-size: 16pt; color: #ff0000; text-decoration: underline line-through'>a&amp;b</span>",
         )
         self.assertEqual(styled_html("x", {}), "x")
+
+
+    def test_the_first_word_of_a_font(self) -> None:
+        fonts = {"times new roman": "Times New Roman", "times new roman ps": "Times New Roman PS", "arial": "Arial",
+                 "arial black": "Arial Black", "red hat": "Red Hat"}
+        with patch("pyathina.graph_text.font_families", return_value=fonts):
+            for word, style in (
+                ("Times", {"font": "Times New Roman"}), ("times new", {"font": "Times New Roman"}), ("Arial", {"font": "Arial"}),
+                ("red", {"color": "#ff0000"}), ("Time", None), ("New", None),
+            ):
+                typed = f"\\{word}{{C+}}"
+                with self.subTest(typed):
+                    self.assertEqual(runs(typed), ((typed, 0, {}),) if style is None else (("C+", 0, style),))
 
 
 class EditTests(TextCase):
