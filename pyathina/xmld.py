@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.complex_data import ComplexWarning
+from pyathina.curve_drawing import ProfileCurve
 from pyathina.figure_clipboard import make_copy_figure_button
+from pyathina.fit_errors import FitErrors
 from pyathina.formatting import typed_list
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.graph_axis import look_axes
@@ -52,6 +55,7 @@ DEFAULT_XMLD_INITIAL_GUESSES = (-np.pi / 4.0, 0.0, np.pi / 4.0)
 # The interactive fit window's points and curve.
 XMLD_DATA_SYMBOL_SIZE = 9
 XMLD_DATA_SYMBOL_COLOR = "#d62728"
+LINE_GAP = "   ·   "
 XMLD_FIT_CURVE_COLOR = "#1565c0"
 XMLD_FIT_CURVE_WIDTH = 3
 
@@ -115,8 +119,9 @@ class XMLDInteractiveFitWindow(QMainWindow):
     """Interactive fit of a dataset (Inspect XMLD fit): the measured points
     of one pixel and the curve fitted to them, for the pixel under cursor A
     on an image of the fit. One line above the graph reads the pixel and
-    the fit's parameters (K2 in degrees, as its map); Save asks to
-    keep the points and the curve (``save_requested``)."""
+    the fit's parameters (K2 in degrees, as its map); Error bars and Error
+    band draw the errors; Save asks to keep the points and the curve
+    (``save_requested``)."""
 
     closed = pyqtSignal(object)
     save_requested = pyqtSignal(object)
@@ -154,18 +159,23 @@ class XMLDInteractiveFitWindow(QMainWindow):
         self.plot.setLabel("bottom", "Angle", units="deg")
         self.plot.setLabel("left", "Intensity")
         legend = self.plot.addLegend(offset=(8, 8))
-        self.fit_curve = self.plot.plot(
+        self.fit_curve = ProfileCurve(
             pen=pg.mkPen(XMLD_FIT_CURVE_COLOR, width=XMLD_FIT_CURVE_WIDTH),
             name="fit",
         )
         # The points over the curve.
-        self.data_curve = self.plot.plot(
+        self.data_curve = ProfileCurve(
             pen=None,
             symbol="o",
             symbolSize=XMLD_DATA_SYMBOL_SIZE,
             symbolBrush=XMLD_DATA_SYMBOL_COLOR,
             symbolPen=pg.mkPen(XMLD_DATA_SYMBOL_COLOR),
             name="data",
+        )
+        for curve in (self.fit_curve, self.data_curve):
+            self.plot.addItem(curve)
+        self.errors = FitErrors(
+            self.data_curve, self.fit_curve, (XMLD_DATA_SYMBOL_COLOR, XMLD_FIT_CURVE_COLOR), self._show_line
         )
         self.look = GraphLook(self, self.plot.getPlotItem(), legend=legend, legend_usual=lambda: False)
         self.btn_save = ToolButton(
@@ -178,7 +188,7 @@ class XMLDInteractiveFitWindow(QMainWindow):
         self.btn_save.clicked.connect(lambda: self.save_requested.emit(self))
         self.btn_copy_figure = make_copy_figure_button(lambda: self.plot)
         self.toolbar = Toolbar()
-        self.toolbar.add_end(self.btn_copy_figure, self.btn_save)
+        self.toolbar.add_end(self.errors.btn_bars, self.errors.btn_band, self.btn_copy_figure, self.btn_save)
         # One line that shortens itself: it never widens the window.
         self.line = ElidedLabel()
         self.line.setStyleSheet("font-weight: 600;")
@@ -212,8 +222,21 @@ class XMLDInteractiveFitWindow(QMainWindow):
         self.fit_curve.setData(
             fit["fit_angles_degrees"], fit["fit_values"]
         )
-        self.line.setText(self.line_text(fit))
-        self.line.setToolTip(self.line_text(fit))
+        scatter, of_curve = fit["scatter"], fit["fit_errors"]
+        self.errors.take(np.full(np.count_nonzero(measured) if np.isfinite(scatter) else 0, scatter), of_curve)
+        self._show_line()
+
+    def _show_line(self) -> None:
+        if self.row is None:
+            return
+        fit = self.pixel_fit()
+        place, *rest = self.line_text(fit).split(LINE_GAP)
+        if self.errors.wanted() and not fit["errors"] and not fit["left_out"]:
+            few = int(np.count_nonzero(np.isfinite(fit["signal"]))) <= len(fit["coefficients"])
+            rest.insert(0, "no errors here: " + ("too few points" if few else "the points lie on the curve"))
+        text = LINE_GAP.join([place, *rest])
+        self.line.setText(text)
+        self.line.setToolTip(text)
 
     def pixel_fit(self) -> dict:
         """The pixel shown and its fit: the measured points, the fitted
@@ -231,6 +254,8 @@ class XMLDInteractiveFitWindow(QMainWindow):
         else:
             fit_angles = np.zeros(0, dtype=np.float64)
             fit_values = np.zeros(0, dtype=np.float64)
+        errors = self._errors(row, column, coefficients)
+        scatter, of_curve = self._scatter(row, column, coefficients) if errors else (float("nan"), np.zeros(0))
         return {
             "row": row,
             "column": column,
@@ -246,7 +271,9 @@ class XMLDInteractiveFitWindow(QMainWindow):
                 name: float(value)
                 for name, value in zip(self.result.parameter_names, coefficients)
             },
-            "errors": self._errors(row, column, coefficients),
+            "errors": errors,
+            "scatter": scatter,
+            "fit_errors": of_curve,
             "chi_square": float(self.result.chi_square[row, column]),
             "success": bool(np.asarray(self.result.success)[row, column]),
             "left_out": self._left_out(row, column),
@@ -263,15 +290,8 @@ class XMLDInteractiveFitWindow(QMainWindow):
         spare = int(np.count_nonzero(used)) - coefficients.size
         if spare < 1 or not np.isfinite(coefficients).all():
             return {}
-        columns, told = [], []
-        for index, value in enumerate(coefficients):
-            step = np.zeros(coefficients.size)
-            step[index] = 1e-5 * max(abs(value), 1e-3 * float(np.ptp(signal[used])), 1e-30) if index < 2 else 1e-5
-            curves = [self.model(self.angles[used], coefficients + side * step) for side in (1.0, -1.0)]
-            change = curves[0] - curves[1]
-            told.append(np.linalg.norm(change) > 10.0 * np.finfo(float).eps * np.linalg.norm(curves[0]))
-            columns.append(change / (2.0 * step[index]))
-        slopes = np.column_stack(columns)[:, told]
+        slopes, told = self._slopes(self.angles[used], coefficients, float(np.ptp(signal[used])))
+        slopes = slopes[:, told]
         sizes = np.linalg.norm(slopes, axis=0)
         spread = np.full(coefficients.size, np.inf)
         spread[told] = np.diag(np.linalg.pinv((slopes / sizes).T @ (slopes / sizes))) / sizes**2
@@ -279,6 +299,43 @@ class XMLDInteractiveFitWindow(QMainWindow):
         if np.isnan(errors).any() or errors[1:2].sum() <= 1e-6 * np.abs(coefficients[1:2]).sum():
             return {}
         return {name: float(error) for name, error in zip(self.result.parameter_names, errors)}
+
+    def _slopes(self, angles: np.ndarray, coefficients: np.ndarray, height: float) -> tuple[np.ndarray, list[bool]]:
+        """How the curve at ``angles`` changes with each coefficient (a column
+        each), and whether that is more than the last digits. ``height``: that
+        of the signal."""
+        columns, told = [], []
+        for index, value in enumerate(coefficients):
+            step = np.zeros(coefficients.size)
+            step[index] = 1e-5 * max(abs(value), 1e-3 * height, 1e-30) if index < 2 else 1e-5
+            curves = [self.model(angles, coefficients + side * step) for side in (1.0, -1.0)]
+            change = curves[0] - curves[1]
+            told.append(np.linalg.norm(change) > 10.0 * np.finfo(float).eps * np.linalg.norm(curves[0]))
+            columns.append(change / (2.0 * step[index]))
+        return np.column_stack(columns), told
+
+    def _scatter(self, row: int, column: int, coefficients: np.ndarray) -> tuple[float, np.ndarray]:
+        """How far the points of a pixel scatter about its curve (one standard
+        deviation), and the standard error of the curve where it is drawn, from
+        all coefficients together."""
+        signal = np.asarray(self.source.data[:, row, column], dtype=np.float64)
+        used = np.isfinite(signal) & np.isfinite(self.angles)
+        scatter = float(np.sqrt(self.result.chi_square[row, column] / (np.count_nonzero(used) - coefficients.size)))
+        # Without a size a wave does not change with its angle, and the curve
+        # would look too sure: it could be a small wave at any angle. The error
+        # of a wave does not depend on its size, and a thousandth of the scatter
+        # is far below what the points tell.
+        sized = coefficients.copy()
+        if sized.size > 1 and abs(sized[1]) < 1e-3 * scatter:
+            sized[1] = math.copysign(1e-3 * scatter, sized[1])
+        height = float(np.ptp(signal[used]))
+        at_points, _told = self._slopes(self.angles[used], sized, height)
+        drawn, _told = self._slopes(self._fit_angles(), sized, height)
+        sizes = np.linalg.norm(at_points, axis=0)
+        sizes[sizes == 0.0] = 1.0
+        shared = np.linalg.pinv((at_points / sizes).T @ (at_points / sizes))
+        drawn = drawn / sizes
+        return scatter, scatter * np.sqrt(np.maximum(np.einsum("ai,ij,aj->a", drawn, shared, drawn), 0.0))
 
     def _left_out(self, row: int, column: int) -> str:
         """Why the fit left a pixel out (it has no values there then), or ""."""
@@ -301,7 +358,7 @@ class XMLDInteractiveFitWindow(QMainWindow):
         parts = [f"p {fit['column']}, q {fit['row']}"]
         if fit["left_out"]:
             parts.append(f"nothing to fit here ({fit['left_out']})")
-            return "   ·   ".join(parts)
+            return LINE_GAP.join(parts)
         errors = fit.get("errors", {})
         clear = "K1" in errors and abs(fit["coefficients"]["K1"]) >= 3.0 * errors["K1"]
         for name, value in fit["coefficients"].items():
@@ -315,7 +372,7 @@ class XMLDInteractiveFitWindow(QMainWindow):
         parts.append(f"χ² = {fit['chi_square']:.4g}")
         if not fit["success"]:
             parts.append("fit failed")
-        return "   ·   ".join(parts)
+        return LINE_GAP.join(parts)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self.closed.emit(self)

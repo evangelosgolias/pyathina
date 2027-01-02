@@ -309,7 +309,11 @@ arrow keys.
 
 The lines above the graphs give the moments with their ± and the two
 strengths: 1 is the dichroism of the reference, a negative number the opposite
-domain. **Save** adds the difference and the curve to the current data folder
+domain. Two buttons draw the errors in the lower graph, one at a time; press a
+button again to hide them. **Error bars** shows how far the points scatter about
+the fit (one standard deviation; longer where the signal is larger, as the noise
+grows with it). **Error band** shows how well the fitted curve is known (one
+standard error, without the noise of the reference). **Save** adds the difference and the curve to the current data folder
 (``<w1>_p<p>_q<q>_data`` and ``_fit``), **Copy** copies the graphs. Closing the
 window removes the cursor, and the other way round.
 

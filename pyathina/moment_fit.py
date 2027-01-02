@@ -246,6 +246,8 @@ class PixelFit:
     w2: np.ndarray
     difference: np.ndarray  # w1 − w2 (w2 − w1 when the two are swapped)
     fit: np.ndarray  # the two parts of the reference times the strengths
+    scatter: np.ndarray  # the noise of the difference, one standard deviation
+    fit_errors: np.ndarray  # the standard error of the fit
     light: np.ndarray  # what w2 was multiplied by
     outside: np.ndarray  # the energies the light was found at
     split: float
@@ -693,6 +695,9 @@ class _Prepared:
             },
             "strengths": strengths.T,
             "strength_errors": root(np.array([errors[:, 0, 0], errors[:, 1, 1]])),
+            "strength_covariance": errors,
+            "noise": noise,
+            "noisier": noisier,
             "other_shape": other_shape,
             "corrected": corrected,
             "ratio": ratio,
@@ -920,6 +925,10 @@ def fit_pixel(
         w2=(w2 - below) / jump,
         difference=sign * (w1 - w2) / jump,
         fit=sign * (strengths @ prepared.parts),
+        scatter=np.sqrt(found["noise"][0] * prepared.variance) * found["noisier"][:, 0] / abs(jump),
+        fit_errors=np.sqrt(np.maximum(
+            np.einsum("ia,ij,ja->a", prepared.parts, found["strength_covariance"][0], prepared.parts), 0.0
+        )),
         light=found["ratio"][:, 0],
         outside=prepared.outside,
         split=prepared.split,

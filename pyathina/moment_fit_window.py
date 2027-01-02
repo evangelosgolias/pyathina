@@ -17,7 +17,9 @@ from PyQt6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
 from pyathina import moment_fit as mf
 from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
+from pyathina.curve_drawing import ProfileCurve
 from pyathina.figure_clipboard import make_copy_figure_button
+from pyathina.fit_errors import NONE, FitErrors
 from pyathina.graph_axis import look_axes
 from pyathina.graph_look import GraphLook
 from pyathina.plot_defaults import show_grid
@@ -83,7 +85,6 @@ class MomentPixelWindow(QMainWindow):
         self.btn_save.clicked.connect(lambda: self.save_requested.emit(self))
         self.btn_copy_figure = make_copy_figure_button(lambda: self.graphs)
         self.toolbar = Toolbar()
-        self.toolbar.add_end(self.btn_copy_figure, self.btn_save)
         # Two lines that shorten themselves: they never widen the window.
         self.line, self.strength_line = ElidedLabel(), ElidedLabel()
         self.line.setStyleSheet("font-weight: 600;")
@@ -109,14 +110,17 @@ class MomentPixelWindow(QMainWindow):
         w1, w2 = XMLD_DATA_SYMBOL_COLOR, XMLD_FIT_CURVE_COLOR
         self.curve_w1 = self.plot_spectra.plot(pen=pg.mkPen(w1, width=1.6), name="w1")
         self.curve_w2 = self.plot_spectra.plot(pen=pg.mkPen(w2, width=1.6), name="w2")
-        self.fit_curve = pg.PlotDataItem(pen=pg.mkPen(XMLD_FIT_CURVE_COLOR, width=2.5))
-        self.data_curve = self.plot_difference.plot(
+        self.fit_curve = ProfileCurve(pen=pg.mkPen(XMLD_FIT_CURVE_COLOR, width=2.5))
+        self.data_curve = ProfileCurve(
             pen=None, symbol="o", symbolSize=5, symbolBrush=XMLD_DATA_SYMBOL_COLOR,
             symbolPen=pg.mkPen(XMLD_DATA_SYMBOL_COLOR), name="w2 − w1" if settings.swap else "w1 − w2",
         )
+        self.plot_difference.addItem(self.data_curve)
         # (After the points in the legend, and over them, as noise hides it.)
         self.plot_difference.addItem(self.fit_curve)
         self.plot_difference.legend.addItem(self.fit_curve, "fit")
+        self.errors = FitErrors(self.data_curve, self.fit_curve, (XMLD_DATA_SYMBOL_COLOR, XMLD_FIT_CURVE_COLOR))
+        self.toolbar.add_end(self.errors.btn_bars, self.errors.btn_band, self.btn_copy_figure, self.btn_save)
         self.split_line = pg.InfiniteLine(angle=90, pen=pg.mkPen(SPLIT_COLOR, style=Qt.PenStyle.DashLine))
         self.plot_difference.addItem(self.split_line, ignoreBounds=True)
         apply_plot_theme(self.graphs)
@@ -148,6 +152,7 @@ class MomentPixelWindow(QMainWindow):
             (self.curve_w1, "w1"), (self.curve_w2, "w2"), (self.data_curve, "difference"), (self.fit_curve, "fit"),
         ):
             curve.setData(*((none, none) if fit is None else (fit.x, getattr(fit, values))))
+        self.errors.take(*((NONE, NONE) if fit is None else (fit.scatter, fit.fit_errors)))
         self.split_line.setVisible(fit is not None)
         if fit is not None:
             self.split_line.setValue(fit.split)

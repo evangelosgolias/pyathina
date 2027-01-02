@@ -120,6 +120,14 @@ _PATHS: dict[str, str] = {
         '<path d="M3 13l5-6 4 3 4-6 5 4"/>'
         '<path d="M3 20l5-3 4 1 4-4 5 2"/>'
     ),
+    "error-bars": (
+        '<path d="M7 5v12M4.5 5h5M4.5 17h5M17 8v12M14.5 8h5M14.5 20h5"/>'
+        '<circle cx="7" cy="11" r="1.7"/><circle cx="17" cy="14" r="1.7"/>'
+    ),
+    "error-band": (
+        '<path d="M3 13c4-6 6-6 9-2s5 4 9-2"/>'
+        '<path d="M3 8c4-6 6-6 9-2s5 4 9-2M3 18c4-6 6-6 9-2s5 4 9-2" stroke-dasharray="2 2.5"/>'
+    ),
     "compare": (
         '<path d="M3 8c3 0 4 8 9 8s6-8 9-8"/>'
         '<path d="M3 16c3 0 4-8 9-8s6 8 9 8" stroke-dasharray="2.5 2.5"/>'

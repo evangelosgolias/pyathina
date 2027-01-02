@@ -343,6 +343,17 @@ quickest way to see whether an angle is real. It gives the errors of the paramet
 how far the points lie from the wave. An angle whose K1 is less than three times its error
 is called uncertain.
 
+Two buttons draw the errors, one at a time; press a button again to hide them:
+
+* **Error bars**: how far the points scatter about the wave, as one standard deviation:
+  the root of χ² over the number of points minus that of the parameters. It is one number for the
+  pixel, so all bars are equally long. They are not errors measured for each angle.
+* **Error band**: how well the wave is known, as one standard error at each angle, from
+  the errors of all parameters together.
+
+With as many parameters as points, or points that lie on the curve, there are no errors.
+The line above the graph says so.
+
 .. _xmld-reference-region:
 
 Light that changes from image to image
