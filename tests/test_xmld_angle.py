@@ -9,6 +9,7 @@ of athina's code."""
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import tempfile
@@ -911,6 +912,10 @@ class InspectedPixelTests(_FitWindow):
                     self.assertAlmostEqual(inspector.pixel_fit()["errors"]["K1"], 1.0 / 15.0, places=6)
                     self.assertIn("± 0.067", inspector.line.text())
                     self.assertEqual("(uncertain)" in inspector.line.text(), not sure)
+        # A fit leaves last digits at K1 and any angle, others on each computer.
+        for level, left, angle in itertools.product((10.0, 3.3), np.logspace(-17.0, -10.0, 29), (0.3, 1.4, 2.6)):
+            errors = inspector._errors(0, 0, np.array([level, left, angle]))
+            self.assertAlmostEqual(errors["K1"], 1.0 / 15.0, delta=1e-4)
 
 
 class XMLDMapWindowTests(_FitWindow):

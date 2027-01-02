@@ -256,22 +256,23 @@ class XMLDInteractiveFitWindow(QMainWindow):
         """The standard errors of the coefficients of one pixel, from how far
         its points lie from the curve. {} where that does not tell: with as
         many parameters as points, or points on the curve. Infinite for one
-        that changes nothing, as the angle of a wave without a size."""
+        that changes nothing but the last digits, as the angle of a wave
+        without a size: their rounding would make K1's error too large."""
         signal = np.asarray(self.source.data[:, row, column], dtype=np.float64)
         used = np.isfinite(signal) & np.isfinite(self.angles)
         spare = int(np.count_nonzero(used)) - coefficients.size
         if spare < 1 or not np.isfinite(coefficients).all():
             return {}
-        columns = []
+        columns, told = [], []
         for index, value in enumerate(coefficients):
             step = np.zeros(coefficients.size)
             step[index] = 1e-5 * max(abs(value), 1e-3 * float(np.ptp(signal[used])), 1e-30) if index < 2 else 1e-5
             curves = [self.model(self.angles[used], coefficients + side * step) for side in (1.0, -1.0)]
-            columns.append((curves[0] - curves[1]) / (2.0 * step[index]))
-        slopes = np.column_stack(columns)
+            change = curves[0] - curves[1]
+            told.append(np.linalg.norm(change) > 10.0 * np.finfo(float).eps * np.linalg.norm(curves[0]))
+            columns.append(change / (2.0 * step[index]))
+        slopes = np.column_stack(columns)[:, told]
         sizes = np.linalg.norm(slopes, axis=0)
-        told = sizes > 0.0
-        slopes, sizes = np.compress(told, slopes, axis=1), sizes[told]
         spread = np.full(coefficients.size, np.inf)
         spread[told] = np.diag(np.linalg.pinv((slopes / sizes).T @ (slopes / sizes))) / sizes**2
         errors = np.sqrt(float(self.result.chi_square[row, column]) / spare * spread)
