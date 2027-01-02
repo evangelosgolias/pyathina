@@ -406,6 +406,10 @@ def _remarks(scan: Scan, left_out: Path | None) -> list[str]:
         found.append(f"Empty, so left out: {some_of(empty)}.")
     if scan.no_image:
         found.append(f"No image, or damaged, so left out: {some_of([file.name for file in scan.no_image])}.")
+    if scan.other_kind:
+        found.append(f"Of another kind than the others, so left out: {some_of([file.name for file in scan.other_kind])}.")
+    if scan.gone:
+        found.append(f"No longer there, so not in it: {some_of([file.name for file in scan.gone])}.")
     if scan.missing:
         found.append(f"Scan {scan.scan_id} has no file with the number {some_of(scan.missing)}.")
     return found

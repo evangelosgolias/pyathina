@@ -35,7 +35,14 @@ from pyathina.analysis import area_mask
 from pyathina.formatting import pixels_and_share, short_number
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.image_frame import image_frame, reversed_axes
-from pyathina.image_operations import LeftOut, layers_with_values, shared_value_attrs, without_light
+from pyathina.image_operations import (
+    XMCD_COMBINATION_PAIRS_METADATA_KEY,
+    LeftOut,
+    layers_with_values,
+    rotate_axes,
+    shared_value_attrs,
+    without_light,
+)
 from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, strays_note, without_strays, yen_border
 from pyathina.operands import history_in
 from pyathina.plain_text import html_text
@@ -52,7 +59,6 @@ from pyathina.viewer import (
 from pyathina.qt_signals import signals_blocked
 
 
-XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
 DOMAIN_SEGMENTATION_METADATA_KEY = "DomainSegmentation"
 
 
@@ -112,6 +118,15 @@ def _warp_image_with_affine(
     # NaN is NaN).
     return resample_with_gaps(values, warped, int(order))
 
+
+def _where(condition, one, other):
+    """NumPy's ``where``, with no value where a part without one is taken."""
+    parts = [np.asarray(one), np.asarray(other)]
+    if any(map(np.iscomplexobj, parts)):
+        parts = [complex_data.beside_complex(part) for part in parts]
+    return np.where(condition, *parts)
+
+
 IMAGE_CALCULATION_FUNCTIONS = {
     "abs": np.abs,
     "sqrt": np.sqrt,
@@ -127,12 +142,12 @@ IMAGE_CALCULATION_FUNCTIONS = {
     "arctan": np.arctan,
     "minimum": np.minimum,
     "maximum": np.maximum,
-    "where": np.where,
+    "where": _where,
     # Complex values: their parts (of a real value, itself and 0).
     "real": np.real,
     "imag": np.imag,
     "conj": np.conj,
-    "phase": np.angle,
+    "phase": complex_data.phase_of,
 }
 
 
@@ -287,23 +302,16 @@ def _error_of_mean(values: np.ndarray, both: np.ndarray) -> float:
     """The standard error of the mean of ``values`` (of mean 0) where ``both``
     is True. The detector spreads an electron over neighbouring pixels, which
     are not independent then: with what they have in common up to three pixels
-    away, looked for in at most 512 × 512 of them. Without it the error came
-    out two to three times too small."""
+    away, in all of the region. Without it the error came out two to three
+    times too small."""
     alone = float(values[both].std() / np.sqrt(np.count_nonzero(both)))
-    part, counted = np.where(both, values, 0.0)[:512, :512], both[:512, :512]
+    part = np.where(both, values, 0.0)
     own = float((part * part).sum())
-    if not own or not counted.any():
+    if not own:
         return alone
-    shared = 0.0
-    for down in range(4):
-        for right in range(-3, 4):
-            if (down, right) > (0, 0):  # each pair of pixels once
-                rows, columns = part.shape
-                if down < rows and abs(right) < columns:
-                    one = part[down:, max(right, 0):columns + min(right, 0)]
-                    other = part[:rows - down, max(-right, 0):columns - max(right, 0)]
-                    shared += 2.0 * float((one * other).sum())
-    return alone * float(np.sqrt(max(1.0, 1.0 + shared / own)))
+    # Each pixel times the sum of the 7 x 7 around it, itself included.
+    around = ndi.uniform_filter(part, 7, mode="constant") * 49.0
+    return alone * float(np.sqrt(max(1.0, float((part * around).sum()) / own)))
 
 
 def _w2_beside(w1: ImageStack, w2: ImageStack) -> ImageStack:
@@ -344,6 +352,8 @@ def factors_and_errors(
             both &= ~left_out[inside]
         if np.count_nonzero(both) < 0.1 * both.size:
             raise ValueError(f"{of}The region holds almost no pixels with a value in both images.")
+        if np.count_nonzero(both) == 1:  # its factor fits exactly, whatever the noise
+            raise ValueError(f"{of}Only one pixel of the region has a value in both images: nothing tells how well it gives the factor.")
         apart = one, other
         one, other = one[both], other[both]
         if one.mean() * other.mean() <= 0:
@@ -840,12 +850,8 @@ def _validate_image_expression_node(node: ast.AST) -> None:
         _validate_image_expression_node(child)
 
 
-def evaluate_image_expression(
-    expression: str,
-    w1: np.ndarray,
-    w2: np.ndarray,
-) -> np.ndarray:
-    """Evaluate a safe vectorized expression using image variables w1/w2."""
+def _image_expression(expression: str) -> ast.Expression:
+    """The formula, taken apart and found safe; ValueError when it is not."""
     formula = str(expression).strip().replace("^", "**")
     if not formula:
         raise ValueError("Enter an image calculation formula.")
@@ -857,6 +863,27 @@ def evaluate_image_expression(
     # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
     refuse_power_chains(tree, formula)
     refuse_wrong_arguments(tree)
+    return tree
+
+
+def _images_calculated_with(node: ast.AST) -> set[str]:
+    """Which of w1 and w2 the values of a formula are made of: not one that is
+    only compared, as in the condition of ``where(w2 > 0.1, w1, nan)``."""
+    if isinstance(node, ast.Compare):
+        return set()
+    if isinstance(node, ast.Name):
+        return {node.id} & {"w1", "w2"}
+    masks = isinstance(node, ast.Call) and node.func.id == "where"
+    return set().union(*map(_images_calculated_with, node.args[1:] if masks else ast.iter_child_nodes(node)))
+
+
+def evaluate_image_expression(
+    expression: str,
+    w1: np.ndarray,
+    w2: np.ndarray,
+) -> np.ndarray:
+    """Evaluate a safe vectorized expression using image variables w1/w2."""
+    tree = _image_expression(expression)
     tree = ast.fix_missing_locations(_ComparisonCalls().visit(tree))
     w1 = np.asarray(w1)
     w2 = np.asarray(w2)
@@ -886,18 +913,52 @@ def evaluate_image_expression(
     return np.asarray(result, dtype=complex_data.working_dtype(result.dtype))
 
 
-def _attrs_of_a_mask(result: np.ndarray, *sources: ImageStack) -> dict:
-    """The unit and the quantity of the one of ``sources`` whose values
-    ``result`` has wherever it has any, as ``where(w2 > 0.1, w1, nan)`` does:
-    an angle stays an angle, with circular means and its place on the image.
-    {} for the result of a calculation."""
-    known = ~np.isnan(result)
-    first = int(known.argmax())  # the first value tells most calculations
-    for source in sources if known.any() else ():
-        kept, values = shared_value_attrs([source])[0], np.asarray(source.data)
-        if kept and result.flat[first] == values.flat[first] and np.array_equal(result[known], values[known]):
-            return kept
-    return {}
+def _is_a_mask(data) -> bool:
+    """Whether an image, or all images of a stack, hold only 1 and pixels
+    without a value, and at least one of these."""
+    gaps = False
+    for part in data:  # (a chunk or a layer: most are told by the first)
+        missing = np.isnan(part)
+        if not np.all(missing | (part == 1)):
+            return False
+        gaps = gaps or bool(missing.any())
+    return gaps
+
+
+def masks_with_unit(w1: ImageStack, w2: ImageStack) -> frozenset[str]:
+    """Which of w1 and w2 is a mask of 1 and NaN beside an image with a unit:
+    the unit it has is that of the counts it was made of, which Duplicate and
+    an overwritten wave keep."""
+    if not all(shared_value_attrs([image])[0] for image in (w1, w2)):
+        return frozenset()
+    return frozenset(name for name, image in (("w1", w1), ("w2", w2)) if _is_a_mask(image.data))
+
+
+def attrs_of_all_chunks(attrs: list[dict]) -> dict:
+    """The unit and quantity of a result by those of each of its chunks: what
+    all of them say. (w1/w2 of a dark chunk is 0, as w1 is there.)"""
+    return attrs[0] if all(one == attrs[0] for one in attrs) else {}
+
+
+def _attrs_of_a_mask(result: np.ndarray, expression: str, masks: frozenset[str], **images: ImageStack) -> dict:
+    """The unit and the quantity of the one of ``images`` whose values
+    ``result`` has wherever it has any, as ``where(w2 > 0.1, w1, nan)`` and
+    ``w1*w2`` with a mask of 1 and NaN do: an angle stays an angle, with
+    circular means and its place on the image. {} for the result of a
+    calculation. The numbers do not tell when both images have a unit and are
+    calculated with: degrees divided by 1 degree are no angle. Only one of
+    ``masks`` (:func:`masks_with_unit`) changes no unit by its own."""
+    used = _images_calculated_with(_image_expression(expression).body)
+    with_unit = [
+        (images[name], kept) for name in (used - masks or used) if (kept := shared_value_attrs([images[name]])[0])
+    ]
+    if len(with_unit) != 1:
+        return {}
+    [(image, kept)], known = with_unit, ~np.isnan(result)
+    first, values = int(known.argmax()), np.asarray(image.data)  # the first value tells most calculations
+    if known.any() and result.flat[first] != values.flat[first]:
+        return {}
+    return kept if np.array_equal(result[known], values[known]) else {}
 
 
 def calculate_image_expression_stack(
@@ -906,7 +967,10 @@ def calculate_image_expression_stack(
     *,
     expression: str,
     name: str = "image_calculation",
+    masks: frozenset[str] | None = None,
 ) -> ImageStack:
+    """``masks``: :func:`masks_with_unit` of the whole datasets, when w1 and
+    w2 are one chunk of them, where a mask can be 1 everywhere."""
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
     w2 = w2.along(w1, layers=True)
@@ -934,10 +998,22 @@ def calculate_image_expression_stack(
             axis: source.coords[axis].copy(deep=True)
             for axis in ("z", "y", "x")
         },
-        attrs=_attrs_of_a_mask(result, w1, w2),
+        attrs=_attrs_of_a_mask(result, expression, masks_with_unit(w1, w2) if masks is None else masks, w1=w1, w2=w2),
         name="image_calculation",
     )
     return ImageStack.from_xarray(data_array, name=name)
+
+
+def _mean_and_rounding(data, layers: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """The mean of these layers, and how much of it can be rounding: nothing
+    of one layer."""
+    total, size = (np.zeros(data.shape[1:], dtype=np.float64) for _ in range(2))
+    for layer in layers:
+        values = np.asarray(data[layer], dtype=np.float64)
+        total += values
+        size += np.abs(values)
+    count = len(layers)
+    return total / count, (count - 1) * np.finfo(np.float64).eps * size / count
 
 
 def calculate_averaged_xmcd(
@@ -958,15 +1034,11 @@ def calculate_averaged_xmcd(
     for index in (*first_indices, *second_indices):
         if index < 0 or index >= source.n_images:
             raise ValueError(f"Layer {index} is outside the source stack.")
-    first = np.mean(
-        np.asarray(source.data[first_indices], dtype=np.float64),
-        axis=0,
-    )
-    second = np.mean(
-        np.asarray(source.data[second_indices], dtype=np.float64),
-        axis=0,
-    )
+    first, first_rounding = _mean_and_rounding(source.data, first_indices)
+    second, second_rounding = _mean_and_rounding(source.data, second_indices)
     denominator = first + second
+    # What only rounding keeps from zero, in whatever order it was added up.
+    denominator[np.abs(denominator) <= first_rounding + second_rounding] = 0.0
     xmcd = np.full(first.shape, np.nan, dtype=np.float64)
     np.divide(
         first - second,
@@ -1551,6 +1623,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self._zero_size: tuple[float, float] = (0.0, 0.0)
         self._zero_problem = ""
         self._zero_left_out = 0  # pixels of the region that do not count
+        self._result_outside: np.ndarray | None = None  # _outside_w2 of the result
         self._zero_timer = QTimer(self)  # (while it is dragged, not for every pixel)
         self._zero_timer.setSingleShot(True)
         self._zero_timer.setInterval(30)
@@ -1813,15 +1886,19 @@ class InteractiveXMCDWindow(QMainWindow):
             dtype=np.float64,
         )
 
+    def _w2_onto_w1(self) -> np.ndarray:
+        """Where a pixel (x, y) of w2 goes on w1: the drift, then the warp."""
+        matrix = np.array(self._warp_matrix, dtype=np.float64)
+        matrix[:, 2] += matrix[:, :2] @ self._drift_yx[::-1]
+        return matrix
+
     def _resample_w2(self) -> None:
-        translated = self._translated_w2_image()
+        # Drift and warp in one step: what the drift moved over the border
+        # came back from the warp as a repeated edge.
         if self._no_warp(self._warp_matrix):
-            transformed = translated
+            transformed = self._translated_w2_image()
         else:
-            transformed = _warp_image_with_affine(
-                translated,
-                self._warp_matrix,
-            )
+            transformed = _warp_image_with_affine(self._w2_original.data[0], self._w2_onto_w1())
         self._w2_shifted = transformed[np.newaxis, :, :]
 
     def warp_state(self) -> dict:
@@ -1832,7 +1909,7 @@ class InteractiveXMCDWindow(QMainWindow):
             "enabled": not self._no_warp(matrix),
             "reference_points": None if reference is None else reference.tolist(),
             "current_points": None if current is None else current.tolist(),
-            "affine_matrix_xy": matrix.tolist(),
+            "affine_matrix_xy": matrix.tolist(),  # after the drift
         }
 
     @property
@@ -1965,10 +2042,9 @@ class InteractiveXMCDWindow(QMainWindow):
         if not any(self._drift_yx) and self._no_warp(self._warp_matrix):
             return None
         rows, columns = np.indices(shape, dtype=np.float64)
-        matrix = np.asarray(self._warp_matrix, dtype=np.float64)
+        matrix = self._w2_onto_w1()
         back = np.linalg.inv(matrix[:, :2])
         x, y = back @ np.stack([(columns - matrix[0, 2]).ravel(), (rows - matrix[1, 2]).ravel()])
-        x, y = x - self._drift_yx[1], y - self._drift_yx[0]
         near = 1e-6
         outside = (x < -near) | (x > shape[1] - 1 + near) | (y < -near) | (y > shape[0] - 1 + near)
         return outside.reshape(shape) if outside.any() else None
@@ -2163,19 +2239,25 @@ class InteractiveXMCDWindow(QMainWindow):
         self._resample_w2()
         self.recalculate()
 
-    def recalculate(self, *_args) -> None:
+    def _shifted_w2(self) -> ImageStack:
+        """w2 as it lies now, moved and warped."""
         shifted = self._w2_original.copy(deep=True)
         shifted.data_array.data = np.asarray(
             self._w2_shifted,
             dtype=np.float64,
         )
         shifted.data = np.asarray(shifted.data_array.data)
+        return shifted
+
+    def recalculate(self, *_args) -> None:
+        shifted = self._shifted_w2()
         self._find_zero_factor(shifted)
         self._sum_image = np.asarray(
             self._w1.data,
             dtype=np.float64,
         ) + self.factor * np.asarray(self._w2_shifted, dtype=np.float64)
         self._result = self._calculated_xmcd(shifted)
+        self._result_outside = self._outside_w2()
         self._show_result(reset_view=self.viewer.current_image is None)
         self._show_sum(reset_view=self.sum_viewer.current_image is None)
         self._show_warp_preview()
@@ -2265,6 +2347,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self._result = stack.copy(deep=True)
         self._result.name = "iXMCD"
         self._show_result()
+        self.update_stats()
 
     def show_roi(self, visible: bool) -> None:
         if visible and not self.viewer.has_roi():
@@ -2316,12 +2399,17 @@ class InteractiveXMCDWindow(QMainWindow):
             area_mask(self.viewer.selection_geometry(), stack.x_coords, stack.y_coords)
         ]
 
-    def _counted_of(self, result: ImageStack) -> np.ndarray:
-        """The same of a result, without the pixels that no pixel of w2 lies
-        on. (One that was cropped or turned by itself has others.)"""
-        values, outside = np.asarray(result.data[0], dtype=np.float64), self._outside_w2()
-        if outside is not None and self._lies_as_w1(result):
-            values = np.where(outside, np.nan, values)
+    def _counted_of(self, result: ImageStack, outside: np.ndarray | None) -> np.ndarray:
+        """The same of a result, without the pixels ``outside``, which no pixel
+        of w2 lay on when it was calculated. They go along where the axes of
+        the result were exchanged since, the one step that moves its pixels."""
+        values = np.asarray(result.data[0], dtype=np.float64)
+        if outside is not None:
+            left_out = ImageStack(outside[np.newaxis].astype(np.float64))
+            for record in history_in(result.data_array.attrs):
+                if record.get("operation") == "rotate_axes":
+                    left_out = rotate_axes(left_out, str(record["permutation"]))
+            values = np.where(left_out.data[0] > 0, np.nan, values)
         return self._counted(values, result)
 
     @staticmethod
@@ -2362,27 +2450,19 @@ class InteractiveXMCDWindow(QMainWindow):
             both &= ~outside
         w1 = self._counted(np.where(both, first, np.nan), self._w1)
         w2 = self.factor * self._counted(np.where(both, second, np.nan), self._w1)
-        xmcd = self._counted_of(self._result)
+        xmcd = self._counted_of(self._result, self._result_outside)
         w1_summary = self._summary(w1)
         w2_summary = self._summary(w2)
         xmcd_summary = self._summary(xmcd)
-        denominator = float(w2_summary["mean"])
-        ratio = (
-            float(w1_summary["mean"]) / denominator
-            if w1_summary["count"]
-            and w2_summary["count"]
-            and np.isfinite(denominator)
-            and denominator != 0.0
-            else np.nan
-        )
+        one, other = w1_summary["mean"], w2_summary["mean"]  # NaN without a pixel
         return {
             **self._statistics_scope(),
             "factor": self.factor,
             "w1": w1_summary,
             "w2_scaled": w2_summary,
-            "mean_ratio_w1_to_w2_scaled": ratio,
+            "mean_ratio_w1_to_w2_scaled": one / other if other else np.nan,
             "xmcd": xmcd_summary,
-            "xmcd_of_the_means": (ratio - 1.0) / (ratio + 1.0) if np.isfinite(ratio) and ratio != -1.0 else np.nan,
+            "xmcd_of_the_means": (one - other) / (one + other) if one + other else np.nan,
             "beyond_one": beyond_one(xmcd) if self.factor > 0 else 0,
         }
 
@@ -2725,6 +2805,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         w2_name: str,
         parent=None,
     ) -> None:
+        # The formulas calculated last, in vain when there is an error.
         self._expression_text = "w1-w2"
         self._second_expression_text = "w1+w2"
         self._last_formula_error = ""
@@ -2797,17 +2878,18 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         return self._expression_text
 
     def _expression_changed(self) -> None:
-        self._expression_text = self.expression
         self.recalculate()
 
     def calculated(self) -> bool:
         """Whether the image is the result of the formula in the field, for
         Save. One that was typed only (a click on Save leaves the field with
-        the keys on a Mac) is calculated first; where that is not possible,
-        the image is still that of the formula before."""
-        if self.expression != self._calculated_expression:
+        the keys on a Mac) is calculated first, and so is the second one;
+        where that is not possible, the image is still that of before."""
+        if self.expression != self._expression_text:
             self._expression_changed()
-        return self.expression == self._calculated_expression
+        elif self.second_expression != self._second_expression_text:
+            self._second_expression_changed()
+        return not self._last_formula_error
 
     @property
     def second_expression(self) -> str:
@@ -2816,14 +2898,14 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         return self._second_expression_text
 
     def _second_expression_changed(self) -> None:
-        self._second_expression_text = self.second_expression
-        self.recalculate()
+        self._calculate_second()  # the first result may have been worked on
+        self.update_stats()
 
     def _second_operation_toggled(self, visible: bool) -> None:
         enabled = bool(visible)
         self.edit_second_expression.setVisible(enabled)
         self.sum_viewer.setVisible(enabled or self._aligning)  # it shows w2 then
-        self.recalculate()
+        self._second_expression_changed()
 
     def _second_operation_enabled(self) -> bool:
         return (
@@ -2853,36 +2935,35 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         return result
 
     def recalculate(self, *_args) -> None:
-        shifted = self._w2_original.copy(deep=True)
-        shifted.data_array.data = np.asarray(
-            self._w2_shifted,
-            dtype=np.float64,
-        )
-        shifted.data = np.asarray(shifted.data_array.data)
+        self._expression_text = self.expression
         try:
-            self._result = self._calculate(shifted, self.expression, "iCalc")
+            self._result = self._calculate(self._shifted_w2(), self.expression, "iCalc")
+            self._result_outside = self._outside_w2()
             self._last_formula_error = ""
             self._calculated_expression = self.expression
         except ValueError as exc:
             self._last_formula_error = str(exc)
         self._show_result(reset_view=self.viewer.current_image is None)
-        if self._second_operation_enabled():
-            try:
-                self._second_result = self._calculate(shifted, self.second_expression, "iCalc2")
-                self._last_second_formula_error = ""
-                if not self._aligning:  # the right pane shows w2 then
-                    self._show_second_result(
-                        reset_view=self.sum_viewer.current_image is None
-                    )
-            except ValueError as exc:
-                self._last_second_formula_error = str(exc)
-        else:
-            self._last_second_formula_error = ""
+        self._calculate_second()
         self.update_stats()
         self.result_recalculated.emit(
             self.item_id,
             self._result.copy(deep=True),
         )
+
+    def _calculate_second(self) -> None:
+        self._second_expression_text, self._last_second_formula_error = self.second_expression, ""
+        if not self._second_operation_enabled():
+            return
+        try:
+            self._second_result = self._calculate(self._shifted_w2(), self.second_expression, "iCalc2")
+        except ValueError as exc:
+            self._last_second_formula_error = str(exc)
+            return
+        if not self._aligning:  # the right pane shows w2 then
+            self._show_second_result(
+                reset_view=self.sum_viewer.current_image is None
+            )
 
     def _show_second_result(self, *, reset_view: bool = False) -> None:
         if self._second_result is None:
@@ -2900,17 +2981,19 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         )
 
     def statistics(self) -> dict:
-        result = self._counted_of(self._result)
+        """Each with the formula it was made by. The second formula, when it
+        cannot be calculated, has none: the image shown is that of before."""
+        result = self._counted_of(self._result, self._result_outside)
         second_result = None
-        if self._second_operation_enabled() and self._second_result is not None:
-            second_result = self._summary(self._counted_of(self._second_result))
+        if self._second_operation_enabled() and not self._last_second_formula_error:
+            second_result = self._summary(self._counted_of(self._second_result, self._outside_w2()))
         return {
             **self._statistics_scope(),
-            "formula": self.expression,
+            "formula": self._calculated_expression,
             "drift_yx_px": self.drift_yx,
             "formula_error": self._last_formula_error,
             "result": self._summary(result),
-            "second_formula": self.second_expression,
+            "second_formula": self._second_expression_text,
             "second_formula_error": self._last_second_formula_error,
             "second_result": second_result,
         }

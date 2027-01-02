@@ -27,10 +27,12 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     apply_image_filter,
     average_stack,
+    rearrange_layers,
     remove_background_by_flattening,
 )
 from pyathina.models import ImageStack
-from pyathina.processing import available_worker_count
+from pyathina.processing import apply_shift, available_worker_count
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
 from tests import nexus_files
@@ -786,6 +788,144 @@ class MapsOfNumbersMovedTests(_Console, unittest.TestCase):
         self.line("r = Warp(img, [[1, 0, 0.5], [0, 1, 0]])")
         counts = self.data("img").astype(np.float64)
         np.testing.assert_allclose(self.data("r")[:, :, 1:], (counts[:, :, 1:] + counts[:, :, :-1]) / 2, rtol=1e-5)
+
+
+    def test_onto_another_image(self) -> None:
+        # A third class came between the two of the map, while the history said "nearest pixel".
+        pattern = 2.0 * (gaussian_filter(np.random.default_rng(42).normal(size=(128, 128)), 4) > -0.02)
+        onto = stack_of(moved(pattern, (0.4, 1.4), order=1, mode="nearest")[None], "ref")
+        for kind in (np.uint8, np.float64):
+            for order in (0, 1, 3):
+                with self.subTest(kind=kind, order=order):
+                    numbers = stack_of(pattern[None].astype(kind), "dom")
+                    numbers.data_array.attrs["DomainSegmentation"] = {"method": "threshold"}
+                    done = drift.corrected(numbers, reference=onto, interpolation_order=order)
+                    np.testing.assert_allclose(done.shifts, [[0.4, 1.4]], atol=0.05)
+                    np.testing.assert_array_equal(done.stack.data[0, :, 1:], pattern[:, :-1])
+                    saved = drift.saved_drift_in(done.stack.data_array.attrs, done.stack.data.shape)
+                    np.testing.assert_allclose(saved["shifts_yx"], done.shifts)
+                    self.assertEqual(saved[drift.MOVED_BY], [[[1.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]])
+
+
+class CopiedByWholePixelsTests(_Console, unittest.TestCase):
+    """A shift by whole pixels is a copy, and one to the nearest pixel is one by whole pixels."""
+
+    def test_a_partner_moves_as_far_to_the_nearest_pixels(self) -> None:
+        # Two shifts by 0.4 pixels left the one where it was, and moved its partner by one.
+        values = np.zeros((2, 12, 24))
+        values[:, 6, 10] = 1.0
+        self.experiment.add_stack(stack_of(values, "a"))
+        self.experiment.add_stack(stack_of(values, "b"))
+        for steps, place in (
+            ((0.4,), 10), ((0.4, 0.4), 10), ((0.6, 0.6), 12), ((-0.4, -0.4), 10), ((1, 1), 12), ((0.4, 0.4, 0.6), 11),
+            ((0.50000001,), 11), ((-0.49999999,), 10), ((10.5000001,), 21),
+        ):
+            with self.subTest(steps):
+                self.line("c = a.copy()")
+                for step in steps:
+                    self.assertEqual(self.line(f"c = Shift(c, 0, {step}, order=0)"), "")
+                self.assertEqual(self.line("d = ApplyDrift(b, c, order=0); e = ApplyDrift(b, d, order=0)"), "")
+                for name in "cde":
+                    self.assertEqual(int(np.argmax(self.data(name)[0, 6])), place, name)
+
+    def test_a_partner_of_a_drift_to_the_nearest_pixels(self) -> None:
+        values = frames(size=96)
+        for name in ("a", "b"):
+            self.experiment.add_stack(stack_of(values, name))
+        for options in ("region='all'", "method='Phase', step_by_step=True", "reference=a[0]"):
+            with self.subTest(options):
+                self.line(f"c = Drift(a, order=0, {options}); d = Shift(c, 0.4, 0.4, order=0); e = ApplyDrift(b, d, order=0)")
+                np.testing.assert_array_equal(self.data("e"), self.data("c"))
+
+    def saved(self, name: str) -> dict:
+        stack = self.console.find_wave(name).full_stack
+        return drift.saved_drift_in(stack.data_array.attrs, stack.data.shape)
+
+    def test_images_go_by_the_shifts_measured_on_their_map(self) -> None:
+        # Moved by the whole pixels of the map, they stood up to half a pixel beside their place.
+        true = np.array([(0, 0), (-1.45, 2.4), (-3.3, -0.45)])
+        pattern = gaussian_filter(np.random.default_rng(1).normal(size=(168, 168)), 5)
+        images = np.stack([moved(pattern / pattern.std(), -shift, order=3)[20:-20, 20:-20] for shift in true])
+        numbers = stack_of(np.where(images > 0, 2.0, 0.0), "map")
+        numbers.data_array.attrs["DomainSegmentation"] = {"method": "threshold"}
+        self.experiment.add_stack(numbers)
+        self.experiment.add_stack(stack_of(images, "images"))
+        for steps in (
+            "d = Drift(map, region='all')",
+            "d = Drift(map, region='all'); d = Drift(d, region='all')",  # the second finds the parts of a pixel left
+            "d = Drift(images, region='all', order=0)",
+            "d = Drift(images, region='all', order=0); d = Drift(d, region='all', order=0)",
+            "d = Drift(images, region='all', order=0); d = Drift(d, region='all', order=1)",
+            "d = Shift(images, 2, 1, order=0); d = Shift(d, -2, -1, order=0); d = Drift(d, region='all', order=0)",
+        ):
+            for order in (1, 3):
+                with self.subTest(steps, order=order):
+                    self.line(f"{steps}; e = ApplyDrift(images, d, order={order}); f = ApplyDrift(images, e, order={order})")
+                    np.testing.assert_allclose(self.saved("d")["shifts_yx"], true, atol=0.12)
+                    self.assertNotIn(drift.MOVED_BY, self.saved("e"))
+                    done = self.data("e")[:, 10:-10, 10:-10]
+                    self.assertLess(float((done - done[0]).std(axis=(1, 2)).max()), 0.03)  # (whole pixels: 0.09)
+                    np.testing.assert_array_equal(self.data("f"), self.data("e"))
+
+    def test_both_shifts_are_kept_on_the_way(self) -> None:
+        values = frames(size=64)
+        for name in ("a", "b"):
+            self.experiment.add_stack(stack_of(values, name))
+        shifts = "{1: (0.4, 1.6), 2: (-1.7, 0.3)}"
+        self.line(f"c = Shift(a, {shifts}, order=0)")
+        # By a stack moved to the nearest pixels too: it hands on both.
+        self.line("n = ApplyDrift(b, c, order=0); e = ApplyDrift(b, n, order=1); g = ApplyDrift(b, n, order=0)")
+        np.testing.assert_allclose(self.data("e")[1], apply_shift(values[1], (0.4, 1.6), order=1), atol=1e-4)
+        np.testing.assert_allclose(self.data("e")[2], apply_shift(values[2], (-1.7, 0.3), order=1), atol=1e-4)
+        np.testing.assert_array_equal(self.data("g"), self.data("c"))
+        # An interpolated step starts where the layers really lay, and then there is one shift again.
+        self.line("h = Shift(c, 0, 0.5, order=1)")
+        np.testing.assert_allclose(self.saved("h")["shifts_yx"][1:3], [(0, 2.5), (-2, 0.5)], atol=1e-6)
+        self.assertNotIn(drift.MOVED_BY, self.saved("h"))
+        # Undo, an experiment file, and layers in another order.
+        self.line("c = Shift(c, 0.6, 0.6, order=0)")
+        twice = self.saved("c")
+        self.line("Undo()")
+        self.assertNotEqual(self.saved("c"), twice)
+        before = self.saved("c")
+        path = self.folder / "kept.h5"
+        save_experiment_hdf5(self.experiment, path)
+        loaded = load_experiment_hdf5(path)
+        loaded = loaded[0] if isinstance(loaded, tuple) else loaded
+        stack = next(item.full_stack for item in loaded.items() if item.name == "c")
+        self.assertEqual(drift.saved_drift_in(stack.data_array.attrs, stack.data.shape), before)
+        turned = rearrange_layers(self.console.find_wave("c").full_stack.data_array.attrs, [2, 0, 1], n_images=len(values))
+        kept = drift.saved_drift_in(turned, (3, 64, 64))
+        self.assertEqual(kept[drift.MOVED_BY], [before[drift.MOVED_BY][index] for index in (2, 0, 1)])
+        # A file of an earlier version has the shifts alone: they are rounded where they are applied.
+        del self.console.find_wave("c").full_stack.data_array.attrs[drift.SAVED_DRIFT_CORRECTIONS_METADATA_KEY][drift.MOVED_BY]
+        self.assertEqual(self.line("o = ApplyDrift(b, c, order=0)"), "")
+        np.testing.assert_array_equal(self.data("o"), self.data("c"))
+
+    def test_counts_beyond_double_precision(self) -> None:
+        for start in (2**32, 2**53, 2**63):
+            counts = np.arange(48, dtype=np.uint64).reshape(2, 4, 6) + np.uint64(start)
+            self.experiment.add_stack(stack_of(counts, f"n{start}"))
+            for order in (0, 1, 3):
+                with self.subTest(start=start, order=order):
+                    self.assertEqual(self.line(f"c = Shift(n{start}, 1, -2, order={order}); d = ApplyDrift(n{start}, c, order={order})"), "")
+                    for name in "cd":
+                        self.assertEqual(self.data(name).dtype, np.uint64)
+                        np.testing.assert_array_equal(self.data(name)[:, 1:, :-2], counts[:, :-1, 2:])
+                        np.testing.assert_array_equal(self.data(name)[:, 0, -1], counts[:, 0, -1])  # the edge goes on
+
+    def test_a_peak_beside_a_missing_pixel(self) -> None:
+        # With the cubic spline the gap grew to 9 pixels, 25 on the way back, over the peak.
+        values = np.full((2, 15, 15), 10.0)
+        values[0, 7, 7], values[0, 7, 8] = np.nan, 100.0
+        self.experiment.add_stack(stack_of(values, "a"))
+        for order in (0, 1, 3):
+            with self.subTest(order):
+                self.line(f"c = Shift(a, 2, 1, order={order}); d = Shift(c, -2, -1, order={order}); e = ApplyDrift(a, c, order={order})")
+                np.testing.assert_array_equal(self.data("d"), values)
+                for name in "ce":
+                    self.assertEqual(np.argwhere(np.isnan(self.data(name))).tolist(), [[0, 9, 8]])
+                    self.assertEqual(self.data(name)[0, 9, 9], 100.0)
 
 
 if __name__ == "__main__":

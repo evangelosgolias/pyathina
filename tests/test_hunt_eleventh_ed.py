@@ -436,6 +436,54 @@ class SliceProfilePlaceTests(MainWindowTestCase):
         np.testing.assert_allclose([line["start"], line["end"]], line["points"])
         np.testing.assert_allclose(area["bounds"], [1.0, 702.0, 2.0, 4.0])
 
+    def test_a_new_scale_of_the_layers_takes_a_slice_viewer_profile_along(self) -> None:
+        """The layers got other energies, and the record of a line, a plane and
+        an area in the x-energy view kept the old ones: other layers."""
+        window = self.window
+
+        def by_dialog(item_id) -> None:
+            dialog = Mock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {"x": None, "y": None, "z": (700.0, 722.0)},
+                {"x": "x", "y": "y", "z": "energy"}, {"x": "", "y": "", "z": "eV"},
+            )
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
+                window.set_item_scaling(item_id)
+
+        def by_console(_item_id) -> None:
+            window._console_window().run_igor_command('SetScale/P z 700,2,"eV", by_console')
+            self.app.processEvents()
+
+        def by_calibration(item_id) -> None:
+            window._shift_dataset_energies(window.experiment.get(item_id), 2.0, {"id": "gold"}, undo=False)
+
+        for scale, last, height in ((by_dialog, 716.0, 8.0), (by_console, 716.0, 8.0), (by_calibration, 710.0, 4.0)):
+            with self.subTest(scale=scale.__name__):
+                array = ImageStack(np.zeros((12, 40, 60)), name="energies").data_array
+                array = array.assign_coords(z=("z", np.arange(700.0, 712.0), {"units": "eV"}))
+                item_id = window.add_stack_to_experiment(ImageStack.from_xarray(array, name=scale.__name__))
+                window._create_backup(item_id)
+                window.open_slice_viewer(item_id)
+                viewer = window.slice_viewer_windows[item_id]
+                before = {item.item_id for item in window.experiment.items()}
+                viewer.draw_line("y", (10.0, 702.0), (30.0, 708.0))
+                viewer.draw_area("y", (10.0, 702.0), (20.0, 4.0))
+                for key in ("line", "plane", "area"):
+                    viewer.save_profile(key)
+                saved = [item.item_id for item in window.experiment.items() if item.item_id not in before]
+                records = lambda: [get_analysis_metadata(window.experiment.get(one))["geometry"] for one in saved]
+                scale(item_id)
+                line, plane, area = records()
+                for record in (line, plane):
+                    np.testing.assert_allclose(record["points"], [[10.0, 704.0], [30.0, last]])
+                np.testing.assert_allclose(area["bounds"], [10.0, 704.0, 20.0, height])
+                window.restore_experiment_backup(item_id)
+                line, plane, area = records()
+                for record in (line, plane):
+                    np.testing.assert_allclose(record["points"], [[10.0, 702.0], [30.0, 708.0]])
+                np.testing.assert_allclose(area["bounds"], [10.0, 702.0, 20.0, 4.0])
+
 
 class EarlierExportTests(unittest.TestCase):
     """A CSV or text export that fails halfway leaves the earlier file, as the

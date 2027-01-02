@@ -153,6 +153,38 @@ class FitTests(unittest.TestCase):
         np.testing.assert_allclose(single.at(energies), values, rtol=1e-4)
         self.assertTrue(np.isnan(shifted.at([699.99, 708.21])).all())  # outside it stays
 
+    def test_a_missing_reading_is_no_straight_line(self) -> None:
+        # A line over a gap at the peak made two and a half times the thickness of it.
+        t1, t2 = np.full((2, 3), 12.0), np.full((2, 3), 4.0)
+        od = od_stack(t1, t2)
+        for gone in ([31], [30, 31, 32, 33], list(range(25, 45)), [3]):
+            with self.subTest(gone=gone):
+                values = R1.values.copy()
+                values[gone] = np.nan
+                holed = sf.Reference("FeO", E, values, kind="od1", shift=0.0)
+                np.testing.assert_array_equal(np.isnan(holed.at(E)), np.isnan(values))
+                # Between the readings beside the gap, whatever the steps of the stack.
+                between = holed.at([E[gone[0]] - 0.1, E[gone[-1]] + 0.1, E[gone[0] - 1], E[gone[-1] + 1]])
+                self.assertEqual(np.isnan(between).tolist(), [True, True, False, False])
+                fit = sf.fit_references(od, E, [holed, R2])
+                np.testing.assert_allclose(fit.maps[0], t1, atol=1e-8)
+                np.testing.assert_allclose(fit.maps[1], t2, atol=1e-8)
+                self.assertEqual(np.flatnonzero(~fit.used).tolist(), gone)
+                self.assertIn("FeO has no value at ", holed.missing_text("eV"))
+                # As it is kept with the maps, and given again.
+                record = holed.record()["spectrum"]
+                again = sf.Reference("FeO", record["energies"], np.array(record["values"], dtype=float), kind="od1")
+                np.testing.assert_array_equal(again.at(E), holed.at(E))
+        self.assertEqual(R1.missing_text("eV"), "")
+        # Read a second time at that energy, or missing beyond the ends: nothing is missing.
+        for energies, values in (([*E, 708.0], [*R1.values, np.nan]), ([*E, 730.0, 690.0], [*R1.values, np.nan, np.nan])):
+            whole = sf.Reference("FeO", energies, values, kind="od1")
+            self.assertEqual(whole.missing.size, 0)
+            np.testing.assert_array_equal(whole.at(E), R1.at(E))
+        shifted = sf.Reference("FeO", [700, 701, 702, 703], [1, np.nan, 2, 3], shift=0.5)
+        self.assertEqual(shifted.missing_text("eV"), "FeO has no value at 701.5 eV: left out of the fit.")
+        np.testing.assert_array_equal(np.isnan(shifted.at([700.5, 701, 702, 702.5, 703])), [False, True, True, False, False])
+
     def test_pixels_without_a_value(self) -> None:
         od = od_stack(np.full((2, 2), 10.0), np.full((2, 2), 4.0))
         od[3, 0, 1] = np.nan
@@ -241,6 +273,13 @@ class FileTests(unittest.TestCase):
                 energies, values = sf.read_reference_file(path)
                 np.testing.assert_array_equal(energies, [707.5, 708.0])
                 np.testing.assert_array_equal(values, [950.5, 1600.0])
+
+    def test_a_line_without_a_value_keeps_its_energy(self) -> None:
+        for text in ("700,5;1,0\n701,5;N/A\n702,5;3,0\n", "700.5,1.0\n701.5,\n702.5,3.0\n", "700.5 1.0\n701.5 nan\n702.5 3.0\n"):
+            with self.subTest(text=text):
+                energies, values = sf.read_reference_file(self.write(text))
+                np.testing.assert_array_equal(energies, [700.5, 701.5, 702.5])
+                np.testing.assert_array_equal(values, [1.0, np.nan, 3.0])
 
     def test_no_spectrum(self) -> None:
         with self.assertRaisesRegex(ValueError, "holds no spectrum"):

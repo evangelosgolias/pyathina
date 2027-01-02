@@ -153,7 +153,7 @@ _IGOR_OPERATIONS = (
             Entry("Concatenate", 'Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest',
                   "join waves; waves of one size become a new dimension unless /NP "
                   "(3D waves become the chunks of a 4D wave); images and the "
-                  "layers of 3D waves keep their z values (photon energies) when all have "
+                  "layers of 3D and 4D waves keep their z values (photon energies) when all have "
                   "the same unit; else z goes on with the step of the first wave", "Concatenate/O {"),
             Entry("SplitWave", 'SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave',
                   "new waves of the columns of a 2D wave, the layers of a 3D one or the chunks "
@@ -177,7 +177,7 @@ _IGOR_OPERATIONS = (
                   "binomial (num passes), boxcar /B, running median /M or Savitzky-Golay /S; "
                   "the whole wave as 1D unless /DIM"),
             Entry("Differentiate", "Differentiate [/DIM=d /METH=0|1|2 /EP=1 /P] wave [/X=xw] [/D=dest], …",
-                  "derivative along rows (central, forward or backward differences)"),
+                  "derivative along rows (central, forward or backward differences); NaN where X stays the same or turns back"),
             Entry("Integrate", "Integrate [/DIM=d /METH=0|1|2 /T /P] wave [/X=xw] [/D=dest], …",
                   "running integral (rectangles, /T trapezoids)"),
             Entry("Sort", "Sort [/R] key or {key1, key2}, wave, …", "sort waves by the key's values"),

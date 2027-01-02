@@ -94,7 +94,8 @@ Good to know
 * **Average** (right-click > **Plot Options**) draws the mean of the curves
   shown, at the same x: between the points of a curve with other ones, and
   only where every curve has a value. Of curves of angles it is the circular
-  mean: of 179° and −179° it is 180°.
+  mean: of 179° and −179° it is 180°. With **Power Spectrum (FFT)** it is the
+  mean of the spectra shown.
 * **Compare** overlays the same line of another dataset, on the layer of the
   same number; of a stack scanned in the opposite direction, on the layer of
   the same energy, as **XMC(L)D** pairs two stacks. The legend names the layer

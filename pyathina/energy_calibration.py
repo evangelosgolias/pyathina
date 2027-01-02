@@ -55,6 +55,12 @@ _PHOTON_WORDS = ("photon", "foton", "φωτονι", "hv", "hν")
 # "make" are none.
 _BINDING_NAME = re.compile(r"\b(?:BE|(?<!\.)B\. ?E|E_?[Bb]|E_?[Bb]ind?)\b")
 _KINETIC_NAME = re.compile(r"\b(?:KE|(?<!\.)K\. ?E|E_?[Kk]|E_?[Kk]in)\b")
+# A setting of the measurement in the name of an axis: "KE, hv = 1500 eV".
+_ONE_ENERGY = re.compile(
+    r"(?<![A-Za-z])(?:(?:photon|kinetic|binding)[ _]energy|h[vν]|[BK]E|E_?(?:B|K|kin|bin))"
+    r"(?:\s*=\s*[-−]?\d[\d.]*(?:\s*[mk]?eV\b)?|\s+[-−]?\d[\d.]*\s*[mk]?eV\b)",
+    re.IGNORECASE,
+)
 _FROM_FERMI_LEVEL = re.compile(r"\bE(?:nergy)?\s*[-\u2212\u2013]\s*E_?\{?[Ff]")
 
 
@@ -68,15 +74,20 @@ def without_accents(label: str) -> str:
 
 def energy_axis_kind(label: str) -> str | None:
     """The energies of an axis by its name: "binding", "kinetic", "xas"
-    (photon energy), or None when the name does not say."""
+    (photon energy), or None when the name does not say. Of two the one named
+    first: "BE at fixed hv"."""
     text = str(label or "")
+    text = _ONE_ENERGY.sub("", text).strip(" ,;:") or text
     folded = without_accents(text)
-    for kind, words in (("binding", _BINDING_WORDS), ("kinetic", _KINETIC_WORDS), ("xas", _PHOTON_WORDS)):
-        if any(word in folded for word in words):
-            return kind
-    if _BINDING_NAME.search(text):
-        return "binding"
-    return "kinetic" if _KINETIC_NAME.search(text) else None
+    places = [
+        (folded.find(word), kind)
+        for kind, words in (("binding", _BINDING_WORDS), ("kinetic", _KINETIC_WORDS), ("xas", _PHOTON_WORDS))
+        for word in words
+    ] + [
+        (found.start(), kind)
+        for kind, name in (("binding", _BINDING_NAME), ("kinetic", _KINETIC_NAME)) for found in name.finditer(text)
+    ]
+    return min((one for one in places if one[0] >= 0), default=(0, None))[1]
 
 
 def from_fermi_level(label: str) -> bool:

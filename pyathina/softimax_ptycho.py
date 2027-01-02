@@ -11,7 +11,8 @@ athina opens such a file as a transmission map: the total counts of each frame
 left out) at the point's measured position, interpolated linearly onto a
 regular grid. The grid's pixel is the mean spacing of the points,
 √(area of the scanned region / number of points); pixels outside the scanned
-region are NaN. The positions and counts of the points themselves are kept in
+region are NaN. A point without a position, a valid pixel or its whole frame
+is left out. The positions and counts of the points themselves are kept in
 the metadata.
 """
 
@@ -24,7 +25,9 @@ from typing import Any
 import h5py
 import numpy as np
 
-from pyathina.hdf5_parallel import unwritten_images
+from pyathina.formatting import in_units, no_unit
+from pyathina.hdf5_reading import files_not_there, h5_list, h5_units, h5_written
+from pyathina.nexus_reading import athina_unit
 
 # Frames summed at a time: bounds the memory a large scan needs.
 _FRAMES_PER_BLOCK = 32
@@ -76,18 +79,36 @@ class PtychoTransmission:
     count_time_s: float | None
     eiger_file: str
     entry: str
-    frames_unwritten: int = 0  # their counts are NaN
+    # Which points have no counts (NaN) or no position, and why; units not known.
+    left_out: str = ""
 
 
-def _first_float(group: h5py.Group, name: str) -> float | None:
+def _in_unit(values, node: h5py.Dataset, wanted: str, notes: list[str]):
+    """``values`` of ``node`` in ``wanted``, from the unit the file names."""
+    unit = athina_unit(h5_units(node))
+    converted = values if no_unit(unit) else in_units(values, unit, wanted)
+    if converted is not None:
+        return converted
+    notes.append(f"{node.name.rsplit('/', 1)[-1]} is in {unit}: taken as {wanted}")
+    return values
+
+
+def _first_float(group: h5py.Group, name: str, unit: str, notes: list[str]) -> float | None:
     if name not in group:
         return None
     try:
-        values = np.asarray(group[name][()], dtype=np.float64).ravel()
+        values, there = h5_list(group[name], np.float64)
     except (TypeError, ValueError):
         return None
-    finite = values[np.isfinite(values)]
-    return float(finite[0]) if finite.size else None
+    finite = values[there & np.isfinite(values)]
+    return float(_in_unit(finite[0], group[name], unit, notes)) if finite.size else None
+
+
+def _positions(entry: h5py.Group, axis: str, notes: list[str]) -> np.ndarray:
+    """The measured positions along ``axis`` in µm, NaN where none was written."""
+    node = entry[f"counter0/sample_{axis}_path"]
+    values, there = h5_list(node, np.float64)
+    return _in_unit(np.where(there, values, np.nan), node, "µm", notes)
 
 
 def read_ptycho_transmission(path: str | Path) -> PtychoTransmission:
@@ -114,8 +135,8 @@ def read_ptycho_transmission(path: str | Path) -> PtychoTransmission:
             ) from None
         if not isinstance(frames, h5py.Dataset) or frames.ndim != 3:
             raise ValueError(f"{path.name}: the Eiger frames are not a stack of images.")
-        x = np.asarray(entry["counter0/sample_x_path"][()], dtype=np.float64).ravel()
-        y = np.asarray(entry["counter0/sample_y_path"][()], dtype=np.float64).ravel()
+        notes: list[str] = []
+        x, y = (_positions(entry, axis, notes) for axis in "xy")
         count = int(frames.shape[0])
         if x.size != count or y.size != count:
             raise ValueError(
@@ -125,32 +146,49 @@ def read_ptycho_transmission(path: str | Path) -> PtychoTransmission:
         invalid = (
             np.iinfo(frames.dtype).max if np.issubdtype(frames.dtype, np.unsignedinteger) else None
         )
+        written = h5_written(frames)  # a scan that still runs, or was stopped
+        if written is not None and written.never.all():
+            raise ValueError(f"{path.name}: none of its {count} detector frames was written.")
         counts = np.empty(count, dtype=np.float64)
         for start in range(0, count, _FRAMES_PER_BLOCK):
             block = frames[start:start + _FRAMES_PER_BLOCK]
-            if invalid is not None:
-                block = np.where(block == invalid, 0, block)
-            counts[start:start + block.shape[0]] = block.sum(
-                axis=(1, 2), dtype=np.float64
-            )
-        unwritten = unwritten_images(frames)  # a scan that still runs, or was stopped
-        if unwritten is not None:
-            if unwritten.all():
-                raise ValueError(f"{path.name}: none of its {count} detector frames was written.")
-            counts[unwritten] = np.nan  # (they read as zero counts)
+            total = counts[start:start + block.shape[0]]
+            if invalid is None:
+                block.sum(axis=(1, 2), dtype=np.float64, out=total)
+                continue
+            bad = block == invalid
+            np.where(bad, 0, block).sum(axis=(1, 2), dtype=np.float64, out=total)
+            total[bad.all(axis=(1, 2))] = np.nan
+
+        def leave_out(points: np.ndarray, why: str) -> None:
+            if points.any():
+                notes.append(f"{np.count_nonzero(points)} of {count} {why}")
+
+        empty = np.isnan(counts)
+        if written is not None:
+            counts[~written.whole] = np.nan  # (HDF5 gives zero counts, or the like)
+            if never := np.count_nonzero(written.never):
+                notes.append(f"{count - never} of {count} frames are in the file (the others were never written)")
+            leave_out(written.some & written.gaps, "frames are left out: only a part of them was written")
+            if written.files:
+                leave_out(written.gone, f"frames are left out: {files_not_there(written.files)}")
+            empty &= written.whole
+        leave_out(empty, "frames are left out: they have no valid pixel")
+        leave_out(~(np.isfinite(x) & np.isfinite(y)) & np.isfinite(counts), "points are left out: they have no position")
         counter = entry["counter0"]
-        energy = _first_float(counter, "energy")
+        energy = _first_float(counter, "energy", "eV", notes)
         if energy is None and "instrument/monochromator" in entry:
-            energy = _first_float(entry["instrument/monochromator"], "energy")
+            energy = _first_float(entry["instrument/monochromator"], "energy", "eV", notes)
+        count_time = _first_float(counter, "count_time", "s", notes)
         return PtychoTransmission(
             x=x,
             y=y,
             counts=counts,
             energy_eV=energy,
-            count_time_s=_first_float(counter, "count_time"),
+            count_time_s=count_time,
             eiger_file=str(eiger_file),
             entry=entry_name,
-            frames_unwritten=0 if unwritten is None else int(unwritten.sum()),
+            left_out="; ".join(notes),
         )
 
 

@@ -113,7 +113,8 @@ chunks**.
 
 **Average chunks**, **Sum chunks**
    The mean or sum of all chunks, point by point, as a new stack
-   (``<name>_tavg``, ``<name>_tsum``).
+   (``<name>_tavg``, ``<name>_tsum``). The sum of maps of angles is no angle:
+   it has no unit, and later steps take its values as plain numbers.
 
 **t profile**
    The mean (or sum) of the selected region on the layer shown, for every

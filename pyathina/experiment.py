@@ -118,13 +118,14 @@ def moved_in_console(present: ImageStack, restored: ImageStack) -> bool:
 
 
 def joined_scales(scales: list[tuple]) -> list[tuple]:
-    """The changes of an image's x and y values that its saved profiles
-    followed, each (old, new) with (x values, y values), in fewer steps: one
+    """The changes of an image's axes that its saved profiles followed, each
+    (old, new) with (x values, y values, z values), in fewer steps: one
     that goes on where the one before ended is part of it, and there and back
     is none. (Rows taken out between two of them: those stay two.)"""
     joined: list[tuple] = []
     for old, new in scales:
-        if joined and all(map(np.array_equal, joined[-1][1], old)):
+        # (A file of athina 1.81.7 or older has no z values.)
+        if joined and len(joined[-1][1]) == len(old) and all(map(np.array_equal, joined[-1][1], old)):
             old = joined.pop()[0]
         if not all(map(np.array_equal, old, new)):
             joined.append((old, new))

@@ -37,6 +37,22 @@ class DummySurface:
 
 
 class ProfileSamplingTests(unittest.TestCase):
+    def test_a_profile_of_angles_does_not_know_how_the_image_is_stored(self) -> None:
+        # Halfway between two pixels the nearest was that of the higher
+        # number: another one with the columns, or the line, the other way.
+        angles = np.zeros((1, 64, 64))
+        angles[:, :, 7:] = 120.0
+        stack = ImageStack(angles, name="map").with_linear_axis_ranges(x_range=(0.0, 63.0), y_range=(0.0, 126.0))
+        stack.data_array.attrs["units"] = "deg"
+        for start, end in (((2.0, 4.0), (11.0, 10.0)), ((2.0, 2.0), (20.0, 23.0))):
+            line = sample_line_profile_from_points(stack, 0, start, end, width_px=1).profile
+            self.assertEqual(set(np.round(line, 9)), {0.0, 120.0})
+            for turned in (dict(x=slice(None, None, -1)), dict(y=slice(None, None, -1))):
+                other = ImageStack.from_xarray(stack.data_array.isel(turned), name="turned")
+                np.testing.assert_allclose(sample_line_profile_from_points(other, 0, start, end, width_px=1).profile, line)
+                np.testing.assert_allclose(sample_line_profile_from_points(other, 0, end, start, width_px=1).profile[::-1], line)
+            np.testing.assert_allclose(sample_line_profile_from_points(stack, 0, end, start, width_px=1).profile[::-1], line)
+
     def test_line_profile_sampling_accepts_profile_source_surface(self) -> None:
         stack = ImageStack(
             np.arange(25, dtype=np.float64).reshape(1, 5, 5),
@@ -126,6 +142,17 @@ class ProfileSamplingTests(unittest.TestCase):
             )
             stack = ImageStack.from_xarray(array, name="even")
             self.assertIsNone(stack.line_samples_px((0.0, y[0]), (2.0, y[-1])))
+
+    def test_an_infinite_pixel_does_not_make_numbers_of_angles(self) -> None:
+        # Between 179° and -179° the line went through 0°.
+        for turned in (0.0, 30.0):
+            for gap in (np.nan, np.inf, -np.inf):
+                angles = self._angles([turned + 170.0, turned + 179.0, turned - 179.0, turned - 170.0])
+                angles.data[0, 0, 5] = gap
+                with self.subTest(turned=turned, gap=gap):
+                    found = sample_line_profile_from_points(angles, 0, (0.0, 1.5), (4.0, 1.5), width_px=1)
+                    self.assertGreater(float(np.min(np.abs(found.profile - turned))), 178.0)
+                    self.assertEqual(found.angle_period, 360.0)
 
     @staticmethod
     def _angles(rows, units="deg", *, xmld=False) -> ImageStack:

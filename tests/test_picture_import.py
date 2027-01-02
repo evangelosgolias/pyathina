@@ -192,6 +192,32 @@ class PictureImportTests(unittest.TestCase):
         pictures[0].save(path, save_all=True, append_images=pictures[1:], duration=100)
         np.testing.assert_array_equal(load_stack_auto(path).data, np.stack(frames))
 
+    def test_a_damaged_png_is_refused(self) -> None:
+        """Its missing rows were 0, and nothing was said."""
+        rng = np.random.default_rng(1)
+        gray = rng.integers(1000, 60000, (60, 70), dtype=np.uint16)
+        color = rng.integers(1000, 60000, (60, 70, 3), dtype=np.uint16)
+        small = (gray >> 8).astype(np.uint8)
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            Image.fromarray(gray).save(folder / "gray16.png")
+            Image.fromarray(small).save(folder / "gray8.png")
+            Image.fromarray((color >> 8).astype(np.uint8)).save(folder / "color8.png")
+            cv2.imwrite(str(folder / "color16.png"), color)
+            frames = [Image.fromarray(np.roll(small, step, 0)) for step in range(3)]
+            frames[0].save(folder / "frames.png", save_all=True, append_images=frames[1:])
+            for path in sorted(folder.glob("*.png")):
+                whole = path.read_bytes()
+                load_stack_auto(path)
+                for part in (0.2, 0.5, 0.9):
+                    at = int(part * len(whole))
+                    other = bytes(value ^ 255 for value in whole[at : at + 4])
+                    for kind, damaged in (("changed", whole[:at] + other + whole[at + 4 :]), ("cut", whole[:at])):
+                        with self.subTest(path.name, part=part, kind=kind):
+                            path.write_bytes(damaged)
+                            with self.assertRaises((OSError, SyntaxError, ValueError)):
+                                load_stack_auto(path)
+
     def test_several_pictures_load_as_one_stack(self) -> None:
         paths = []
         for number in (10, 2, 1):

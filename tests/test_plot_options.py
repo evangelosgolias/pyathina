@@ -479,6 +479,30 @@ class AverageTests(GraphCase):
         (_count, line), = plot.avgCurves.values()
         np.testing.assert_allclose(line.getData()[1], np.log10(505.0))
 
+    def test_of_power_spectra(self) -> None:
+        # Of the mean of two waves half a period apart it was 0.
+        x = np.arange(128.0)
+        waves = [np.cos(2.0 * np.pi * x / 16.0 + phase) for phase in (0.0, np.pi)]
+        window, plot = self.averaged(*((x, one) for one in waves))
+        (_count, line), = plot.avgCurves.values()
+        for average_first in (True, False):
+            plot.ctrl.averageGroup.setChecked(average_first)
+            plot.ctrl.fftCheck.setChecked(True)
+            plot.ctrl.averageGroup.setChecked(True)
+            (_count, line), = plot.avgCurves.values()
+            frequency, drawn = line.getData()
+            np.testing.assert_allclose(frequency, window.curve.getData()[0])
+            np.testing.assert_allclose(drawn, window.curve.getData()[1], atol=1e-9)
+            self.assertAlmostEqual(float(drawn[8]), 0.5, 9)
+            np.testing.assert_allclose(self.average(plot)[1], 0.0, atol=1e-9)  # its numbers: of the curves
+            plot.ctrl.fftCheck.setChecked(False)
+            np.testing.assert_allclose(line.getData()[1], 0.0, atol=1e-9)
+        plot.ctrl.fftCheck.setChecked(True)
+        window.remove_dropped_profile(0)
+        window.add_dropped_profile("c", "w3", x, 3.0 * waves[0], unit="px", label="distance (px)")
+        (_count, line), = plot.avgCurves.values()
+        self.assertAlmostEqual(float(line.getData()[1][8]), 1.0, 9)
+
     def test_it_follows_the_curves(self) -> None:
         x = self.X
         window, plot = self.averaged((x, np.full(10, 10.0)), (x, np.full(10, 1000.0)))

@@ -52,7 +52,8 @@ without sample; ``I₀ from`` says where it comes from:
    both give energies in one unit (meV, eV and keV are converted), they must
    agree: an I₀ recorded the other way round is reversed, one at other energies
    is refused (off by half an energy step or more, at any energy: in fine steps
-   over an edge half a fine step). So is one of which an energy is missing, and an I₀ over binding energy for a stack over
+   over an edge half a fine step; layers closer than a monochromator can tell apart,
+   0.07 eV at 700 eV, among wider steps count as one energy measured again). So is one of which an energy is missing, and an I₀ over binding energy for a stack over
    kinetic energy, or the other way round.
 
 **Calculate OD** saves ``<name>_od``, with the same axes, and opens it. Where
@@ -134,7 +135,9 @@ References
    out. ``From ROI`` takes the OD spectrum of the ROI on the stack: draw it
    on an area of only one material. ``From Data Browser`` takes a saved
    spectrum (a 1D dataset, such as an OD spectrum); spectra dragged from the
-   Data Browser onto the list come in too. Tick the references to fit and
+   Data Browser onto the list come in too. Where a reference has no value at an energy
+   between its others (an empty cell, ``N/A``, or a layer without a value in the ROI) nothing is
+   filled in: that energy is left out of the fit, and the window says so. Tick the references to fit and
    double-click a name to change it: the maps take the names.
 ``Kind``
    ``OD of 1 nm``: the OD of 1 nm of the material; its map is the thickness

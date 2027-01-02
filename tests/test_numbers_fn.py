@@ -711,7 +711,7 @@ class AxisNumbers(unittest.TestCase):
         for coords in self.AXES[2:]:
             stack = image(np.zeros((1, 4, 6)), x=coords, y=y)
             start, stop = coords[1], coords[4]
-            columns, rows = stack.line_samples_px((start, 0.0), (stop, 3.0))
+            columns, rows = stack.line_samples_px((start, 0.0), (stop, 3.0))[:2]
             finest = np.abs(np.diff(coords)).min()  # 0.25
             count = math.ceil(math.hypot((stop - start) / finest, 3.0)) + 1
             self.assertEqual(columns.size, count)

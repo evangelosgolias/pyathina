@@ -11,6 +11,7 @@ from uuid import uuid4
 import numpy as np
 import xarray as xr
 
+from pyathina.complex_data import no_value, working_dtype
 from pyathina.experiment import ExperimentItem
 from pyathina.file_checks import path_note
 from pyathina.formatting import in_units, no_unit, one_unit_missing
@@ -138,18 +139,63 @@ def pixels_moved(experiment, source_id: str, before: dict, after: dict) -> None:
     _take_marks_off(experiment, source_id, before, moved, after)
 
 
+def undone_steps(old: list, new: list) -> range:
+    """The numbers of the steps of a history ``old`` that are not in ``new``."""
+    same = 0
+    while same < min(len(old), len(new)) and _step_of(old, same + 1) == _step_of(new, same + 1):
+        same += 1
+    return range(same + 1, len(old) + 1)
+
+
+def measured_after(metadata: dict, history: list, number: int) -> bool:
+    """Whether a saved profile (its analysis record) was measured after step
+    ``number`` of its image, by the times of both. (Until 1.81.7 Set dataset
+    scaling kept none: then by the steps that a Z profile keeps of its image.
+    Where neither tells, it is taken for measured before, as is usual.)"""
+    then, step = str(metadata.get("created_utc") or ""), str(history[number - 1].get("created_utc") or "")
+    if then and step:
+        return then > step
+    source = metadata.get("source")
+    steps = source.get("history") if isinstance(source, dict) else None
+    return isinstance(steps, (list, tuple)) and len(steps) >= number
+
+
 def moves_undone(experiment, source_id: str, before: dict, after: dict) -> None:
     """An image is as it was before some of its steps (Restore from backup,
     the console's Undo): when one of them moved the pixels, what was measured
     after it has no place on the image any more."""
-    old, new = history_in(before), history_in(after)
-    same = 0
-    while same < min(len(old), len(new)) and _step_of(old, same + 1) == _step_of(new, same + 1):
-        same += 1
-    steps = [number for number in range(same + 1, len(old) + 1) if old[number - 1].get(PIXELS_MOVED_KEY)]
+    old = history_in(before)
+    steps = [number for number in undone_steps(old, history_in(after)) if old[number - 1].get(PIXELS_MOVED_KEY)]
     if steps:
         # For good, unless that step comes back (a = b in Python, undone).
         _take_marks_off(experiment, source_id, before, {"step": 0, "since": _step_of(old, steps[-1])})
+
+
+def mark_lost_its_shape(item, image_attrs: dict, *, back: bool) -> None:
+    """The last step of an image changed the steps of its axes unevenly, and
+    the area or line of its saved profile ``item`` is not straight on them
+    any more (drawing.bends): its mark has no place on the image, until that
+    step is undone. ``back``: it was undone just now, and the profile was
+    measured after it."""
+    metadata = stored_analysis_metadata(item)
+    mark = metadata.get(ANALYSIS_ANNOTATION_KEY)
+    if not isinstance(mark, dict) or not mark_has_place(mark, image_attrs):
+        return
+    history = history_in(image_attrs)
+    moved = {"bent": True, **({"step": 0} if back or not history else _step_of(history, len(history)))}
+    turns = [number for number in range(1, len(history)) if history[number - 1].get(PIXELS_MOVED_KEY)]
+    if turns and not back:
+        moved["since"] = _step_of(history, turns[-1])  # as pixels_moved
+    data = item.profile if item.profile is not None else item.stack.data_array
+    data.attrs[ANALYSIS_METADATA_KEY] = {**metadata, ANALYSIS_ANNOTATION_KEY: {**mark, PIXELS_MOVED_KEY: moved}}
+
+
+def shape_is_lost(item, image_attrs: dict) -> bool:
+    """Whether the area or line of the saved profile ``item`` is not that of
+    the pixels it was measured on any more (mark_lost_its_shape)."""
+    mark = (stored_analysis_metadata(item) or {}).get(ANALYSIS_ANNOTATION_KEY)
+    moved = mark.get(PIXELS_MOVED_KEY) if isinstance(mark, dict) else None
+    return isinstance(moved, dict) and bool(moved.get("bent")) and not mark_has_place(mark, image_attrs)
 
 
 def _take_marks_off(experiment, source_id: str, before: dict, moved: dict, after: dict | None = None) -> None:
@@ -339,12 +385,11 @@ def area_statistic(values, statistic: str = "mean", *, period: float | None = No
     Z-profile and the 4D t-profile. NaN pixels are skipped (the empty
     corners of a rotated image, say: they made the Z-profile NaN on every
     layer); where none has a value the result is NaN. Real values are
-    summed in float64; complex values stay complex. With a ``period`` the
+    summed in float64, complex ones in complex128. With a ``period`` the
     values are angles, and the mean is the circular one, as Binning takes:
     3.09 and -3.09 rad average to 3.14, not to 0."""
     values = np.asarray(values)
-    if not np.iscomplexobj(values):
-        values = values.astype(np.float64, copy=False)
+    values = values.astype(working_dtype(values.dtype), copy=False)
     valid = ~np.isnan(values)
     count = valid.sum(axis=-1)
     if period is not None and str(statistic).casefold() != "sum":
@@ -367,7 +412,7 @@ def area_statistic(values, statistic: str = "mean", *, period: float | None = No
     total = np.where(valid, values, 0.0).sum(axis=-1)
     if str(statistic).casefold() != "sum":
         total = total / np.where(count > 0, count, 1)
-    return np.where(count > 0, total, np.nan)
+    return np.where(count > 0, total, no_value(values.dtype))
 
 
 def pixels_of_layers(data, mask) -> Iterator[np.ndarray]:

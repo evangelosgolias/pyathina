@@ -445,6 +445,14 @@ class WindowTests(MainWindowTestCase):
         value = self.move(fit_window, 4, 3)["value"]
         self.assertEqual((fit_window.row, fit_window.column), (4, 12))
         self.assertAlmostEqual(fit_window.fit.values["spin"], value, places=9)
+        # Cut there, it is found by its axes.
+        console.set_mode("python")
+        with console.around_line():
+            console.console.push("m_spin_eff = m_spin_eff[:, 2:9, 1:]")
+        self.app.processEvents()
+        value = self.move(fit_window, 2, 4)["value"]
+        self.assertEqual((fit_window.row, fit_window.column), (4, 10))
+        self.assertAlmostEqual(fit_window.fit.values["spin"], value, places=9)
         console.run_igor_command("Rotate 5, m_spin_eff")
         self.assertTrue(self._wait_until(lambda: not self.window.moment_fit_windows))
         self.assertIn("its image was changed", self.window.statusBar().currentMessage())

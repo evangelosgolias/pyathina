@@ -12,7 +12,7 @@ from pyathina.band_sharpen import METHODS, sharpen_stack
 from pyathina.band_sharpen_dialog import SUFFIX, SharpenDialog
 from pyathina import complex_data
 from pyathina.cursors import wait_cursor
-from pyathina.k_conversion import ENERGY_KINDS, convert
+from pyathina.k_conversion import ENERGY_KINDS, beyond_remark, convert, k_extent
 from pyathina.k_conversion_dialog import KConversionDialog
 from pyathina.models import ImageStack
 from pyathina.stack_display import StackDisplayWindow
@@ -53,14 +53,16 @@ class BandToolsMixin:
         remarks: list[str] = []
 
         def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
+            said: list[str] = []
             result = sharpen_stack(
                 stack, method, axes,
                 width=settings["width"], times=settings["times"],
-                factor=settings["factor"], negate=settings["negate"], remarks=remarks,
+                factor=settings["factor"], negate=settings["negate"], remarks=said,
                 progress=progress,
             )
-            if remarks:
-                details["remark"] = remarks[0]  # in the history too
+            if len(said) > len(remarks):  # (of 4D data, those of one chunk)
+                remarks[:] = said
+                details["remark"] = " ".join(remarks)  # in the history too
             return result
 
         details = {
@@ -77,7 +79,7 @@ class BandToolsMixin:
             self._run_on_shown_part(
                 item, display, run, title=title, suffix=SUFFIX[method],
                 kind="derivative", record="second_derivative", details=details,
-                note=lambda: f" ({remarks[0].rstrip('.')})" if remarks else "",
+                note=lambda: f" ({' '.join(remarks).rstrip('.')})" if remarks else "",
                 by_layer=True,
             )
             return
@@ -90,7 +92,7 @@ class BandToolsMixin:
             return
         finally:
             QApplication.restoreOverrideCursor()
-        said = f" {remarks[0]}" if remarks else ""
+        said = "".join(f" {remark}" for remark in remarks)
         if replaces:
             if not self._ensure_processing_backup(item, display):
                 return
@@ -152,6 +154,7 @@ class BandToolsMixin:
             try:
                 try:
                     result = convert(item.stack, settings)
+                    remark = beyond_remark(k_extent(item.stack, settings))
                 finally:  # (also when memory runs out)
                     QApplication.restoreOverrideCursor()
             except ValueError as exc:
@@ -190,8 +193,9 @@ class BandToolsMixin:
                 intensity="not rescaled (no Jacobian)",
                 source_shape=list(item.stack.data.shape),
                 result_shape=list(result.data.shape),
+                **({"remark": remark} if remark else {}),
             )
             saved = self._save_derived_image(result, name=f"{item.name}_k", kind="k map")
             self._mark_experiment_dirty("convert_angles_to_k")
-            self.statusBar().showMessage(f"Converted {item.name} to k as {saved.name}.")
+            self.statusBar().showMessage(f"Converted {item.name} to k as {saved.name}." + (f" {remark}." if remark else ""))
             return

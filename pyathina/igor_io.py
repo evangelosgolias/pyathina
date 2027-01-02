@@ -241,7 +241,8 @@ def _import_hdf5_dataset_group(
         dataset_path = f"{path}/{name}"
         if dataset_path not in contents.signals and (not _is_numeric_wave(obj) or not obj.size):
             continue
-        if h5_place(obj) in contents.first_places:
+        signal = contents.signals.get(dataset_path)
+        if signal in contents.first or signal is None and h5_place(obj) in contents.first_places:
             continue
         imported += _import_h5_dataset(contents, dataset_path, experiment, parent_id, source, name)
     return imported

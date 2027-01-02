@@ -28,6 +28,7 @@ from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.hdf5_profile_guess import guess_import_profile
 from pyathina.hdf5_reading import h5_get, h5_text, visit_h5_items
 from pyathina.igor_io import load_browsable_experiment
+from pyathina.image_operations import average_layers
 from pyathina.io import (
     IMPORT_NOTE_KEY,
     import_remarks,
@@ -154,6 +155,9 @@ class DefinitionTests(NexusFileCase):
         for beams, mono, expected in (
             ({"beam_pump": 1.55}, 640.0, 640.0), ({"beam_pump": 1.55}, None, None), ({"laser": 1.55}, 640.0, 640.0),
             ({"laser": 6.0}, None, 6.0), ({"pump": 1.55, "beam": 640.0}, None, 640.0),
+            ({"pump/beam": 1.55}, 640.0, 640.0), ({"beam_pump/optics/beam": 1.55}, None, None),
+            ({"laser/beam": 1.55}, 640.0, 640.0), ({"laser/beam": 6.0}, None, 6.0), ({"laser/beam_probe": 6.0}, 640.0, 6.0),
+            ({"pump_probe/beam": 640.0}, None, 640.0),
         ):
             with self.subTest(beams=beams, mono=mono):
                 h5, data = self.data_group(signal="counts")
@@ -859,6 +863,109 @@ class FormTests(NexusFileCase):
         [curve] = self.loaded()
         self.assertEqual((self.labels(curve), curve.size), (["point [index]"], 5))
         self.assertIn("/entry/data/energy was never written", import_remarks([curve]))
+
+    def test_a_factor_without_a_value_is_not_zero(self) -> None:
+        # Made before the scan and never written, it gave 0, and with it a spectrum of zeros.
+        def fill(field: str, what: str, state: str) -> None:
+            h5, data = self.data_group(signal="counts", axes=["energy"])
+            nx.field(data, "counts", np.arange(5.0) + 100, "A")
+            nx.field(data, "energy", np.arange(5.0) + 700, "eV")
+            if state == "a file gone":
+                data[f"{field}_{what}"] = h5py.ExternalLink("gone.h5", "/factor")
+            else:
+                made = data.create_dataset(f"{field}_{what}", (), "f8")
+                if state != "never written":
+                    made[()] = float(state)
+            h5.close()
+
+        for state, said in (("never written", "was never written"), ("a file gone", "is not there")):
+            for what in ("scaling_factor", "offset"):
+                with self.subTest(state=state, what=what):
+                    fill("counts", what, state)
+                    [curve] = self.loaded()
+                    self.assertEqual(curve.values.tolist(), [100.0, 101.0, 102.0, 103.0, 104.0])
+                    self.assertEqual(curve.attrs.get("units", ""), "")
+                    self.assertIn(f"the values are not scaled: counts_{what} {said}", import_remarks([curve]))
+                    fill("energy", what, state)
+                    [curve] = self.loaded()
+                    self.assertEqual((self.labels(curve), curve.size), (["point [index]"], 5))
+                    self.assertIn(f"/entry/data/energy: energy_{what} {said}", import_remarks([curve]))
+        fill("counts", "scaling_factor", "0")  # written, it is what the file says
+        [curve] = self.loaded()
+        self.assertEqual((curve.values.tolist(), curve.attrs["units"]), ([0.0] * 5, "A"))
+
+    def test_errors_shorter_than_their_signal_keep_its_energies(self) -> None:
+        # Of a scan that was stopped between the two: six energies for five errors
+        # were taken for the edges of bins, and every error was half a step off.
+        energy = np.arange(6.0) + 700
+        for counts, errors, edges in ((6, 5, 0), (5, 6, 0), (6, 4, 0), (6, 6, 0), (5, 5, 0), (6, 5, 1)):
+            with self.subTest(counts=counts, errors=errors, edges=edges):
+                longer = max(counts, errors)
+                h5, data = self.data_group(signal="counts", axes=["energy"])
+                nx.field(data, "counts", 100 + np.arange(float(counts)))
+                nx.field(data, "counts_errors", 1 + np.arange(float(errors)))
+                # (5 and 5 with six energies, and with one more than the longer: the edges.)
+                whole = np.arange(longer + 1.0) + 699.5 if edges else energy
+                nx.field(data, "energy", whole, "eV")
+                h5.close()
+                main, beside = self.loaded()
+                first = 700.5 if (counts, errors) == (5, 5) else 700.0
+                self.assertEqual(main.x.values.tolist(), [first + point for point in range(counts)])
+                self.assertEqual(beside.x.values.tolist(), [first + point for point in range(errors)])
+                said = f"counts has {counts} values and counts_errors {errors}, both are taken from the first on"
+                self.assertEqual(said in import_remarks([main, beside]), counts != errors)
+        # One error for all the points is not behind them.
+        for count in (5, 6):  # points, and the edges of bins
+            h5, data = self.data_group(signal="counts", axes=["energy"])
+            nx.field(data, "counts", 100 + np.arange(5.0))
+            nx.field(data, "counts_errors", [1.0])
+            nx.field(data, "energy", 700 + np.arange(float(count)), "eV")
+            h5.close()
+            [curve] = self.loaded()
+            self.assertEqual(curve.x[0], 700.0 if count == 5 else 700.5)
+            self.assertEqual(import_remarks([curve]), "")
+
+    def test_one_array_over_two_axes_is_two_spectra(self) -> None:
+        # Only the first was read; the others were "the same counts".
+        for how in ("binding", "scaled", "the same"):
+            with self.subTest(how=how):
+                h5, data = self.data_group(signal="counts", axes=["energy"])
+                nx.field(data, "counts", np.arange(5.0) + 100)
+                nx.field(data, "energy", np.arange(5.0) + 900, "eV")
+                second = nx.group(h5["entry"], "second", "NXdata", signal="counts", axes=["energy"])
+                second["counts"] = h5py.SoftLink("/entry/data/counts")
+                nx.field(second, "energy", 586.6 - np.arange(5.0) if how == "binding" else np.arange(5.0) + 900, "eV")
+                if how == "scaled":
+                    second["counts_scaling_factor"] = 2.0
+                h5.close()
+                curves = self.loaded()
+                found = [(float(curve.x[0]), float(curve.values[0])) for curve in curves]
+                other = {"binding": [(586.6, 100.0)], "scaled": [(900.0, 200.0)], "the same": []}[how]
+                self.assertEqual(found, [(900.0, 100.0), *other])
+
+    def test_the_unit_of_images_comes_along(self) -> None:
+        # Without it the mean of 0 and 2π rad was 3.14, not 0.
+        for value, unit, expected in (([0.0, 2 * np.pi], "rad", 0.0), ([0.0, 360.0], "deg", 0.0), ([1.0, 3.0], "V", 2.0)):
+            with self.subTest(unit=unit):
+                h5, data = self.data_group(signal="phase")
+                nx.field(data, "phase", np.ones((2, 4, 5)) * np.reshape(value, (2, 1, 1)), unit)
+                h5.close()
+                [stack] = self.loaded()
+                self.assertEqual(stack.data_array.attrs["units"], unit)
+                mean = average_layers(stack).data[0]
+                turn = {"rad": 2 * np.pi, "deg": 360.0}.get(unit, np.inf)
+                away = np.abs(mean - expected)
+                np.testing.assert_allclose(np.minimum(away, np.abs(turn - away)), 0, atol=1e-5)
+
+    def test_an_energy_that_was_never_written_is_not_zero(self) -> None:
+        h5, data = self.data_group(signal="counts")
+        nx.field(data, "counts", np.ones((3, 4, 5)))
+        mono = nx.group(nx.group(h5["entry"], "instrument", "NXinstrument"), "mono", "NXmonochromator")
+        mono.create_dataset("energy", (), "f8").attrs["units"] = "eV"
+        h5.close()
+        attrs = self.loaded()[0].data_array.attrs
+        self.assertIsNone(photon_energy_from_metadata(attrs, (0, 3)))
+        self.assertNotIn("/entry/instrument/mono/energy", attrs["h5_scalar_and_string_items"])
 
     def scan(self, *files: tuple[list[float], str], second: bool = False) -> list[Path]:
         """Files with a stack each, over these energies; ``second``: and with an image of a second detector."""

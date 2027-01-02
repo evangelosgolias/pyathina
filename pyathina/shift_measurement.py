@@ -1494,7 +1494,8 @@ def _against_what_stands_still(region: Region, moving: _Image, shift: np.ndarray
         for left in np.linspace(0, width - side, min(4, -(-width // side)))
     ]
     level = region.keep("level", lambda: _level(region.image, region.roi))
-    scale = level / _level(moving, region.roi) if level else 1.0
+    other = _level(moving, region.roi)
+    scale = level / other if level and other else 1.0  # (one that is dark in most places has no level)
     if not 0 < scale < np.inf:
         return None
     size = next_fast_len(side + 2 * _FAR, real=True)

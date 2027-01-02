@@ -40,6 +40,8 @@ EDGE_SETS = {
     "m45": {"label": "M₅, M₄ (3 : 2)", "names": ("M₅", "M₄"), "ratio": 1.5},
     "k": {"label": "One edge (K)", "names": ("Edge",), "ratio": 1.0},
 }
+# Energies no farther apart are one energy, written with another rounding.
+SAME_ENERGY = 1e-9
 _SIGMA_PER_FWHM = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
 # The core level of the two edges, and the elements whose L₂,₃ or M₄,₅ edges
 # show two white lines in the soft x-ray range (for guessing the edges). Not
@@ -146,20 +148,73 @@ def step_heights(steps: EdgeSteps, levels=None) -> list[float]:
     return [float(scale * weight) for weight in steps.weights()]
 
 
+def points_inside(steps: EdgeSteps, x) -> EdgeSteps:
+    """A copy of ``steps`` for spectra at the energies ``x`` (ascending). A
+    pre- or post-edge point that rounding alone puts beyond the last energy (a
+    change of unit: 737.1 eV, in keV) lies on it. ValueError when the points
+    are not in order, or outside."""
+    points = steps.points()
+    if points != sorted(points):
+        raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
+    low, high = float(x[0]), float(x[-1])
+    if not np.all(within(np.array([points[0], points[-1]]), low, high)):
+        raise ValueError("The pre- and post-edge points must lie inside the spectrum.")
+    steps = steps.copy()
+    steps.pre, steps.post = max(steps.pre, low), min(steps.post, high)
+    return steps
+
+
 # ------------------------------------------------------------------ levels
+def _near(x, at: float, half: float) -> np.ndarray:
+    """Which energies lie within ± ``half`` of ``at``, whatever their unit."""
+    return within(x, float(at) - abs(float(half)), float(at) + abs(float(half)))
+
+
 def point_level(x, y, at: float, half: float) -> float:
     """The mean of the data within ± ``half`` of ``at``; the data (a repeated
-    x: the mean of its values) interpolated there when no point is that close."""
+    x: the mean of its values) interpolated there when no point is that close.
+    Up to one step beyond their end, the data go on as they end. ValueError
+    when they end farther away: the value there, on a white line, passed for
+    the level."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     finite = np.isfinite(x) & np.isfinite(y)
     xs, ys = x[finite], y[finite]
     if xs.size == 0:
         raise ValueError("The spectrum has no finite points.")
-    near = np.abs(xs - float(at)) <= abs(float(half)) + 1e-12
+    near = _near(xs, at, half)
     if np.any(near):
         return float(np.mean(ys[near]))
+    low, high = float(xs.min()), float(xs.max())
+    if not within(np.float64(at), low - median_step(xs), high + median_step(xs)):
+        raise ValueError(f"The spectrum has values from {low:g} to {high:g} only: no level at {float(at):g}.")
     return float(np.interp(float(at), *_sorted(xs, ys)))
+
+
+def interpolation_weights(x, at: float) -> np.ndarray:
+    """Weights w with w @ y = the data interpolated at ``at`` (x ascending)."""
+    weights = np.zeros(x.size)
+    if at <= x[0]:
+        weights[0] = 1.0
+        return weights
+    if at >= x[-1]:
+        weights[-1] = 1.0
+        return weights
+    right = int(np.searchsorted(x, at))
+    left = right - 1
+    t = (at - x[left]) / (x[right] - x[left])
+    weights[left] = 1.0 - t
+    weights[right] = t
+    return weights
+
+
+def level_weights(x, at: float, half: float, times=1) -> np.ndarray:
+    """What each energy of ``x`` (ascending, each once) counts in
+    :func:`point_level`. ``times``: how many readings each is the mean of."""
+    near = _near(x, at, half)
+    if np.any(near):
+        return near * times / np.sum(near * times)
+    return interpolation_weights(x, float(at))
 
 
 def levels_from_data(x, y, steps: EdgeSteps) -> tuple[float, float]:
@@ -187,11 +242,14 @@ def normalize_by_points(x, y, steps: EdgeSteps) -> tuple[np.ndarray, dict]:
     normalized = (np.asarray(y, dtype=np.float64) - low) / jump
     from pyathina.sum_rules import noise_sigma  # here: it imports this module
 
-    near = [
-        max(1, int(np.count_nonzero(np.abs(np.asarray(x, dtype=np.float64) - at) <= steps.average + 1e-12)))
-        for at in (float(steps.pre), float(steps.post))
-    ]
-    error = noise_sigma(_sorted(x, y)[1]) * math.sqrt(1.0 / near[0] + 1.0 / near[1])
+    # The noise is that of the mean at each energy, so a reading counts as its
+    # share of that mean: counted one by one, nine at each energy made the
+    # error three times too small.
+    xs, ys = _sorted(x, y)
+    readings = np.asarray(x, dtype=np.float64)[np.isfinite(x) & np.isfinite(y)]
+    times = np.diff(_first_readings(np.sort(readings)), append=readings.size)
+    before, after = (level_weights(xs, at, steps.average, times) for at in (steps.pre, steps.post))
+    error = noise_sigma(ys) * float(np.linalg.norm(after - before))
     return normalized, {
         "method": "points",
         "pre_point": float(steps.pre),
@@ -271,18 +329,35 @@ def default_width(x) -> float:
     return max(4.0 * median_step(x), span / 40.0)
 
 
+def _first_readings(xs: np.ndarray) -> np.ndarray:
+    """Where in ``xs`` (ascending) each energy begins. Scans joined differ in
+    the last digit of an energy (:data:`SAME_ENERGY`; x in metres can have
+    steps as small as that: never more than a thousandth of a step)."""
+    if xs.size < 2:
+        return np.arange(xs.size)
+    same = min(SAME_ENERGY, 1e-3 * (xs[-1] - xs[0]) / xs.size)
+    return np.flatnonzero(np.append(True, np.diff(xs) > same))
+
+
+def each_energy_once(x, *curves) -> tuple[np.ndarray, ...]:
+    """``x`` ascending and the ``curves`` with it; a repeated x once, with the
+    mean of its values. (Slopes stay finite, and the readings count alike in an
+    integral: of three the trapezoids took the first and the last alone.)"""
+    order = np.argsort(x, kind="stable")
+    xs, *curves = (values[order] for values in (x, *curves))
+    start = _first_readings(xs)
+    if start.size < xs.size:
+        counts = np.diff(start, append=xs.size)
+        xs, curves = xs[start], [np.add.reduceat(values, start) / counts for values in curves]
+    return xs, *curves
+
+
 def _sorted(x, y) -> tuple[np.ndarray, np.ndarray]:
-    """The finite points in order of x; a repeated x once, with the mean
-    of its values (so that slopes stay finite)."""
+    """The finite points, :func:`each_energy_once`."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     keep = np.isfinite(x) & np.isfinite(y)
-    order = np.argsort(x[keep], kind="stable")
-    xs, ys = x[keep][order], y[keep][order]
-    if xs.size > 1 and np.any(np.diff(xs) == 0.0):
-        xs, start, counts = np.unique(xs, return_index=True, return_counts=True)
-        ys = np.add.reduceat(ys, start) / counts
-    return xs, ys
+    return each_energy_once(x[keep], y[keep])
 
 
 def _smooth(values: np.ndarray) -> np.ndarray:
@@ -595,9 +670,9 @@ def ordered(steps: EdgeSteps, gap: float) -> EdgeSteps:
 
 
 def white_line_split(x, y, steps: EdgeSteps) -> float | None:
-    """The minimum of the smoothed spectrum between the first white line
-    (the maximum after the first edge) and the second edge: where the L₃
-    integral ends."""
+    """The minimum of the smoothed spectrum between the first white line and
+    the second edge: where the L₃ integral ends. (The maximum, where the lines
+    are dips: transmitted intensities.)"""
     if len(steps.edges) < 2:
         return None
     xs, ys = _sorted(x, y)
@@ -608,11 +683,22 @@ def white_line_split(x, y, steps: EdgeSteps) -> float | None:
     after = (xs >= first) & (xs <= second)
     if np.count_nonzero(after) < 2:
         return 0.5 * (first + second)
-    peak = int(np.argmax(np.where(after, smooth, -np.inf)))
-    valley_range = (xs >= xs[peak]) & (xs <= second)
-    if not np.any(valley_range):
-        return 0.5 * (first + second)
-    return float(xs[int(np.argmin(np.where(valley_range, smooth, np.inf)))])
+    energies, between = xs[after], smooth[after]
+    middle = 0.5 * (first + second)
+    # Dips lie below a straight line across the first edge, from as far before
+    # it to the middle. (Short, because the background is curved over a scan.)
+    ends = max(first - (middle - first), float(xs[0])), middle
+    line = np.interp(energies, ends, np.interp(ends, xs, smooth))
+    if np.sum((between - line)[energies <= middle]) < -1e-9 * np.ptp(smooth):
+        between = -between
+    # Where it lies deepest below what it reached before: the highest point
+    # between the edges is on the rise of the second line when that is the
+    # stronger. Not in the first third, where a line of several peaks has gaps.
+    depth = np.maximum.accumulate(between) - between
+    depth[energies < first + (second - first) / 3.0] = 0.0
+    if not np.any(depth > 0.0):  # it only rises: no minimum
+        return middle
+    return float(energies[int(np.argmax(depth))])
 
 
 # ----------------------------------------------------------------- records

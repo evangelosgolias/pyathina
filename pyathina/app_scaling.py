@@ -9,14 +9,17 @@ from __future__ import annotations
 import numpy as np
 import xarray as xr
 
-from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata, pixels_moved
-from pyathina.drawing import coordinate_map, rescaled_drawing, rescaled_geometry
+from pyathina.analysis import (
+    ANALYSIS_METADATA_KEY, get_analysis_metadata, history_in, mark_lost_its_shape, measured_after, pixels_moved, undone_steps,
+)
+from pyathina.drawing import bends, coordinate_map, rescaled_drawing, rescaled_geometry
 from pyathina.experiment import DRAWING_KEY_KINDS, ExperimentItem, joined_scales, keep_drawing_keys
 from pyathina.image_frame import reversed_axes
 from pyathina.image_operations import append_operation_name
+from pyathina.layer_places import RESCALED_KEY, axis_values
 from pyathina.lineprofile import scale_still_holds
-from pyathina.measurement_marks import xy_units
-from pyathina.models import ImageStack
+from pyathina.measurement_marks import now_utc, xy_units
+from pyathina.models import ImageStack, layer_places
 from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.ui_features import run_dialog
 
@@ -65,18 +68,18 @@ class ScalingMixin:
                 ],
                 # Shown mirrored along these since.
                 reversed_axes=reversed_axes(item.full_stack, scaled_stack),
+                created_utc=now_utc(),  # (analysis.measured_after)
             )
             # The drawing and the marks stay on their pixels.
-            old_xy = self._stack_xy_values(item.full_stack)
-            new_xy = self._stack_xy_values(scaled_stack)
-            self._drawing_to_new_axes(item.item_id, scaled_stack, old_xy, new_xy)
+            old_axes, new_axes = map(self._stack_axes_values, (item.full_stack, scaled_stack))
+            self._drawing_to_new_axes(item.item_id, scaled_stack, old_axes, new_axes)
             item = self.experiment.update_stack(
                 item.item_id,
                 scaled_stack,
                 update_name=False,
                 whole=True,
             )
-            self._windows_to_new_axes(item, old_xy, new_xy)
+            self._windows_to_new_axes(item, old_axes[:2], new_axes[:2])
             self._forget_drawing_undo(item.item_id)
             # The open profiles follow when the Data Browser is refreshed.
         else:
@@ -131,28 +134,24 @@ class ScalingMixin:
             self._refresh_data_editor(item)
             self._refresh_profile_overviews({item.item_id})
         self._refresh_browser(select_id=item.item_id)
-        notes = "".join(map(self._unlike_curves_note, self._graphs_with_curves_of(item.item_id)))
+        notes = "" if item.full_stack is None else self._marks_off_note(item.item_id)
+        notes += "".join(map(self._unlike_curves_note, self._graphs_with_curves_of(item.item_id)))
         self.statusBar().showMessage(f"Updated scaling for {item.name}{notes}")
 
-    def _drawing_to_new_axes(self, item_id: str, stack: ImageStack, old_xy, new_xy) -> None:
-        """The x and y values of an image change from ``old_xy`` to
-        ``new_xy`` (same pixels): the drawing and the marks in ``stack``'s
+    def _drawing_to_new_axes(self, item_id: str, stack: ImageStack, old_axes, new_axes) -> None:
+        """The x, y and z values of an image change from ``old_axes`` to
+        ``new_axes`` (same pixels): the drawing and the marks in ``stack``'s
         metadata, and its saved profiles' geometry, stay on their pixels."""
         moved = rescaled_drawing(
             stack.data_array.attrs,
-            old_xy,
-            new_xy,
+            old_axes,
+            new_axes,
             xy_units(stack),
             xy_units(self.experiment.get(item_id).full_stack),  # (not replaced yet)
         )
         if moved is not None:
             stack.data_array.attrs = moved
-        self._rescale_saved_geometry(
-            item_id,
-            old_xy,
-            new_xy,
-            {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-        )
+        self._rescale_saved_geometry(item_id, old_axes, new_axes, stack)
 
     def _windows_to_new_axes(self, item: ExperimentItem, old_xy, new_xy) -> None:
         """After _drawing_to_new_axes, with the new stack stored: every
@@ -163,13 +162,21 @@ class ScalingMixin:
         # Before the windows ask for the anchor: an axis only turned round
         # looks like rows turned round to them, and they gave it up.
         self._rescale_manual_drift(item.item_id, old_xy, new_xy)
+        xps = self._xps_profile_window_for_source(item.item_id)
+        mode = xps.cmb_energy_mode.currentData() if xps is not None else None
+        # Before the energy per pixel along them is looked up on the new axes.
+        self._rescale_xps_scale(item.item_id, old_xy, new_xy)
         self._refresh_views_of_item(item)  # every window of the image
         self._profiles_to_new_axes(item.item_id, old_xy, new_xy)
         for window, area, old_units in zip(windows, zoomed, units):
             window.rescale_measurement(old_xy, new_xy, old_units)  # Measure too
             window.rescale_own_drawing(old_xy, new_xy, old_units)  # a second window's
             window.rescale_selections(old_xy, new_xy, area)
-        self._rescale_xps_scale(item.item_id, old_xy, new_xy)
+        if xps is not None and xps.cmb_energy_mode.currentData() != mode:
+            # Drawn with its line not yet on the new axes, it had binding
+            # energies far below 0 and went over to kinetic energy.
+            self._set_xps_energy_mode(xps, mode)
+            self._on_xps_energy_settings_changed(xps)
 
     def _profiles_to_new_axes(self, item_id: str, old_xy, new_xy) -> None:
         """The area or line that an open profile of the image was measured on
@@ -238,12 +245,18 @@ class ScalingMixin:
                     ]
                 )
 
-    def _rescale_saved_geometry(self, source_id: str, old_axes, new_axes, axis_units, *, stays=None) -> None:
-        """Set scaling of an image: its saved profiles keep where they were
-        measured on its pixels (their marks stay with the image). ``stays``
-        tells of a saved profile whether it keeps its numbers."""
-        if None in map(coordinate_map, old_axes, new_axes):
+    def _rescale_saved_geometry(
+        self, source_id: str, old_axes, new_axes, stack: ImageStack, *, stays=None, back: bool = False
+    ) -> None:
+        """Set scaling of an image, now ``stack``: its saved profiles keep
+        where they were measured on its pixels (their marks stay with the
+        image, or go off it when they would be bent). The axes: x and y, and z
+        where it can have changed. ``stays`` tells of a saved profile whether
+        it keeps its numbers; ``back``: a scale is undone (then
+        :meth:`_bent_marks_off` looks at the marks)."""
+        if None in map(coordinate_map, old_axes[:2], new_axes[:2]):
             return  # no profile can follow
+        axis_units = {axis: stack.axis_units(axis) for axis in "xy"}
         self.experiment.scales_followed.setdefault(str(source_id), []).append((old_axes, new_axes))
         for other in self.experiment.items():
             metadata = self._stored_analysis_metadata(other)
@@ -258,6 +271,8 @@ class ScalingMixin:
             )
             if geometry is not None:
                 self._store_analysis_metadata(other, {**metadata, "geometry": geometry})
+                if not back and bends(metadata["geometry"], old_axes, new_axes):
+                    mark_lost_its_shape(other, stack.data_array.attrs, back=False)
 
     def _saved_geometry_back(self, item: ExperimentItem, scales: list[tuple]) -> None:
         """An image is as it was before these ``scales`` (of
@@ -265,9 +280,28 @@ class ScalingMixin:
         profiles go back through them, whatever else was done in between.
         Its x and y values of now and then do not tell: cropped or turned
         too, they are other pixels'."""
-        units = {axis: item.full_stack.axis_units(axis) for axis in ("x", "y")}
         for old_axes, new_axes in reversed(joined_scales(scales)):
-            self._rescale_saved_geometry(item.item_id, new_axes, old_axes, units)
+            self._rescale_saved_geometry(item.item_id, new_axes, old_axes, item.full_stack, back=True)
+
+    def _bent_marks_off(self, item: ExperimentItem, before: list) -> None:
+        """Steps of an image were undone (its history ``before``), and the
+        places of its saved profiles went back with its axes. What was measured
+        on other x and y values than these may be bent on them: its mark goes
+        off, as in :meth:`_rescale_saved_geometry`."""
+        attrs = item.full_stack.data_array.attrs
+        here = dict(zip("xy", self._stack_xy_values(item.full_stack)))
+        undone = [
+            (number, before[number - 1][RESCALED_KEY]) for number in undone_steps(before, history_in(attrs))
+            if isinstance(before[number - 1].get(RESCALED_KEY), dict)
+        ]
+        for other in self._saved_analyses_for_source(item.item_id):
+            metadata = self._stored_analysis_metadata(other)
+            then = dict(here)
+            for number, changed in undone:
+                if measured_after(metadata, before, number):
+                    then.update({axis: axis_values(changed[axis][1]["axis"]) for axis in "xy" if axis in changed})
+            if bends(metadata.get("geometry"), tuple(here.values()), tuple(then.values())):
+                mark_lost_its_shape(other, attrs, back=True)
 
     @staticmethod
     def _axes_back(axes, scales: list[tuple]) -> tuple[np.ndarray, np.ndarray]:
@@ -290,6 +324,13 @@ class ScalingMixin:
         name = str(attrs.get("long_name") or attrs.get("standard_name") or axis)
         units = str(attrs.get("units") or "").strip()
         return f"{name} ({units})" if units and f"({units})" not in name else name
+
+    @staticmethod
+    def _stack_axes_values(stack: ImageStack) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The places of an image's pixels along x, y and z, as its windows
+        and its Slice viewer draw them."""
+        coords = stack.data_array.coords
+        return np.asarray(coords["x"].values), np.asarray(coords["y"].values), layer_places(stack.z_coords)
 
     @staticmethod
     def _stack_xy_values(stack: ImageStack) -> tuple[np.ndarray, np.ndarray]:

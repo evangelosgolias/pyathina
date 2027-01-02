@@ -20,6 +20,7 @@ import xarray as xr
 
 from pyathina import complex_data
 from pyathina.experiment import USER_NOTE_METADATA_KEY
+from pyathina.formatting import composed
 from pyathina.image_operations import (
     CHUNKS_METADATA_KEY,
     _join_recorded_values,
@@ -37,6 +38,7 @@ from pyathina.igor_runtime import (
     ListLit,
     OpCursor,
     Ref,
+    _real_only,
     _from_igor_array,
     _to_igor_array,
     cast_to,
@@ -488,8 +490,19 @@ def op_redimension(runtime, cursor, name) -> None:
                 result[region] = old[region]
         else:
             result = values
-        result = cast_to(result, dtype)
-        _store(runtime, item, resize_like(wave._own(), result))
+        own = wave._own()
+        data = resize_like(own, cast_to(result, dtype))
+        if reshape and own.sizes.get("z", 1) > 1 and own.sizes["z"] == data.sizes.get("z") and (
+            math.prod(values.shape[-2:]) != math.prod(result.shape[-2:])
+        ):
+            # As many layers, but of the pixels of others: what was recorded
+            # with each image (its energy, its exposure) is no layer's now.
+            data.attrs = rearrange_layers(own.attrs, None, n_images=own.sizes["z"])
+            runtime.write(
+                f"  note: the layers of '{item.name}' have pixels of other layers now: what was recorded with each "
+                "is taken off; z is as it was"
+            )
+        _store(runtime, item, data)
 
 
 @operation("SetScale", summary='SetScale [/I/P] x|y|z|d, num1, num2 [, "units"], wave, …')
@@ -687,6 +700,8 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
     value = flags.number("V", 0.0)
     if math.isnan(start) or math.isnan(count):  # (INF: to the end)
         raise IgorError(f"{cursor.name}: the point and the number of points must be numbers, not NaN")
+    if count < 1:  # none: the waves stay as they are, with all that is known of their layers
+        return
     for item in items:
         wave = runtime.read(item)
         dims = dims_of(wave)
@@ -697,11 +712,11 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
             values = values[..., np.newaxis]
         size = values.shape[dim]
         first = int(min(max(start, 0), size))
-        number = max(count, 0)
+        number = count
         order = None
         if delete:
             number = int(min(number, size))
-            if first >= size or number == 0:
+            if first >= size:
                 continue
             places = order = [index for index in range(size) if not first <= index < first + number]
             values = np.delete(values, np.arange(first, min(first + number, size)), axis=dim)
@@ -736,6 +751,12 @@ def op_deletepoints(runtime, cursor, name) -> None:
     _insert_or_delete(runtime, cursor, delete=True)
 
 
+def _times_as_layers(data: xr.DataArray, wave) -> int:
+    """How often the layers of ``wave`` are layers of the joined ``data``: once,
+    but once for each chunk where the chunks of a 4D wave follow as layers."""
+    return 1 if "t" in data.dims else wave._own().sizes.get("t", 1)
+
+
 def _own_layer_values(data: xr.DataArray, waves) -> xr.DataArray:
     """``data``, the ``waves`` joined along the layers: every layer with the
     z value (the photon energy) it had, when all waves have the same units.
@@ -745,7 +766,9 @@ def _own_layer_values(data: xr.DataArray, waves) -> xr.DataArray:
     z = [wave._own().coords["z"] for wave in waves]
     units = {str(coord.attrs.get("units", "")).strip() for coord in z}
     if len(units) == 1 and not units & {"", "index"}:
-        return _set_coords(data, "z", np.concatenate([coord.values for coord in z]))
+        return _set_coords(data, "z", np.concatenate(
+            [np.tile(coord.values, _times_as_layers(data, wave)) for coord, wave in zip(z, waves)]
+        ))
     if all(dims_of(wave).ndims == 2 for wave in waves):
         return _set_coords(data, "z", np.arange(len(waves)), "" if len(units) > 1 else None)
     return data
@@ -812,9 +835,11 @@ def op_concatenate(runtime, cursor, name) -> None:
         raise IgorError("Concatenate: the result would have more than four dimensions")
     template = waves[0].xr
     data = _with_values(template, result)
-    if dim == 2 and all(wave.ndim == 3 for wave in waves):
+    if dim == 2 and all(wave.ndim >= 3 for wave in waves):  # (the chunks of 4D data share their layers' values)
         data = _own_layer_values(data, waves)
-        _own_recorded_values(data, [runtime.item_of(wave).stack for wave in waves])
+        _own_recorded_values(
+            data, [runtime.item_of(wave).stack for wave in waves for _chunk in range(_times_as_layers(data, wave))]
+        )
     elif dim == 3:
         data.attrs = deepcopy(data.attrs)
         keep_shared_layer_values(data.attrs, [wave._own().attrs for wave in waves[1:]], data.sizes["z"])
@@ -823,6 +848,19 @@ def op_concatenate(runtime, cursor, name) -> None:
         for item in {item.item_id: item for item in sources}.values():  # (given twice: killed once)
             removed = runtime.session.remove(item)
             runtime.console._transaction.append(("remove", removed))
+
+
+def _sorted_order(runtime, name: str, keys, falling: bool) -> np.ndarray:
+    """The points of the ``keys`` (waves) in the order of their values, the
+    first key before the next. Whole numbers are compared as they are: as
+    double precision, times in ns were all the same."""
+    values = [np.asarray(runtime.read(key).values).ravel() for key in keys]
+    if any(one.size != values[0].size for one in values):
+        raise IgorError(f"{name}: the key waves must have the same length")
+    if any(np.iscomplexobj(one) for one in values):
+        raise _real_only(name)
+    order = np.lexsort(tuple(reversed(values)))
+    return order[::-1] if falling else order
 
 
 @operation("Sort", summary="Sort [/R/A] key or {key1, key2}, wave, …")
@@ -837,20 +875,14 @@ def op_sort(runtime, cursor, name) -> None:
     cursor.expect(",")
     items = cursor.waves()
     cursor.end()
-    key_values = [np.asarray(runtime.read(k).values, dtype=np.float64).ravel() for k in keys]
-    length = key_values[0].size
-    if any(k.size != length for k in key_values):
-        raise IgorError("Sort: the key waves must have the same length")
-    order = np.lexsort(tuple(reversed(key_values)))
-    if "R" in flags:
-        order = order[::-1]
+    order = _sorted_order(runtime, "Sort", keys, "R" in flags)
     for item in items:
         wave = runtime.read(item)
         values = np.asarray(wave.values)
         dims = dims_of(wave)
         igor = _to_igor_array(values, dims)
-        if igor.shape[0] != length:
-            raise IgorError(f"Sort: '{item.name}' has {igor.shape[0]} rows, the key {length}")
+        if igor.shape[0] != order.size:
+            raise IgorError(f"Sort: '{item.name}' has {igor.shape[0]} rows, the key {order.size}")
         _store(
             runtime, item, _with_values(wave._own(), igor[order]),
             pixels_moved=not np.array_equal(order, np.arange(order.size)),
@@ -1019,6 +1051,8 @@ def op_splitwave(runtime, cursor, name) -> None:
         names = [f"{base}{index}" for index in range(count)]
     else:
         raise IgorError("SplitWave: name the new waves with /N=baseName or /NAME=\"a;b;…\"")
+    if len({composed(wave_name).casefold() for wave_name in names}) < count:
+        raise IgorError("SplitWave: /NAME has one name twice: each new wave needs its own")
     folder = runtime.current_folder()
     target = flags.string("DDF")
     if target is not None:
@@ -1135,6 +1169,13 @@ def op_differentiate(runtime, cursor, name) -> None:
             raise IgorError(f"{name.capitalize()}: '{item.name}' has no dimension {dim}")
         xs = _x_axis(dims, dim, runtime.read(xitem) if xitem else None, "P" in flags)
         axis = dims.axes[dim] if dim >= 0 else 0
+        # No slope where X does not go on: over a step of 0, and at a turn,
+        # between two points on the same side of it.
+        way = np.sign(np.diff(xs))
+        if method:
+            none = np.r_[way, way[-1:]] == 0 if method == 1 else np.r_[way[:1], way] == 0
+        else:
+            none = np.r_[way[:1], way] * np.r_[way, way[-1:]] <= 0
 
         def derivative(values):
             y = np.moveaxis(values, axis, -1)
@@ -1147,6 +1188,7 @@ def op_differentiate(runtime, cursor, name) -> None:
                     d = np.concatenate([d, edge] if method == 1 else [edge, d], axis=-1)
                 else:
                     d = np.gradient(y, xs, axis=-1, edge_order=1)
+            d[..., none] = np.nan
             return np.moveaxis(d, -1, axis)
 
         result = _by_part(derivative, data.values, whole=dim < 0)
@@ -1156,6 +1198,12 @@ def op_differentiate(runtime, cursor, name) -> None:
             drop = {0: [0, -1], 1: [-1], 2: [0]}[method]
             keep = np.delete(np.arange(dims.sizes[dim]), [d % dims.sizes[dim] for d in drop])
             new = new.isel({dims.name(dim): keep})
+            none = none[keep]
+        if none.any():
+            runtime.write(
+                f"  note: no derivative (NaN) at {none.sum()} of the {none.size} X values of '{item.name}': X stays the same or "
+                "turns back there. Divide the scan at its turns, or average the readings at one X, first"
+            )
         _write_result(runtime, cursor, item, dest, new)
 
 
@@ -2487,10 +2535,7 @@ def op_makeindex(runtime, cursor, name) -> None:
     cursor.expect(",")
     folder, index_name = cursor.target()
     cursor.end()
-    key_values = [np.asarray(runtime.read(k).values, dtype=np.float64).ravel() for k in keys]
-    order = np.lexsort(tuple(reversed(key_values)))
-    if "R" in flags:
-        order = order[::-1]
+    order = _sorted_order(runtime, "MakeIndex", keys, "R" in flags)
     # Single precision holds the point numbers of up to 2^24 points, a double
     # index wave more: rounded ones repeated some points and left out others.
     dtype = np.dtype(np.float32 if order.size <= 2**24 else np.float64)

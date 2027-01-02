@@ -117,6 +117,35 @@ class FitMapTests(unittest.TestCase):
         stack = stack_of(two_peaks("linear"), [{"heights": (100, 60)}, {"heights": (50, 20), "offset": 40}])
         self.compare_with_window_fits(model, stack, fm.FitMapOptions(leave_out=0.0), places=5)
 
+    def test_a_mean_of_changing_camera_pixels_is_told(self) -> None:
+        # Dark pixels missing near 14 raise the mean there: a line that none of the pixels has.
+        model = two_peaks()
+        spectrum = stack_of(model, [{"heights": (100.0, 0.0)}], noise=0.0)
+        stack = np.concatenate([spectrum, spectrum + 300.0], axis=1).repeat(2, axis=2)
+        options = fm.FitMapOptions(binning=2)
+        self.assertEqual(fm.fit_maps(model, X, stack, options).remarks(), [])
+        stack[np.abs(X - 14.0) < 0.6, 0, 0] = np.nan
+        maps = fm.fit_maps(model, X, stack, options)
+        self.assertGreater(maps.maps["C2 area"][0, 0], 10.0)
+        self.assertEqual(maps.changing, 1)
+        self.assertIn("not of the same camera pixels", maps.remarks()[0])
+        stack[:, 0, 0] = np.nan  # never there: nothing changes
+        self.assertEqual(fm.fit_maps(model, X, stack, options).changing, 0)
+
+    def test_a_pixel_without_a_level_for_the_edge_steps(self) -> None:
+        model = pf.FitModel(components=[gaussian_component("L3", 12.0, 3.0)], background="edge_steps")
+        model.fit_range = (8.0, 16.0)
+        model.edge_steps = xe.EdgeSteps(pre=5.0, edges=(11.5,), post=20.0, edge_set="k")
+        y = xe.edge_step_curve(X, model.edge_steps, (1.0, 2.0)) + 3.0 * pf.gaussian(X, 12.0, 1.0, 1.3)
+        stack = np.repeat(y[:, None, None], 3, axis=2)
+        stack[X > 18.0, 0, 1] = np.nan  # not in the fit range, but the post-edge level is
+        for free in (False, True):
+            maps = fm.fit_maps(model, X, stack, fm.FitMapOptions(positions=free))
+            area = maps.maps["L3 area"][0]
+            np.testing.assert_allclose(area[[0, 2]], 3.0 * 1.3 * np.sqrt(np.pi / np.log(2.0)) / 2.0, rtol=1e-3)
+            self.assertTrue(np.isnan(area[1]))
+            self.assertEqual(maps.failed, 1)
+
     def test_edge_steps_through_each_pixels_levels(self) -> None:
         model = pf.FitModel(components=[gaussian_component("L3", 12.0, 3.0)], background="edge_steps")
         model.binding_energy = False

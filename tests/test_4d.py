@@ -32,6 +32,7 @@ from pyathina.experiment import Experiment
 from pyathina.hdf5_parallel import read_array, write_compressed
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
+    bin_stack,
     layer_images,
     layer_labels,
     reverse_stack,
@@ -534,6 +535,29 @@ class ChunkOperationTests(unittest.TestCase):
         one_layer = ImageStack(hyper(nz=1)[:, :1])
         self.assertEqual(chunks.swap_z_and_t(ImageStack(hyper()[:, :1])).axes, ("z", "y", "x"))
         del one_layer
+
+    def test_a_sum_of_angles_is_plain_numbers(self) -> None:
+        # It kept its degrees: binning 10 and 340 gave -5 (355), the sum over a region 175.
+        angles = np.broadcast_to(np.array([5.0, 170.0])[:, None, None], (2, 2, 2, 2))
+        region = np.array([[True, True], [False, False]])
+        for units, scale, kept in (
+            ("deg", 1.0, False), ("rad", np.pi / 180, False), ("°", 1.0, False), ("counts", 1.0, True), ("", 1.0, True),
+        ):
+            with self.subTest(units=units):
+                stack = ImageStack(scale * angles)
+                stack.data_array.attrs.update(units=units, quantity="XMLD angle", long_name="XMLD angle")
+                total = chunks.reduce_chunks(stack, "sum")
+                np.testing.assert_allclose(total.data[:, 0, 0], [10.0 * scale, 340.0 * scale])
+                attrs = total.data_array.attrs
+                self.assertEqual(attrs["units"], units if kept else "")
+                self.assertEqual(attrs.get("quantity"), "XMLD angle" if kept else None)
+                self.assertEqual(attrs["long_name"], "XMLD angle" if kept else "sum")
+                of_region = chunks.tz_map(stack, region, "sum")
+                np.testing.assert_allclose(bin_stack(total, (2, 1, 1), source_name="Fe").data, 175.0 * scale)
+                np.testing.assert_allclose(bin_stack(of_region, (1, 1, 2), source_name="Fe").data, 175.0 * scale)
+                # The mean is still one of directions, and the dataset as it was.
+                self.assertEqual(chunks.reduce_chunks(stack, "mean").data_array.attrs["units"], units)
+                self.assertEqual(stack.data_array.attrs["units"], units)
 
     def test_no_layer_of_4d_data_has_another_stacks_names(self) -> None:
         # The metadata of 4D data is that of the first stack combined: every

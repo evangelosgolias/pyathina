@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from dataclasses import replace
 from functools import partial
 
@@ -19,15 +20,26 @@ from PyQt6.QtCore import QPointF
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.analysis import (
+    IMAGE_OPERATIONS_METADATA_KEY,
     analysis_metadata,
+    history_in,
     line_profile_data_array,
     line_roi_metadata,
     missing_place_unit,
+    moves_of,
     points_in_units,
 )
+from pyathina.console_lines import command_of, moves_pixels
 from pyathina.drawing import coordinate_map
 from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY, ExperimentItem
-from pyathina.image_operations import recorded_layer_values
+from pyathina.history_macro import MOVED_LAYERS
+from pyathina.image_operations import (
+    ENERGY_PER_PIXEL_METADATA_NAMES,
+    PHOTON_ENERGY_NAMES,
+    START_VOLTAGE_NAMES,
+    WORK_FUNCTION_METADATA_NAMES,
+    recorded_layer_values,
+)
 from pyathina.models import ev_in, is_uneven, recorded_ev_in
 from pyathina.point_trace import point_on_line
 from pyathina.profile_sampling import (
@@ -40,69 +52,115 @@ from pyathina.profile_sampling import (
 from pyathina.qt_signals import signals_blocked
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.xpsprofile import (
-    DEFAULT_XPS_ENERGY_PER_PIXEL,
-    DEFAULT_XPS_WORK_FUNCTION,
-    PHOTON_ENERGY_NAMES,
-    START_VOLTAGE_NAMES,
-    WORK_FUNCTION_METADATA_NAMES,
+    XPS_DEFAULTS,
+    RecordedNumbers,
     XPSProfileWindow,
     XPSScale,
     energy_per_pixel_from_metadata,
     metadata_number,
     photon_energy_from_metadata,
+    pixel_shape_from_metadata,
     start_voltage_from_metadata,
     xps_axis_label,
 )
 
 XPS_MIN_BINDING_ENERGY_EV = -10.0
 PIXELS_NOT_KNOWN = " as saved, since the image of the saved parameters is not known"
-# What an XPS profile window has until the image records others.
-XPS_DEFAULTS = {
-    "energy_per_pixel": DEFAULT_XPS_ENERGY_PER_PIXEL, "work_function": DEFAULT_XPS_WORK_FUNCTION,
-}
-# The numbers of its energy scale, and the names an image can record them under
-# (the start voltage and the photon energy are looked up in their own way).
+# The numbers of its energy scale, and the names an image can record them under.
 XPS_NUMBERS = {
-    "start_voltage": (),
-    "energy_per_pixel": ("Energy Per Pixel", "EPP", "energy_per_pixel", "energy per pixel"),
-    "photon_energy": (),
+    "start_voltage": START_VOLTAGE_NAMES,
+    "energy_per_pixel": ENERGY_PER_PIXEL_METADATA_NAMES,
+    "photon_energy": PHOTON_ENERGY_NAMES,
     "work_function": WORK_FUNCTION_METADATA_NAMES,
 }
 # The live profiles' log, not one of this file's own.
 logger = logging.getLogger("pyathina.app_profiles")
 
 
+def _recorded_numbers(item: ExperimentItem) -> RecordedNumbers:
+    attrs, count = item.stack.data_array.attrs, item.stack.n_images
+    kept = item.__dict__.get("_recorded_numbers")
+    if kept is None or not kept.are_of(attrs, count):
+        kept = item.__dict__["_recorded_numbers"] = RecordedNumbers(attrs, count)
+    return kept
+
+
+_NOT_TOLD = ("source", "archived_source", "created_utc", "interface", "pyathina_version")
+
+
+def _moving_steps(item: ExperimentItem) -> list[str]:
+    """The steps that turned or flipped an image, exchanged its axes or shifted
+    its pixels, each with what it was told. An energy lies at another x and y
+    after them, where Low KE, High KE and the line do not go."""
+    return [
+        # (Without its images, times and version: the same step done again is the same.)
+        json.dumps(
+            {key: value for key, value in step.items() if not key.startswith(_NOT_TOLD)}, sort_keys=True, default=str
+        )
+        for step in history_in(item.stack.data_array.attrs)
+        if step.get("operation") in MOVED_LAYERS | {"warp_image"}
+        or moves_of({IMAGE_OPERATIONS_METADATA_KEY: [step]})
+        or moves_pixels(step)
+    ]
+
+
+def _rotations(steps: list[str]) -> list[dict]:
+    """Those of _moving_steps that are Rotate Image, but for half a turn: it
+    draws an image anew with the steps that x and y had, so along the energies
+    the pixels have another length, which their number does not show."""
+    return [
+        step for step in map(json.loads, steps)
+        if float(step.get("angle_degrees_counterclockwise", 0.0)) % 180.0 != 0.0
+        or re.search(r"\bRotateImage\((?!\s*\w+\s*,\s*-?180\b)", command_of(step))
+    ]
+
+
 class XPSProfilesMixin:
     """XPS profiles: a line on a dispersive image as a spectrum."""
+
+    @staticmethod
+    def _energy_axis(item: ExperimentItem, names: tuple[str, ...], ev_per_unit) -> float | None:
+        """The eV per unit of a z axis of these energies (or voltages), None of
+        another. Without a unit its numbers are eV, unless the ones recorded
+        for the layers say that they are keV."""
+        coord = item.stack.data_array.coords.get("z")
+        if coord is None or str(coord.attrs.get("long_name", "")).strip().casefold() not in names:
+            return None
+        per_unit = ev_per_unit(coord.attrs.get("units"))
+        if per_unit:
+            return per_unit
+        recorded = _recorded_numbers(item).of_layers(names)
+        if recorded and np.allclose(
+            1000.0 * item.stack.z_coords[list(recorded)], list(recorded.values()), rtol=0.01, atol=0.0
+        ):
+            return 1000.0
+        if str(coord.attrs.get("units") or "").strip() and len(set(recorded.values())) > 1:
+            return None  # it counts the layers ("index")
+        return 1.0
 
     def _default_xps_start_voltage(
         self,
         item: ExperimentItem,
         frame_index: int,
     ) -> float | None:
+        """The layer's own: a scan of the start voltage has it as its axis, and
+        its metadata a list of them, whose first one was taken."""
         if item.stack is None:
             return None
-        # The layer's own: a scan of the start voltage has it as its axis, and
-        # its metadata a list of them, whose first one was taken.
-        z_coord = item.stack.data_array.coords.get("z")
-        label = str(z_coord.attrs.get("long_name", "")).strip().casefold() if z_coord is not None else ""
-        if label in START_VOLTAGE_NAMES:
-            return item.stack.z_value(frame_index) * (recorded_ev_in(z_coord.attrs.get("units")) or 1.0)
+        per_unit = self._energy_axis(item, START_VOLTAGE_NAMES, recorded_ev_in)
+        if per_unit is not None:
+            return item.stack.z_value(frame_index) * per_unit
         return start_voltage_from_metadata(
             dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
         )
 
-    @staticmethod
-    def _photon_energy_axis(item: ExperimentItem) -> float | None:
+    @classmethod
+    def _photon_energy_axis(cls, item: ExperimentItem) -> float | None:
         """The eV per unit of a z axis of photon energies, None of another."""
-        z_coord = item.stack.data_array.coords.get("z")
-        if z_coord is None:
+        units = item.stack.axis_units("z").strip()
+        if units and not ev_in(units):
             return None
-        label = str(z_coord.attrs.get("long_name", "")).strip().casefold()
-        units = str(z_coord.attrs.get("units", "") or "").strip()
-        if label in PHOTON_ENERGY_NAMES and (not units or ev_in(units)):
-            return ev_in(units) or 1.0
-        return None
+        return cls._energy_axis(item, PHOTON_ENERGY_NAMES, ev_in)
 
     @classmethod
     def _xps_photon_energy(cls, item: ExperimentItem, frame_index: int) -> float | None:
@@ -128,63 +186,78 @@ class XPSProfilesMixin:
         return {} if value is None else {"photon_energy_eV": float(value)}
 
     def _xps_energies_follow_layer(self, window, item: ExperimentItem, frame_index: int) -> None:
-        """The numbers of an XPS profile's energy scale become the ones
-        recorded for the layer shown, while they hold those of the layer
-        before; a value typed instead stays for every layer."""
-        scale = window.xps_scale()
-        markers = None if scale is None else (scale.low_ke_xy, scale.high_ke_xy)
-        for key, spin, names in (
-            ("start_voltage", window.spin_stv, ()),
-            ("photon_energy", window.spin_hv, ()),
-            # Left at their defaults here, though a profile from saved
-            # settings took the image's: two energy axes for one image.
-            ("energy_per_pixel", window.spin_epp, ("Energy Per Pixel", "EPP", "energy_per_pixel")),
-            ("work_function", window.spin_wf, ("Work Function", "Wf", "work_function")),
-        ):
-            recorded = self._xps_parameter_value_for_item(item, frame_index, {}, key, names, markers)
-            if recorded is None and key in ("start_voltage", "photon_energy") and key in window.recorded_energies:
-                # An image added without one: not that of the layer shown before.
-                recorded = 0.0
-            if recorded is None or not spin.minimum() <= recorded <= spin.maximum():
-                continue
-            # 0: nothing was put in or typed yet.
-            before = window.recorded_energies.get(key, 0.0)
-            if math.isclose(spin.value(), before, rel_tol=1e-9, abs_tol=1e-9):
-                with signals_blocked(spin):
-                    spin.setValue(recorded)
-            window.recorded_energies[key] = recorded
+        """The numbers of an XPS profile's energy scale become those of the
+        layer shown, but for those typed, which stay for every layer. They do
+        not depend on the layer shown before."""
+        energies, not_recorded, not_known = {}, [], []
+        for key in XPS_NUMBERS:
+            value, recorded = self._xps_number_of_layer(window, item, frame_index, key)
+            if not recorded:
+                not_recorded.append(key)
+            if value is None:
+                not_known.append(key)
+                value = XPS_DEFAULTS[key]  # shown, not used
+            energies[key] = value
+        window.set_layer_energies(energies, not_recorded, not_known)
         window.update_xps_scale_settings()
         self._typed_start_voltages(window, item)  # they go with their layers at every change
 
+    def _xps_number_of_layer(self, window, item: ExperimentItem, layer: int, key: str) -> tuple[float | None, bool]:
+        """One of the XPS_NUMBERS of a layer, and whether the image records it.
+        Else it is the one of restored settings, or the one shown until now (a
+        step may have taken the record from the image); None where the other
+        layers have different ones."""
+        scale, spin = window.xps_scale(), window.energy_spins[key]
+        markers = None if scale is None else (scale.low_ke_xy, scale.high_ke_xy)
+        value, different = self._recorded_for_layer(item, layer, key, markers)
+        if value is not None and spin.minimum() <= value <= spin.maximum():
+            return value, True
+        if key in window.saved_energies:
+            return window.saved_energies[key], False
+        if different:
+            return None, False
+        return window.layer_energies[key] if key in XPS_DEFAULTS else 0.0, False
+
+    def _recorded_for_layer(
+        self, item: ExperimentItem, layer: int, key: str, markers=None
+    ) -> tuple[float | None, bool]:
+        """What the image records for a layer, None where it records none. An
+        energy per pixel or a work function that it records for other layers
+        holds for this one as well if they all have the same; else (None,
+        True): not known, the others have different ones."""
+        value = self._xps_parameter_value_for_item(item, layer, key, markers)
+        recorded, names = _recorded_numbers(item), XPS_NUMBERS[key]
+        if value is not None or key not in XPS_DEFAULTS or not recorded.anywhere(names):
+            return value, False
+        along = key == "energy_per_pixel" and markers is not None
+        others = list(recorded.of_layers(
+            names, item.stack.physical_line_to_pixel(*markers) if along else None
+        ).values())
+        if others and np.allclose(others, others[0], rtol=1e-9, atol=0.0):
+            return float(others[0]), False
+        return None, recorded.differ(names)
+
     def _xps_parameter_value_for_item(
-        self,
-        item: ExperimentItem,
-        frame_index: int,
-        settings: dict,
-        key: str,
-        metadata_names: tuple[str, ...],
-        markers=None,
+        self, item: ExperimentItem, frame_index: int, key: str, markers=None
     ) -> float | None:
-        """``markers`` (Low KE and High KE): the energy per pixel along them.
-        An energy per pixel or a work function of 0 is none: not recorded."""
-        attrs = dict(item.stack.data_array.attrs)
+        """The number recorded for a layer itself. ``markers`` (Low KE and
+        High KE): the energy per pixel along them. An energy per pixel or a work
+        function of 0 is none: not recorded."""
+        attrs, names = dict(item.stack.data_array.attrs), XPS_NUMBERS[key]
         layer = (int(frame_index), item.stack.n_images)
         if key == "start_voltage":
-            value = self._default_xps_start_voltage(item, frame_index)
-        elif key == "photon_energy":
-            value = self._xps_photon_energy(item, frame_index)
-        elif key == "energy_per_pixel" and markers is not None:
+            return self._default_xps_start_voltage(item, frame_index)
+        if key == "photon_energy":
+            return self._xps_photon_energy(item, frame_index)
+        if not _recorded_numbers(item).anywhere(names):
+            return None
+        if key == "energy_per_pixel" and markers is not None:
             value = energy_per_pixel_from_metadata(
                 attrs, *item.stack.physical_line_to_pixel(*markers), layer
             )
         else:
-            value = metadata_number(attrs, metadata_names, layer)
-        if value is not None and (value > 0.0 or key not in XPS_DEFAULTS):
-            return float(value)
-        try:
-            return float(settings[key])
-        except (KeyError, TypeError, ValueError):
-            return None
+            value = metadata_number(attrs, names, layer)
+        return float(value) if value is not None and value > 0.0 else None
 
     @staticmethod
     def _marker_distance_px(stack, low_ke_xy, high_ke_xy) -> float:
@@ -211,9 +284,7 @@ class XPSProfilesMixin:
         half the pixels there, each of twice the energy."""
         settings = dict(params.get("settings") or {})
         width = saved_width = max(1, int(params.get("profile_width", 1)))
-        own_epp = self._xps_parameter_value_for_item(
-            item, 0, {}, "energy_per_pixel", (), markers
-        ) is not None
+        own_epp = self._recorded_for_layer(item, 0, "energy_per_pixel", markers)[0] is not None
         if not sides:
             as_saved = ["energy per pixel"] * (not own_epp) + ["width"] * (width > 1)
             return settings, width, " and ".join(as_saved) + PIXELS_NOT_KNOWN if as_saved else ""
@@ -236,7 +307,8 @@ class XPSProfilesMixin:
         """The energy scale for Compare's image, where Low KE and High KE are at
         ``markers``: with the numbers recorded for its layer, but for those the
         window does not take from its own image (typed, or calibrated), which
-        hold for both. And a word where the two differ."""
+        hold for both. And a word where the two differ. ValueError where a
+        number of its layer is not known."""
         scale_there = replace(scale, low_ke_xy=markers[0], high_ke_xy=markers[1])
         here = self.experiment.get(self._profile_window_source_id(window))
         if here is None or here.stack is None:
@@ -244,22 +316,23 @@ class XPSProfilesMixin:
         parameters = (window._analysis_metadata or {}).get("parameters") or {}
         layer = min(int(parameters.get("frame_index", 0)), here.stack.n_images - 1)
         own_markers = (scale.low_ke_xy, scale.high_ke_xy)
-        close = partial(math.isclose, rel_tol=1e-9, abs_tol=1e-9)
-        numbers = {"start_voltage": (), "energy_per_pixel": ()}
-        if scale.normalized_mode() == "BE":
-            numbers.update(photon_energy=(), work_function=WORK_FUNCTION_METADATA_NAMES)
         own, shared = [], []
-        for key, names in numbers.items():
+        for key in scale.numbers():
             value = shown = getattr(scale, key)
             if key == "energy_per_pixel":
                 pixels = self._marker_distance_px(here.stack, *own_markers)
                 pixels_there = self._marker_distance_px(there.stack, *markers)
                 if min(pixels, pixels_there) > 0.0 and not math.isclose(pixels, pixels_there, rel_tol=1e-9):
                     value = shown * pixels / pixels_there
-            recorded_there = self._xps_parameter_value_for_item(there, frame_index, {}, key, names, markers)
-            if recorded_there and not close(recorded_there, value):  # 0: not recorded
-                recorded = self._xps_parameter_value_for_item(here, layer, {}, key, names, own_markers)
-                if recorded and close(recorded, shown):
+            recorded_there, different = self._recorded_for_layer(there, frame_index, key, markers)
+            if different and key not in window.typed_energies:
+                raise ValueError(
+                    f"no {key.replace('_', ' ')} is recorded for its layer {frame_index}, "
+                    "and those recorded differ"
+                )
+            if recorded_there is not None and not math.isclose(recorded_there, value, rel_tol=1e-9, abs_tol=1e-9):
+                recorded, _different = self._recorded_for_layer(here, layer, key, own_markers)
+                if recorded is not None and key not in window.typed_energies:
                     value = recorded_there
                     own.append(key.replace("_", " "))
                 else:
@@ -278,25 +351,41 @@ class XPSProfilesMixin:
         """The energy scale of an image whose pixels were made larger or
         smaller in place since its last profile (``Bin`` in the console, and
         Undo): the energy between the markers stays, as with a preset. When only
-        the numbers of its axes changed (Set scaling) it keeps its size."""
+        the numbers of its axes changed (Set scaling) it keeps its size. An
+        image that was turned has other energies at the markers: that is said."""
+        steps = _moving_steps(item)
+        told, window.moving_steps = window.moving_steps == steps, steps
         shape, before = item.stack.shape2d, window.marked_pixels
         markers = (scale.low_ke_xy, scale.high_ke_xy)
         pixels = self._marker_distance_px(item.stack, *markers)
-        if (
+        x_step, y_step = (abs(c[-1] - c[0]) / max(c.size - 1, 1) for c in (item.stack.x_coords, item.stack.y_coords))
+        square = math.isclose(x_step, y_step, rel_tol=1e-6)
+        doubted = before is not None and window.epp_in_doubt(before[4])
+        resized = (
             before is not None
             and before[0] != shape
             # Else they were moved, or a new energy per pixel was put in.
             and before[1:3] == (markers, scale.energy_per_pixel)
             and min(before[3], pixels) > 0.0
             and not math.isclose(before[3], pixels, rel_tol=1e-9)
-        ):
-            with signals_blocked(window.spin_epp):
-                window.spin_epp.setValue(scale.energy_per_pixel * before[3] / pixels)
+            and not window.energies_not_known()
+        )
+        if resized:
+            window.pixels_resized(before[3] / pixels)
             scale = window.update_xps_scale_settings() or scale
-            self.notify(
-                f"The pixels of {item.name} have another size: its XPS profile has {window.spin_epp.text()} now."
-            )
-        window.marked_pixels = (shape, markers, scale.energy_per_pixel, pixels)
+        rotated = (
+            before is not None and (shape, steps) != (before[0], before[4]) and not window.epp_recorded()
+            and _rotations(steps) != _rotations(window.scale_steps)
+        )
+        if doubted or (resized and steps != before[4] or rotated) and not (square and before[5]):
+            # It is for the pixels along another axis, which are not as long.
+            right_for = before[4] if steps != before[4] else window.scale_steps
+            window.epp_turned = (window.epp_turned[0] if doubted else right_for, window.spin_epp.value())
+        elif resized:
+            self.notify(f"The pixels of {item.name} have another size: its XPS profile has {window.spin_epp.text()} now.")
+        window.marked_pixels = (shape, markers, scale.energy_per_pixel, pixels, steps, square)
+        if not told and window.turned_hint():
+            self.notify(window.turned_hint())
         return scale
 
     def launch_xps_profile(self) -> None:
@@ -347,7 +436,10 @@ class XPSProfilesMixin:
             self.processing.chk_line_roi.setChecked(True)
         display.raise_()
         display.activateWindow()
-        self.notify("Place Low KE and High KE, then press Set XPS scale.")
+        # (The image of a window opened again can have been turned meanwhile.)
+        window.moving_steps = _moving_steps(item)
+        window._refresh_scale_hint()
+        self.notify(window.turned_hint() or "Place Low KE and High KE, then press Set XPS scale.")
 
     def _clear_xps_profile_overlay(self, window=None) -> None:
         profile_window = window or self.xps_profile_window
@@ -419,8 +511,10 @@ class XPSProfilesMixin:
             scale.low_ke_xy,
             scale.high_ke_xy,
         )
-        sample_direction = np.asarray(end_px) - np.asarray(start_px)
-        energy_direction = np.asarray(high_px) - np.asarray(low_px)
+        layer = (int(display.current_index), item.stack.n_images)
+        shape = np.array((pixel_shape_from_metadata(item.stack.data_array.attrs, layer), 1.0))
+        sample_direction = (np.asarray(end_px) - np.asarray(start_px)) * shape
+        energy_direction = (np.asarray(high_px) - np.asarray(low_px)) * shape
         if float(np.dot(sample_direction, energy_direction)) < 0.0:
             return end_xy, start_xy
         return start_xy, end_xy
@@ -737,8 +831,8 @@ class XPSProfilesMixin:
             return
         self.xps_profile_window = window
         start_xy, end_xy = window._line_points
-        settings = window.xps_settings()
-        markers = None if scale is None else (scale.low_ke_xy, scale.high_ke_xy)
+        # Without those that are not known for this layer.
+        settings = {key: value for key, value in window.xps_settings().items() if value == value}
         self._saved_xps_profile_parameters = self._with_preset_pixels(item.stack, {
             "source_id": item.item_id,
             "line_points": (
@@ -746,10 +840,13 @@ class XPSProfilesMixin:
                 tuple(float(value) for value in end_xy),
             ),
             "axis_units": self._place_units(window),
+            "moving_steps": window.scale_steps,
             "profile_width": int(window._profile_width),
             "frame_index": int(display.current_index),
             "settings": settings,
-            "typed": self._xps_numbers_typed(item, int(display.current_index), settings, markers),
+            # To be told when they are saved: the layers can be turned round,
+            # removed or given other start voltages before they come back.
+            "typed": [key for key in XPS_NUMBERS if key in window.typed_energies],
             "scale": None
             if scale is None
             else {
@@ -764,19 +861,6 @@ class XPSProfilesMixin:
         )
         self._mark_experiment_dirty("save_xps_profile_parameters")
         self.statusBar().showMessage("Saved XPS-profile parameters.")
-
-    def _xps_numbers_typed(self, item: ExperimentItem, layer: int, settings: dict, markers) -> list[str]:
-        """The numbers of an XPS profile's energy scale that were typed: not
-        those recorded for its layer, nor those a window begins with. To be
-        told when they are saved: the layers can be turned round, removed or
-        given other start voltages before they come back."""
-        typed = []
-        for key, names in XPS_NUMBERS.items():
-            recorded = self._xps_parameter_value_for_item(item, layer, {}, key, names, markers)
-            untyped = XPS_DEFAULTS.get(key, 0.0) if recorded is None else recorded
-            if not math.isclose(float(settings[key]), untyped, rel_tol=1e-9, abs_tol=1e-9):
-                typed.append(key)
-        return typed
 
     def _saved_xps_parameters(self) -> dict | None:
         """The XPS-profile parameters saved in this experiment, else the
@@ -832,9 +916,9 @@ class XPSProfilesMixin:
         window = self._ensure_xps_profile_window(item.item_id)
         self._set_window_profile_width(window, width)
         display.set_line_width(self._window_profile_width(window))
-        self._xps_energies_follow_layer(window, item, display.current_index)
+        if markers is not None:
+            window.set_xps_scale(*markers, self._steps_of_saved(item, params))
         if isinstance(settings, dict):
-
             saved_at = range(item.stack.n_images)
             attrs = item.stack.data_array.attrs
             joined_before = len(attrs.get("source_metadata") or ()) > 1 and not recorded_layer_values(
@@ -847,14 +931,12 @@ class XPSProfilesMixin:
             # from files until 1.51 every layer showed the last file's. A value
             # that any layer has recorded was not typed then.
 
-            def was_recorded(saved: float, key: str, names: tuple[str, ...]) -> bool:
+            def was_recorded(saved: float, key: str) -> bool:
                 if "typed" in params:
                     return key not in params["typed"]
                 # Saved by athina until 1.71.0: found out from the image as it is now.
                 for layer in saved_at:
-                    recorded = self._xps_parameter_value_for_item(
-                        item, layer, {}, key, names, markers
-                    )
+                    recorded = self._xps_parameter_value_for_item(item, layer, key, markers)
                     if recorded is None:
                         return False
                     if saved == params.get("untyped", {}).get(key):
@@ -863,65 +945,26 @@ class XPSProfilesMixin:
                         return True
                 return False
 
-            def value_for(key: str, names: tuple[str, ...]) -> float | None:
-                if item.item_id == params.get("source_id") and key in settings:
-                    # The image it was saved from: a value typed there, not
-                    # the one its layer has recorded, comes back.
-                    saved = float(settings[key])
-                    if not was_recorded(saved, key, names):
-                        return saved
-                return self._xps_parameter_value_for_item(
-                    item, display.current_index, settings, key, names, markers
-                )
-
-            stv = value_for("start_voltage", ())
-            epp = value_for(
-                "energy_per_pixel",
-                (
-                    "Energy Per Pixel",
-                    "EPP",
-                    "energy_per_pixel",
-                    "energy per pixel",
-                ),
+            saved = {key: float(settings[key]) for key in XPS_NUMBERS if key in settings}
+            # A value typed on the image it was saved from comes back. Of the
+            # others only what this image does not record is taken.
+            typed = {
+                key: value for key, value in saved.items()
+                if item.item_id == params.get("source_id") and not was_recorded(value, key)
+            }
+            begun_with = {  # the default, nobody's number: not for a layer that the others may tell
+                key for key in saved
+                if float(params["settings"][key]) == XPS_DEFAULTS.get(key)
+                and _recorded_numbers(item).anywhere(XPS_NUMBERS[key])
+            }
+            window.restore_energies(
+                {key: value for key, value in saved.items() if key not in {*typed, *begun_with}}, typed
             )
-            hv = value_for("photon_energy", ())
-            wf = value_for(
-                "work_function",
-                (
-                    "Work Function",
-                    "Wf",
-                    "WF",
-                    "work_function",
-                    "work function",
-                ),
-            )
-            widgets = (
-                window.spin_stv,
-                window.spin_epp,
-                window.spin_hv,
-                window.spin_wf,
-                window.cmb_energy_mode,
-            )
-            with signals_blocked(*widgets):
-                if stv is not None:
-                    window.spin_stv.setValue(float(stv))
-                if epp is not None:
-                    window.spin_epp.setValue(float(epp))
-                if hv is not None:
-                    window.spin_hv.setValue(float(hv))
-                if wf is not None:
-                    window.spin_wf.setValue(float(wf))
-                index = window.cmb_energy_mode.findData(
-                    str(settings.get("mode", "KE"))
-                )
-                if index >= 0:
-                    window.cmb_energy_mode.setCurrentIndex(index)
+            self._set_xps_energy_mode(window, settings.get("mode", "KE"))
+        self._xps_energies_follow_layer(window, item, display.current_index)
         if markers is not None:
-            low_ke_xy, high_ke_xy = markers
-            window.set_xps_scale(low_ke_xy, high_ke_xy)
             display.viewer.show_xps_scale_guides(
-                low_ke_xy,
-                high_ke_xy,
+                *markers,
                 width_px=self._window_profile_width(window),
             )
         self.plot_xps_profile(
@@ -932,8 +975,16 @@ class XPSProfilesMixin:
         )
         self._replot_live_profiles({item.item_id})  # those along the line of the image
         self._say_restored(
-            "Restored XPS-profile parameters on the active dataset.", params, display, note
+            "Restored XPS-profile parameters on the active dataset.", params, display,
+            note, window.turned_hint().rstrip("."),
         )
+
+    @staticmethod
+    def _steps_of_saved(item: ExperimentItem, params: dict) -> list[str]:
+        """The steps that had moved the pixels of ``item`` when its saved scale
+        was set. (Not known for another image, or of athina 1.81.7 or older.)"""
+        of_it = params.get("source_id") == item.item_id and "moving_steps" in params
+        return list(params["moving_steps"]) if of_it else _moving_steps(item)
 
     def xps_profiles_from_saved_settings(
         self,
@@ -1054,26 +1105,27 @@ class XPSProfilesMixin:
         settings, width, note = self._saved_xps_on_pixels_of(
             item, params, (start_xy, end_xy), markers, sides
         )
-        values = {
-            key: self._xps_parameter_value_for_item(
-                item, 0, settings, key, names, markers
-            )
-            for key, names in (
-                ("start_voltage", ()),
-                ("energy_per_pixel", (
-                    "Energy Per Pixel", "EPP", "energy_per_pixel",
-                    "energy per pixel",
-                )),
-                ("photon_energy", ()),
-                ("work_function", (
-                    "Work Function", "Wf", "WF", "work_function",
-                    "work function",
-                )),
-            )
-        }
-        missing = [key.replace("_", " ") for key, value in values.items() if value is None]
+        scale = XPSScale(low_ke_xy, high_ke_xy, 0.0, 0.0, 0.0, 0.0, mode=str(settings.get("mode", "KE")))
+        missing, as_saved = [], []
+        for key, names in XPS_NUMBERS.items():
+            value, _different = self._recorded_for_layer(item, 0, key, markers)
+            used, named = key in scale.numbers(), key.replace("_", " ")
+            if value is None and key in settings:
+                value = float(settings[key])
+                if used and _recorded_numbers(item).anywhere(names):  # but not known for this image
+                    as_saved.append(named)
+            if value is not None:
+                scale = replace(scale, **{key: value})
+            elif used:
+                missing.append(named)
         if missing:
             raise ValueError("no " + ", ".join(missing))
+        if as_saved:
+            word = f"{' and '.join(as_saved)} as saved"
+            note = f"{note}; {word}" if note else word
+        if self._steps_of_saved(item, params) != _moving_steps(item):
+            word = "the image was turned or its pixels moved since the scale was set, the energies can be wrong"
+            note = f"{note}; {word}" if note else word
         # The image reaches half a pixel beyond its first and last pixel
         # centres, and so may a line drawn on it.
         x_low, x_high = self._pixel_edge_range(item.stack, "x")
@@ -1081,15 +1133,6 @@ class XPSProfilesMixin:
         for x, y in (start_xy, end_xy):
             if not (x_low <= x <= x_high and y_low <= y <= y_high):
                 raise ValueError("the saved line lies outside this image")
-        scale = XPSScale(
-            low_ke_xy=low_ke_xy,
-            high_ke_xy=high_ke_xy,
-            start_voltage=float(values["start_voltage"]),
-            energy_per_pixel=float(values["energy_per_pixel"]),
-            photon_energy=float(values["photon_energy"]),
-            work_function=float(values["work_function"]),
-            mode=str(settings.get("mode", "KE")),
-        )
         sample = sample_xps_profile_from_points(
             item.stack,
             0,
@@ -1142,9 +1185,12 @@ class XPSProfilesMixin:
         map_y = coordinate_map(old_axes[1], new_axes[1])
         if scale is None or map_x is None or map_y is None:
             return
-        window.update_xps_scale_settings(*(
-            (map_x(x), map_y(y)) for x, y in (scale.low_ke_xy, scale.high_ke_xy)
-        ))
+        markers = tuple((map_x(x), map_y(y)) for x, y in (scale.low_ke_xy, scale.high_ke_xy))
+        window.update_xps_scale_settings(*markers)
+        before = window.marked_pixels
+        if before is not None and before[1] == (scale.low_ke_xy, scale.high_ke_xy):
+            # Not moved on the image: it may have been binned as well (Undo, Restore).
+            window.marked_pixels = (before[0], markers, *before[2:])
 
     def set_xps_scale_from_markers(
         self,
@@ -1191,7 +1237,8 @@ class XPSProfilesMixin:
                 high_px[1] - low_px[1],
             ) <= 1e-12:
                 raise ValueError("Low KE and High KE markers must be separated.")
-            window.set_xps_scale(low_ke_xy, high_ke_xy)
+            window.moving_steps = _moving_steps(item)
+            window.set_xps_scale(low_ke_xy, high_ke_xy, window.moving_steps)
             # An energy per pixel recorded for x and y apart is known now.
             self._xps_energies_follow_layer(window, item, display.current_index)
             scale = window.xps_scale()
@@ -1381,6 +1428,13 @@ class XPSProfilesMixin:
                 scale.high_ke_xy,
                 width_px=width,
             )
+        if window.energies_not_known():
+            window.show_no_spectrum(self._part_name(item, display), line)
+            display.viewer.hide_xps_trace_marker()
+            if not window.isVisible():
+                window.show()
+            self._clear_profile_draw_selection_if_idle(display)
+            return
         try:
             sample = sample_xps_profile_from_surface(
                 self._values_stack(item, display),

@@ -18,9 +18,9 @@ Methods (``f`` is the data after the smoothing asked for):
   weights for the two axes, up to a constant factor).
 
 The two-axis methods take their derivatives **per pixel** (on an uneven axis
-per mean step): an energy and a momentum have no common unit, and per pixel
-both axes weigh alike. The one-axis methods use the axis' coordinates, also
-when they are uneven.
+per mean step, and points too close together averaged): an energy and a
+momentum have no common unit, and per pixel both axes weigh alike. The
+one-axis methods use the axis' coordinates, also when they are uneven.
 
 Smoothing is a box of ``width`` pixels run ``times`` times along the
 method's axes (its ends repeat the edge value); on an uneven axis it follows
@@ -48,6 +48,9 @@ METHODS = {
 }
 _DIMENSION = {"z": 0, "y": 1, "x": 2}
 PAIRS = (("x", "y"), ("x", "z"), ("y", "z"))
+# Points that lie together within this part of the usual step beside them are
+# one place.
+TOO_CLOSE = 0.25
 
 
 class NothingToScale(ValueError):
@@ -126,29 +129,102 @@ def smoothed_derivative(
     return in_slabs(run, values, axis, values.shape[axis], progress)
 
 
-def _in_mean_steps(coords) -> np.ndarray | None:
-    """The places of an uneven axis' pixels, counted in its mean step, for
-    derivatives per pixel; None on an even axis, where a pixel is a step, and
-    on one that holds a value twice, or nearly: an energy measured twice and
-    read back comes out a meV apart, or goes back by one, and the noise of the
-    two over a step that small was the highest line of the map."""
+def _too_close(steps: np.ndarray) -> np.ndarray:
+    """Which ``steps`` of an axis lie within one place read several times:
+    points that are, from the first to the last, within TOO_CLOSE of the step
+    on either side of them (the next one, or the median of three if that is
+    larger). So an energy read back while it creeps to its value is one place,
+    and two that scatter onto each other in a fine scan, but the fine scan
+    itself is none."""
+    near = steps <= 0.0  # (gone back by a little)
+    places = np.r_[0.0, np.cumsum(steps)]
+    padded = np.pad(steps, 3, mode="edge")
+    threes = np.median(np.lib.stride_tricks.sliding_window_view(padded, 3), axis=-1)
+    before = np.maximum(threes[: places.size], padded[2 : 2 + places.size])
+    after = np.maximum(threes[3 : 3 + places.size], padded[3 : 3 + places.size])
+    before[0] = after[-1] = np.inf
+    # Every group of points nearer to each other than to those beside them.
+    for limit in np.unique(steps):
+        first = np.flatnonzero(np.r_[True, steps >= limit])
+        last = np.r_[first[1:], places.size] - 1
+        if first.size > 1:
+            one = places[last] - places[first] < TOO_CLOSE * np.minimum(before[first], after[last])
+            inside = np.bincount(first[one], minlength=places.size) - np.bincount(last[one], minlength=places.size)
+            near |= np.cumsum(inside)[:-1] > 0
+    return near
+
+
+def _readings(coords, remarks: list[str] | None = None) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """For derivatives per pixel, along an axis' ``coords``: the first pixel
+    of each place, and the places counted in their mean step. None for the
+    first when each pixel is a place, for the second when the steps are even,
+    and for both when the axis turns back. Readings of one place are averaged:
+    over the step between them, near nothing, their noise was the highest line
+    of the map. ``remarks``: as in :func:`sharpen_array`."""
     places = np.zeros(0) if coords is None else np.asarray(coords, dtype=np.float64)
-    if not steps_differ(places):
-        return None
-    steps = np.diff(places) / np.mean(np.diff(places))
-    return None if np.min(steps) < 0.1 else np.r_[0.0, np.cumsum(steps)]
+    if runs_one_way(places) and not steps_differ(places):
+        return None, None
+    way = np.sign(places[-1] - places[0]) or 1.0
+    first = np.arange(places.size)
+    while True:
+        at = _averaged(places, 0, first)
+        steps = np.diff(at) * way
+        near = _too_close(steps) if steps.size > 1 else np.zeros(steps.size, dtype=bool)
+        if not near.any():
+            break
+        first = first[np.r_[True, ~near]]
+    # Readings that scatter go back by less than a step. One place wider than
+    # the steps beside it is a scan that turns back.
+    width = np.maximum.reduceat(places, first) - np.minimum.reduceat(places, first)
+    if np.any(width > np.maximum(np.r_[0.0, steps], np.r_[steps, 0.0])):
+        if remarks is not None:
+            ways = np.sign(np.diff(places))
+            turn = int(np.flatnonzero(ways * ways[np.flatnonzero(ways)[0]] < 0.0)[0])
+            remarks.append(f"An axis turns back at {places[turn]:g} (point {turn}): the derivatives along it are per pixel.")
+        return None, None
+    if first.size < 3:
+        raise ValueError("The axis has fewer than three different places: a second derivative needs three.")
+    if first.size < places.size and remarks is not None:
+        remarks.append(
+            f"{places.size} points along an axis are {first.size} different places: those that lie too close together are averaged."
+        )
+    counted = np.r_[0.0, np.cumsum(steps / np.mean(steps))] if steps_differ(at) else None
+    return (None if first.size == places.size else first), counted
 
 
-def _squared_slopes(values, axes: tuple[int, ...], coords, width: int, times: int) -> np.ndarray:
+def _averaged(values: np.ndarray, axis: int, first: np.ndarray | None) -> np.ndarray:
+    """The mean of ``values`` over the pixels of each place (:func:`_readings`)."""
+    if first is None:
+        return values
+    counts = np.diff(np.r_[first, values.shape[axis]])
+    shape = [-1 if each == axis else 1 for each in range(values.ndim)]
+    return np.add.reduceat(np.asarray(values, dtype=np.float64), first, axis=axis) / counts.reshape(shape)
+
+
+def _along(axes: tuple[int, ...], coords, remarks: list[str] | None = None) -> tuple[tuple, tuple]:
+    """(the first pixels of the places, the places) for the derivatives along
+    each of ``axes``: one axis in its own units, two as :func:`_readings`
+    counts them. Of whole axes only: a part of an uneven one has another mean
+    step."""
+    nothing = (None,) * len(axes)
+    if not coords:
+        return nothing, nothing
+    if len(axes) == 1:
+        return nothing, tuple(coords)
+    firsts, along = zip(*(_readings(places, remarks) for places in coords))
+    return firsts, along
+
+
+def _squared_slopes(values, axes: tuple[int, ...], along, width: int, times: int) -> np.ndarray:
     """f′² (one axis, in its units) or fa² + fb² (two, per pixel) after the
-    smoothing, as :func:`sharpen_array` takes them."""
+    smoothing, as :func:`sharpen_array` takes them (``values`` averaged by
+    their places, ``along`` of :func:`_along`)."""
     if len(axes) == 1:
         # An axis with a value twice gives Inf here, quietly: sharpen_array
         # then refuses it in words.
         with np.errstate(divide="ignore", invalid="ignore"):
-            return smoothed_derivative(first_derivative, values, axes[0], coords[0], width, times) ** 2
+            return smoothed_derivative(first_derivative, values, axes[0], along[0], width, times) ** 2
     # Smoothed before or after the slopes as sharpen_array does it.
-    along = [_in_mean_steps(places) for places in coords]
     uneven = any(places is not None for places in along)
     smooth = np.asarray(values, dtype=np.float64) if uneven else box_smooth(values, axes, width, times)
     slopes = [first_derivative(smooth, axis, places) for axis, places in zip(axes, along)]
@@ -157,12 +233,15 @@ def _squared_slopes(values, axes: tuple[int, ...], coords, width: int, times: in
     return slopes[0] ** 2 + slopes[1] ** 2
 
 
-def one_place(values: np.ndarray, axes: tuple[int, ...], coords, squares, width: int, times: int):
+def one_place(data: np.ndarray, axes: tuple[int, ...], firsts, along, squares, width: int, times: int):
     """The pixel (its indices) that alone makes the largest of ``squares``
-    (:func:`_squared_slopes` of ``values``), as a hot pixel does: with the
-    median of its neighbours in its place the largest is less than a quarter.
-    None when there is no such pixel."""
-    if not np.any(np.isfinite(squares)):
+    (:func:`_squared_slopes` of ``data``, averaged by the places ``firsts``),
+    as a hot pixel does: with the median of its neighbours in its place the
+    largest is less than a quarter. None when there is no such pixel."""
+    values = data
+    for axis, first in zip(axes, firsts):
+        values = _averaged(values, axis, first)
+    if not np.any(np.isfinite(squares)) or min(values.shape[axis] for axis in axes) < 3:
         return None
     top = np.unravel_index(int(np.nanargmax(squares)), squares.shape)
     # How far one pixel reaches through the smoothing and the derivative.
@@ -172,21 +251,39 @@ def one_place(values: np.ndarray, axes: tuple[int, ...], coords, squares, width:
     )
     part = np.array(values[near], dtype=np.float64)
     calm = ndimage.median_filter(part, size=[3 if far else 1 for far in reach], mode="nearest")
+    # The end pixels take the median of the last three: with the end value
+    # repeated two of its three were the pixel itself, and a hot one at the
+    # end stood out of nothing.
+    calm = np.pad(
+        calm[tuple(slice(1, -1) if far else slice(None) for far in reach)], [(1, 1) if far else (0, 0) for far in reach], mode="edge"
+    )
     off = np.nan_to_num(np.abs(part - calm))
-    odd = np.unravel_index(int(np.argmax(off)), part.shape)
+    # Only a pixel that reaches the largest slope can make it.
+    reaches = tuple(slice(max(0, at - far - cut.start), at + far + 1 - cut.start) for at, far, cut in zip(top, reach, near))
+    first = np.unravel_index(int(np.argmax(off[reaches])), off[reaches].shape)
+    odd = tuple(int(cut.start + at) for cut, at in zip(reaches, first))
     if off[odd] == 0.0:
         return None
-    part[odd] = calm[odd]
+    usual = part[odd] = calm[odd]
     pixel = tuple(int(cut.start + at) for cut, at in zip(near, odd))
     # The squares it reaches, without it; all others as they are.
     touched = tuple(slice(max(0, at - far), at + far + 1) for at, far in zip(pixel, reach))
     inside = tuple(slice(cut.start - whole.start, cut.stop - whole.start) for cut, whole in zip(touched, near))
-    places = tuple(None if along is None else np.asarray(along)[near[axis]] for along, axis in zip(coords, axes))
+    places = tuple(None if all_places is None else np.asarray(all_places)[near[axis]] for all_places, axis in zip(along, axes))
     others = np.array(squares, dtype=np.float64)
     others[touched] = 0.0
     without = _squared_slopes(part, axes, places, width, times)[inside]
     rest = max(float(np.nanmax(others, initial=0.0)), float(np.nanmax(without, initial=0.0)))
-    return pixel if float(squares[top]) > 4.0 * rest else None
+    if not float(squares[top]) > 4.0 * rest:
+        return None
+    # Of a place read several times, the reading that is off.
+    readings = [slice(at, at + 1) for at in pixel]
+    for axis, first in zip(axes, firsts):
+        if first is not None:
+            readings[axis] = slice(*np.r_[first, data.shape[axis]][pixel[axis] : pixel[axis] + 2])
+    block = np.asarray(data[tuple(readings)], dtype=np.float64)
+    member = np.unravel_index(int(np.argmax(np.abs(block - usual))), block.shape)
+    return tuple(int(cut.start + at) for cut, at in zip(readings, member))
 
 
 def hot_pixel_remark(found: list[tuple[int, ...]], layers: int) -> str:
@@ -220,8 +317,9 @@ def sharpen_array(
     count in mean steps when they are uneven). ``negate`` gives −result: bands bright. ``c0``, if given, is
     the curvature's C₀ instead of the one of ``values`` (a preview of one
     plane takes that of its dataset). ``remarks``, if given, gets a word when
-    one hot pixel sets that C₀. ``progress(done, total)`` is told before each
-    layer, or step, and may raise to cancel."""
+    one hot pixel sets that C₀, when points of an axis were averaged and when
+    it turns back. ``progress(done, total)`` is told before each layer, or
+    step, and may raise to cancel."""
     if method not in METHODS:
         raise ValueError(f"Unknown method {method!r}.")
     if len(axes) != METHODS[method][1]:
@@ -231,22 +329,22 @@ def sharpen_array(
     if len(axes) == 1 and coords and coords[0] is not None:
         # A derivative over a step of zero does not exist: those slices
         # came out as Inf and NaN, without a word.
-        along = np.asarray(coords[0], dtype=np.float64)
-        repeated = np.flatnonzero(np.diff(along) == 0.0)
+        places = np.asarray(coords[0], dtype=np.float64)
+        repeated = np.flatnonzero(np.diff(places) == 0.0)
         if repeated.size:
             at = int(repeated[0])
             raise ValueError(
-                f"The axis has {along[at]:g} twice (points {at} and {at + 1}): a derivative needs a step "
+                f"The axis has {places[at]:g} twice (points {at} and {at + 1}): a derivative needs a step "
                 "between them. Remove one of the two first."
             )
         # (At a turn the points before and after it can be at one energy, and
         # the second derivative divides by the distance between them.)
-        back = np.sign(along[-1] - along[0]) * (along[2:] - along[:-2]) <= 0.0
-        if not runs_one_way(along) or back.any():
-            way = np.sign(np.diff(along))
+        back = np.sign(places[-1] - places[0]) * (places[2:] - places[:-2]) <= 0.0
+        if not runs_one_way(places) or back.any():
+            way = np.sign(np.diff(places))
             at = int(np.flatnonzero(way != way[0])[0])
             raise ValueError(
-                f"The axis turns back at {along[at]:g} (point {at}): a derivative needs points that run one way. "
+                f"The axis turns back at {places[at]:g} (point {at}): a derivative needs points that run one way. "
                 "Crop the data to one way of the scan first."
             )
     # Layer by layer, each with a C₀ of its own, when the method works within
@@ -254,6 +352,7 @@ def sharpen_array(
     # scaled by the bright one, and its curvature came out as a plain second
     # derivative. (Also the memory of what lies between is that of one layer.)
     per_layer = np.ndim(values) == 3 and 0 not in axes
+    firsts, along = _along(axes, coords, remarks)
     hot: list[tuple[int, ...]] = []
     flat: list[tuple[int, ...]] = []
     nothing = f"The data do not change {'along this axis' if len(axes) == 1 else 'over these axes'}: there is no curvature to scale."
@@ -267,7 +366,7 @@ def sharpen_array(
                 raise NothingToScale(nothing)
             return c0
         if remarks is not None:
-            pixel = one_place(part, axes, coords or (None,) * len(axes), squares, width, times)
+            pixel = one_place(part, axes, firsts, along, squares, width, times)
             if pixel is not None:
                 hot.append((layer or pixel[:-2]) + pixel[-2:])
         found = float(factor) * float(np.nanmax(squares, initial=0.0))
@@ -282,16 +381,17 @@ def sharpen_array(
         told = None if per_layer else progress
         if len(axes) == 1:
             axis = axes[0]
-            along = coords[0] if coords else None
-            second = smoothed_derivative(second_derivative, part, axis, along, width, times, told)
+            second = smoothed_derivative(second_derivative, part, axis, along[0], width, times, told)
             if method == "second":
                 return second
-            first = smoothed_derivative(first_derivative, part, axis, along, width, times, told)
+            first = smoothed_derivative(first_derivative, part, axis, along[0], width, times, told)
             return second / (scale(part, first**2, layer) + first**2) ** 1.5
         if told is not None:
             told(0, 0)
-        a, b = axes
-        along_a, along_b = (_in_mean_steps(places) for places in coords) if coords else (None, None)
+        whole, (a, b) = part, axes
+        for axis, first in zip(axes, firsts):
+            part = _averaged(part, axis, first)
+        along_a, along_b = along
         uneven = along_a is not None or along_b is not None
         # (Smoothed after the derivatives on uneven axes: smoothed_derivative.)
         smooth = np.asarray(part, dtype=np.float64) if uneven else box_smooth(part, axes, width, times)
@@ -301,11 +401,16 @@ def sharpen_array(
         if uneven:
             fa, fb, faa, fbb, fab = (box_smooth(each, axes, width, times) for each in (fa, fb, faa, fbb, fab))
         if method == "laplacian":
-            return faa + fbb
-        c = 1.0 / scale(part, fa**2 + fb**2, layer)
-        return ((1.0 + c * fa**2) * fbb - 2.0 * c * fa * fb * fab + (1.0 + c * fb**2) * faa) / (
-            1.0 + c * fa**2 + c * fb**2
-        ) ** 1.5
+            result = faa + fbb
+        else:
+            c = 1.0 / scale(whole, fa**2 + fb**2, layer)
+            result = ((1.0 + c * fa**2) * fbb - 2.0 * c * fa * fb * fab + (1.0 + c * fb**2) * faa) / (
+                1.0 + c * fa**2 + c * fb**2
+            ) ** 1.5
+        for axis, first in zip(axes, firsts):  # each reading has its place's
+            if first is not None:
+                result = np.repeat(result, np.diff(np.r_[first, whole.shape[axis]]), axis=axis)
+        return result
 
     if per_layer:
         result = np.empty(np.shape(values), dtype=np.float64)
@@ -379,10 +484,13 @@ def largest_squared_slope(
     dimensions = tuple(_DIMENSION[axis] for axis in axes)
     values = np.asarray(stack.data)
     values = np.abs(values) if np.iscomplexobj(values) else values
-    coords = tuple(getattr(stack, f"{axis}_coords") for axis in axes)
-    squares = _squared_slopes(values, dimensions, coords, width, times)
+    firsts, along = _along(dimensions, tuple(getattr(stack, f"{axis}_coords") for axis in axes))
+    means = values
+    for axis, first in zip(dimensions, firsts):
+        means = _averaged(means, axis, first)
+    squares = _squared_slopes(means, dimensions, along, width, times)
     if remarks is not None and np.all(np.isfinite(squares) | np.isnan(squares)):
-        pixel = one_place(values, dimensions, coords, squares, width, times)
+        pixel = one_place(values, dimensions, firsts, along, squares, width, times)
         said = hot_pixel_remark([] if pixel is None else [pixel], values.shape[0])
         if said:
             remarks.append(said)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -20,7 +21,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.energy_calibration import energy_axis_kind, from_fermi_level
 from pyathina.image_operations import ANGLE_UNITS
-from pyathina.k_conversion import ENERGY_KINDS, KSettings, energy_values, k_extent
+from pyathina.k_conversion import ENERGY_KINDS, KSettings, beyond_remark, energy_values, k_extent
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings, kept_or_usual
@@ -148,7 +149,7 @@ class KConversionDialog(QDialog):
         self.cmb_energy.currentIndexChanged.connect(lambda _index: self._kind_by_name())
         for box in (self.cmb_energy, self.cmb_angle, self.cmb_second_axis, self.cmb_kind, self.cmb_second):
             box.currentIndexChanged.connect(lambda _index: self._changed())
-        for box in (self.spin_photon, self.spin_work, self.spin_zero, self.spin_second_zero):
+        for box in (self.spin_photon, self.spin_work, self.spin_zero, self.spin_second_zero, self.spin_points):
             box.valueChanged.connect(lambda _value: self._show_reads())
         self._changed()
 
@@ -237,8 +238,6 @@ class KConversionDialog(QDialog):
         settings = self.settings()
         doubts = []
         try:
-            if len({settings.energy_axis, settings.angle_axis, settings.second_axis}) < (3 if settings.second else 2):
-                raise ValueError("The energy and the angles need an axis each.")
             extent = k_extent(self.stack, settings)
         except ValueError as exc:
             self.lbl_reads.setText(str(exc))
@@ -259,11 +258,14 @@ class KConversionDialog(QDialog):
                 doubts.append(
                     f"the second angle's axis has the unit '{other}'" if other else "the second angle's axis has no unit"
                 )
+        if extent["beyond"]:
+            doubts.append(beyond_remark(extent))
         if settings.energy_kind != "kinetic":
             energy = energy_values(self.stack, settings.energy_axis)
             above = -energy if settings.energy_kind == "binding" else energy
-            # (A window around the Fermi level reaches about as far above it as below.)
-            if above.max() > -2.0 * above.min():
+            # (A window around the Fermi level has about as many above it as
+            # below. Counted, not measured: one energy far off decided it.)
+            if np.count_nonzero(above > 0.0) > 2 * np.count_nonzero(above < 0.0):
                 doubts.append("most energies are above the Fermi level: are they counted the other way?")
         e_low, e_high = extent["kinetic_eV"]
         k_low, k_high = extent["k"]

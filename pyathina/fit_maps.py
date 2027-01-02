@@ -27,7 +27,7 @@ import numpy as np
 from pyathina import peak_fit as pf
 from pyathina import xas_edges as xe
 from pyathina.models import within
-from pyathina.moment_maps import bin_stack
+from pyathina.moment_maps import bin_stack, changing_bins
 
 VALUES_PER_BLOCK = 2_000_000
 
@@ -54,8 +54,9 @@ class FitMaps:
     at_end: int = 0  # pixels with a position (left empty) or width at an end of what it may be
     position_window: float = 0.0
     unsure_background: int = 0  # pixels whose background from the data cannot be trusted
-    undetermined: int = 0  # pixels without the energies that tell a line (left empty)
+    undetermined: int = 0  # pixels whose data do not tell a line, or where it is (left empty)
     both_signs: int = 0  # pixels with lines above and below 0: no area %
+    changing: int = 0  # binned pixels that are not of the same camera pixels at all energies
 
     def remarks(self, unit: str = "eV") -> list[str]:
         """What to say of the pixels that were fitted, but not well."""
@@ -70,11 +71,14 @@ class FitMaps:
         elif self.at_end:
             said.append(f"in {self.at_end} a width reached its limit")
         if self.undetermined:
-            said.append(f"in {self.undetermined} the energies with a value do not determine a line (left empty)")
+            place = f" or its position within ± {self.position_window:g} {unit}" if self.position_window else ""
+            said.append(f"in {self.undetermined} the data do not determine a line{place} (left empty)")
         if self.both_signs:
             said.append(f"in {self.both_signs} a line is below 0: no area %")
         if self.unsure_background:
             said.append(f"in {self.unsure_background} the background from the data hangs on noise")
+        if self.changing:
+            said.append(f"{self.changing} {'is' if self.changing == 1 else 'are'} not of the same camera pixels at all energies")
         return said
 
 
@@ -108,13 +112,18 @@ def _not_determined(template: pf.FitModel, xs, inside: set[str], grid) -> set[tu
     """What the energies ``xs`` do not determine, (parameter, uid), of the
     lines of the components ``inside`` the fit range (``grid`` runs over it):
     the least squares gave one of many solutions, with a residual of 0, or as
-    good as that of a right fit, and nothing said."""
+    good as that of a right fit, and nothing said. A width is that of every
+    line that uses it, wherever the component lies that holds it."""
     least = {c.uid: _SEEN * np.max(np.abs(_unit_lines(template, c, grid))) for c in template.components}
-    matrix, keys = _design(template, xs)
+    matrix, keys = _design(template, xs, lines_only=True)
     matrix = np.where(np.abs(matrix) < [least.get(uid, 0.0) for _kind, uid in keys], 0.0, matrix)
     moved, moved_keys = _design_of_shapes(template, xs, least)
     matrix, keys = np.hstack([matrix, moved]), keys + moved_keys
-    return {key for key, error in zip(keys, _errors(matrix)) if key[1] in inside and not np.isfinite(error)}
+    lost = {key for key, error in zip(keys, _errors(matrix)) if not np.isfinite(error)}
+    return {
+        (name, component.uid) for component in template.components if component.uid in inside
+        for name in component.parameter_names() if (name, pf.owner(template, component, name).uid) in lost
+    }
 
 
 def _errors(matrix) -> np.ndarray:
@@ -127,8 +136,18 @@ def _errors(matrix) -> np.ndarray:
 
 def _height_errors(template: pf.FitModel, xs) -> dict[str, float]:
     """How unsure ``xs`` leave the height of each line of this shape."""
-    matrix, keys = _design(template, xs)
+    matrix, keys = _design(template, xs, lines_only=True)
     return {uid: error for (kind, uid), error in zip(keys, _errors(matrix)) if kind == "height"}
+
+
+def _lost_lines(template: pf.FitModel, xs, inside: set[str], grid, with_all: dict[str, float]) -> set[str]:
+    """The lines ``inside`` the fit range of which the energies ``xs``, those
+    with a value in a pixel, do not tell enough. ``with_all``: how unsure all
+    energies of the stack leave the heights (:func:`_height_errors`)."""
+    return {uid for _parameter, uid in _not_determined(template, xs, inside, grid)} | {
+        uid for uid, error in _height_errors(template, xs).items()
+        if uid in inside and not error <= _UNSURE * with_all[uid]
+    }
 
 
 def _check_energies(template: pf.FitModel, xs, inside: set[str], grid) -> None:
@@ -246,26 +265,13 @@ def fit_maps(
     reach = 1e-6 * float(np.ptp(xs))
     in_range = {uid for uid, area in unit_areas.items() if area > reach}
     _check_energies(template, xs, in_range, grid)
+    common = (residual, flags, grid, in_range, progress, cancelled)
     if linear:
-        alone = _linear_fit(template, x, xs, flat, inside, kept, heights, residual, flags, block, progress, cancelled)
-        for component in template.components:
-            positions[component.uid][kept] = float(component.position.value)
+        failed = _linear_fit(template, x, flat, inside, kept, heights, positions, block, *common)
         for component in peaks:
             areas[component.uid] = heights[component.uid] * unit_areas[component.uid]
-        if alone.any():
-            # Each from its own finite points, as the Peak fitting window
-            # fits such a spectrum; too few points left: no value, counted.
-            failed = _pixel_fits(
-                template, options, x, xs, flat, alone, heights, positions, areas,
-                residual, flags, grid, in_range, progress, cancelled,
-            )
-            for uid in positions:
-                positions[uid][alone & ~np.isfinite(residual)] = np.nan
     else:
-        failed = _pixel_fits(
-            template, options, x, xs, flat, kept, heights, positions, areas,
-            residual, flags, grid, in_range, progress, cancelled,
-        )
+        failed = _pixel_fits(template, options, x, xs, flat, kept, heights, positions, areas, *common)
     # (One area not known: neither are the shares. A line with a fixed height
     # had 100 % where the fit had failed.)
     total = pf.area_total([areas[c.uid] for c in peaks]) if peaks else np.full(pixels, np.nan)
@@ -293,6 +299,7 @@ def fit_maps(
         unsure_background=int(np.count_nonzero(flags["unsure"])),
         undetermined=int(np.count_nonzero(flags["undetermined"])),
         both_signs=int(np.count_nonzero(both_signs)),
+        changing=int(np.count_nonzero(changing_bins(stack, options.binning, inside).ravel() & kept)),
     )
 
 
@@ -330,20 +337,22 @@ def _background_per_pixel(template: pf.FitModel) -> bool:
     return template.background in pf.DATA_BACKGROUNDS or template.background == "edge_steps"
 
 
-def _design(template: pf.FitModel, xs) -> tuple[np.ndarray, list[tuple[str, str]]]:
+def _design(template: pf.FitModel, xs, *, lines_only: bool = False) -> tuple[np.ndarray, list[tuple[str, str]]]:
     """The columns of the linear problem: each free height's lines (with
     their share of an active Shirley background), then the free offset and
-    slope."""
+    slope. ``lines_only``: without that share, which goes on beside a line and
+    is no reading of it."""
     columns, keys = [], []
+    at = pf.integral_energies(template, xs)
     for component in template.components:
         if component.height.fixed:
             continue
-        unit = _unit_lines(template, component, xs)
-        if template.background == "shirley" and not component.is_step:
+        unit = _unit_lines(template, component, at)
+        if template.background == "shirley" and not component.is_step and not lines_only:
             unit = unit + float(template.shirley.value) * pf.cumulative_integral(
-                xs, unit, from_low_x=template.binding_energy
+                at, unit, from_low_x=template.binding_energy
             )
-        columns.append(unit)
+        columns.append(unit[:xs.size])
         keys.append(("height", component.uid))
     free = [n for n in pf.BACKGROUND_PARAMETERS.get(template.background, ()) if not getattr(template, n).fixed]
     if "offset" in free:
@@ -391,9 +400,12 @@ def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> tuple[np
         if steps is None:
             raise ValueError("Place the edge-step points first.")
         for index in range(spectra.shape[1]):
-            levels = xe.levels_from_data(x, spectra[:, index], steps)  # all energies
-            if np.all(np.isfinite(levels)):
-                result[:, index] = xe.edge_step_curve(xs, steps, levels)
+            try:
+                levels = xe.levels_from_data(x, spectra[:, index], steps)  # all energies
+            except ValueError:  # no value at one of the points
+                result[:, index] = np.nan
+                continue
+            result[:, index] = xe.edge_step_curve(xs, steps, levels)
         return result, found
     for index in range(spectra.shape[1]):
         in_range = spectra[inside, index]
@@ -405,22 +417,58 @@ def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> tuple[np
 
 
 def _linear_fit(
-    template, x, xs, flat, inside, kept, heights, residual, flags, block, progress, cancelled
-) -> np.ndarray:
-    """Every kept pixel at once. Returns the pixels it left alone: those
-    with a point without a value in the fit range, which need the fit of
-    their own finite points (one NaN in the product made the whole pixel
-    NaN, and a layer of NaN every pixel)."""
-    alone = np.zeros(flat.shape[1], dtype=bool)
-    matrix, keys = _design(template, xs)
-    fixed = _fixed_part(template, xs)
-    per_pixel_background = _background_per_pixel(template)
+    template, x, flat, inside, kept, heights, positions, block, residual, flags, grid, in_range,
+    progress, cancelled,
+) -> int:
+    """Every kept pixel, those with a value at the same energies at once (one
+    NaN in the product made the whole pixel NaN, and a layer of NaN every
+    pixel). Returns how many have too few energies for what is free."""
+    failed = 0
+    with_all = _height_errors(template, x[inside])
+    # (Not the height of a line outside the fit range: nothing there depends on it.)
+    free = sum(
+        holder is template or holder.is_step or holder.uid in in_range
+        for holder, _name in pf._free_entries(template)
+    )
     pixels = flat.shape[1]
+    for start in range(0, pixels, block):
+        stop = min(start + block, pixels)
+        chosen = np.flatnonzero(kept[start:stop]) + start
+        finite = np.isfinite(flat[np.ix_(inside, chosen)])
+        # (Eight energies in a byte: with one in each, this took longer than the fit.)
+        _packed, first, which = np.unique(
+            np.packbits(finite, axis=0), axis=1, return_index=True, return_inverse=True
+        )
+        which = np.reshape(which, -1)
+        for index, pattern in enumerate(finite[:, first].T):
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Fit maps cancelled.")
+            alike, energies = chosen[which == index], inside[pattern]
+            if energies.size < max(free, 3):
+                failed += alike.size
+                continue
+            lost = set() if pattern.all() else _lost_lines(template, x[energies], in_range, grid, with_all)
+            flags["undetermined"][alike] = bool(lost)
+            found, known = _solve_alike(template, x, flat, energies, alike, residual, flags)
+            failed += int(np.count_nonzero(~known))
+            for component in template.components:
+                if component.uid not in lost:
+                    height = found.get(component.uid, float(component.height.value))
+                    heights[component.uid][alike] = np.where(known, height, np.nan)
+                    positions[component.uid][alike] = np.where(known, float(component.position.value), np.nan)
+        if progress is not None:
+            progress(stop, pixels)
+    return failed
+
+
+def _solve_alike(template, x, flat, energies, chosen, residual, flags) -> tuple[dict, np.ndarray]:
+    """The free heights, by uid, in the pixels ``chosen``, which all have a
+    value at ``energies``; and which pixels have a background (none without a
+    level for the edge steps)."""
+    xs = x[energies]
+    matrix, keys = _design(template, xs)
     free = matrix.shape[1]
-    dof = max(xs.size - free, 1)
     pseudo = np.linalg.pinv(matrix) if free else np.zeros((0, xs.size))
-    shares = pf.area_shares(xs)
-    felt = shares @ matrix @ pseudo
     # The bounds of the window's fit (peak_fit._bounds): a height stays on
     # the side of 0 it starts on; the offset and slope are free.
     lower = np.full(free, -np.inf)
@@ -431,49 +479,43 @@ def _linear_fit(
                 lower[row] = 0.0
             else:
                 upper[row] = 0.0
-    for start in range(0, pixels, block):
-        if cancelled is not None and cancelled():
-            raise InterruptedError("Fit maps cancelled.")
-        stop = min(start + block, pixels)
-        chosen = np.flatnonzero(kept[start:stop]) + start
-        if chosen.size:
-            whole = np.all(np.isfinite(flat[np.ix_(inside, chosen)]), axis=0)
-            alone[chosen[~whole]] = True
-            chosen = chosen[whole]
-        if chosen.size:
-            target = flat[np.ix_(inside, chosen)].astype(np.float64) - fixed[:, None]
-            if per_pixel_background:
-                spectra = flat[:, chosen].astype(np.float64)
-                backgrounds, found = _data_backgrounds(template, x, xs, inside, spectra)
-                target = target - backgrounds
-            coefficients = pseudo @ target
-            crossed = np.flatnonzero(
-                np.any((coefficients < lower[:, None]) | (coefficients > upper[:, None]), axis=0)
-            )
-            if crossed.size:
-                # A state missing there came out negative (area % above 100)
-                # where the window's fit gives 0: solved again within the bounds.
-                from scipy.optimize import lsq_linear  # here: loading scipy is slow
-                for column in crossed:
-                    coefficients[:, column] = lsq_linear(
-                        matrix, target[:, column], bounds=(lower, upper), method="bvls"
-                    ).x
-            remainder = target - matrix @ coefficients
-            residual[chosen] = np.sqrt(np.sum(remainder**2, axis=0) / dof)
-            if per_pixel_background and template.background in pf.DATA_BACKGROUNDS:
-                areas = np.abs(shares @ (matrix @ coefficients + fixed[:, None]))
-                for column, details in enumerate(found):
-                    details["area_uncertainty"] = pf.area_uncertainty(details, felt, areas[column])
-                    flags["unsure"][chosen[column]] = pf.background_unsure(details)
-            for row, (kind, uid) in enumerate(keys):
-                if kind == "height":
-                    heights[uid][chosen] = coefficients[row]
-        if progress is not None:
-            progress(stop, pixels)
-    for component in template.components:  # fixed heights stay
-        if component.height.fixed:
-            heights[component.uid][kept & ~alone] = float(component.height.value)
-    return alone
+    target = flat[np.ix_(energies, chosen)].astype(np.float64) - _fixed_part(template, xs)[:, None]
+    if _background_per_pixel(template):
+        spectra = flat[:, chosen].astype(np.float64)
+        backgrounds, found = _data_backgrounds(template, x, xs, energies, spectra)
+        target = target - backgrounds
+    coefficients = pseudo @ target
+    crossed = np.flatnonzero(
+        np.any((coefficients < lower[:, None]) | (coefficients > upper[:, None]), axis=0)
+    )
+    if crossed.size:
+        # A state missing there came out negative (area % above 100)
+        # where the window's fit gives 0: solved again within the bounds.
+        from scipy.optimize import lsq_linear  # here: loading scipy is slow
+        for column in crossed:
+            coefficients[:, column] = lsq_linear(
+                matrix, target[:, column], bounds=(lower, upper), method="bvls"
+            ).x
+    remainder = target - matrix @ coefficients
+    if xs.size > free:  # else the model goes through every point: a 0 that says nothing of the fit
+        residual[chosen] = np.sqrt(np.sum(remainder**2, axis=0) / (xs.size - free))
+    if template.background in pf.DATA_BACKGROUNDS:
+        peaks = np.array([kind == "height" and not template.find(uid).is_step for kind, uid in keys], dtype=bool)
+        held_lines = sum(
+            float(component.height.value) * _unit_lines(template, component, xs)
+            for component in template.components if component.height.fixed and not component.is_step
+        )
+        shares = pf.area_shares(xs)
+        areas = np.abs(shares @ matrix[:, peaks] @ coefficients[peaks] + np.sum(shares * held_lines))
+        # A height at its limit stays there, as in the window's fit.
+        held = (coefficients == lower[:, None]) | (coefficients == upper[:, None])
+        limits, which = np.unique(held, axis=1, return_inverse=True)
+        felt = [pf.area_response(xs, matrix[:, ~at], peaks[~at]) for at in limits.T]
+        for pixel, area, details, at in zip(chosen, areas, found, np.reshape(which, -1)):
+            details["area_uncertainty"] = pf.area_uncertainty(details, felt[at], area)
+            flags["unsure"][pixel] = pf.background_unsure(details)
+    solved = {uid: coefficients[row] for row, (kind, uid) in enumerate(keys) if kind == "height"}
+    return solved, np.all(np.isfinite(target), axis=0)
 
 
 def _pixel_fits(
@@ -512,16 +554,12 @@ def _pixel_fits(
         widest = 0.999 * pf._bounds("fwhm_g", 0.0, float(x[with_value].min()), float(x[with_value].max()))[1]
         key = with_value.tobytes()
         if key not in lost:
-            some = np.sort(x[with_value])
-            lost[key] = {uid for _parameter, uid in _not_determined(template, some, in_range, grid)} | {
-                uid for uid, error in _height_errors(template, some).items()
-                if uid in in_range and not error <= _UNSURE * with_all[uid]
-            }
-        flags["undetermined"][pixel] = bool(lost[key])
+            lost[key] = _lost_lines(template, np.sort(x[with_value]), in_range, grid, with_all)
         residual[pixel] = result.rse
         flags["unsure"][pixel] = pf.background_unsure(result.background_details)
         for component in result.model.components:
             if component.uid in lost[key]:
+                flags["undetermined"][pixel] = True
                 continue
             heights[component.uid][pixel] = float(component.height.value)
             positions[component.uid][pixel] = float(component.position.value)
@@ -530,6 +568,10 @@ def _pixel_fits(
                 if abs(component.position.value - start) >= 0.999 * window:
                     # It ran to the end of its window: no line found there.
                     flags["at_end"][pixel] = True
+                    positions[component.uid][pixel] = np.nan
+                elif not np.isfinite(component.position.error):
+                    # No line there to have a place: that of the start came out.
+                    flags["undetermined"][pixel] = True
                     positions[component.uid][pixel] = np.nan
             # (A line that takes its widths from another has some of its own, unused.)
             widths = (

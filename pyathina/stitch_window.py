@@ -46,7 +46,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import stitch_spectra as st
 from pyathina.cursors import wait_cursor
-from pyathina.formatting import parse_finite, typed_list
+from pyathina.formatting import parse_finite, typed_list, unlike_units
 from pyathina.graph_axis import look_axes
 from pyathina.graph_look import GraphLook
 from pyathina.profile_operations import PROFILE_CURVE_COLORS
@@ -76,6 +76,7 @@ class StitchSource:
     record: dict = field(default_factory=dict)  # for the history: the line and its calibration
     keep: object = None  # what the caller needs to save the result
     ids: list = field(default_factory=list)  # which spectrum each window is, wherever it stands
+    units: list[str] = field(default_factory=list)  # of the values of each window ("": not known)
 
     def __post_init__(self) -> None:
         if not self.ids:  # by their number
@@ -84,8 +85,8 @@ class StitchSource:
     def same_as(self, other: StitchSource | None) -> bool:
         return (
             other is not None
-            and (self.title, self.axis, self.photon, self.notes, len(self.windows))
-            == (other.title, other.axis, other.photon, other.notes, len(other.windows))
+            and (self.title, self.axis, self.photon, self.units, self.notes, len(self.windows))
+            == (other.title, other.axis, other.photon, other.units, other.notes, len(other.windows))
             and all(
                 one.name == two.name
                 and np.array_equal(one.energy, two.energy) and np.array_equal(one.values, two.values)
@@ -96,10 +97,13 @@ class StitchSource:
 
     def warnings(self, used: list[int]) -> list[str]:
         """What is said in orange of the windows that are used."""
-        if len({round(self.photon[k], 6) for k in used if self.photon and self.photon[k]}) < 2:
-            return []
-        which = "spectra" if self.windows[0].position is None else "layers"
-        return [f"The {which} have different photon energies: their lines are at different kinetic energies."]
+        said = []
+        if len({round(self.photon[k], 6) for k in used if self.photon and self.photon[k]}) > 1:
+            which = "spectra" if self.windows[0].position is None else "layers"
+            said.append(f"The {which} have different photon energies: their lines are at different kinetic energies.")
+        if units := unlike_units(self.units[k] for k in used if self.units):
+            said.append(f"The spectra have different units ({', '.join(units)}): their values are not converted.")
+        return said
 
 
 def places_before(ids: list, before: list) -> list[int | None]:

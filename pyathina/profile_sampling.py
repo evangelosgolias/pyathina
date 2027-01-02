@@ -6,11 +6,12 @@ from typing import Any, Protocol, runtime_checkable
 import numpy as np
 
 from pyathina.analysis import stored_analysis_metadata
-from pyathina.image_operations import angle_period
+from pyathina.image_operations import angle_period, finite_ends
 from pyathina.models import PIXEL_ROUNDING, ImageStack
 from pyathina.processing import line_profile_from_image
 from pyathina.xpsprofile import (
     XPSScale,
+    pixel_shape_from_metadata,
     xps_binding_energy_axis,
     xps_kinetic_energy_axis,
 )
@@ -65,14 +66,16 @@ def sampled_angle_period(stack: ImageStack, values: np.ndarray) -> float | None:
     period = angle_period(stack) or record.get("angle_period")
     if period is None:
         return None
-    low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
+    low, high = finite_ends(values)
     turn = period * (1.0 + PIXEL_ROUNDING)  # π in single precision is above π
     if max(-low, high) <= 0.5 * turn or 0.0 <= low and high <= turn:
         return period
-    folded = high - low <= turn and any(
-        np.any(np.abs(np.diff(image.astype(np.float64), axis=axis)) > 0.5 * period)
-        for image in np.reshape(values, (-1, *np.shape(values)[-2:])) for axis in (0, 1)
-    )
+    with np.errstate(invalid="ignore"):  # infinite values beside each other
+        folded = high - low <= turn and any(
+            np.any((jumps > 0.5 * period) & np.isfinite(jumps))
+            for image in np.reshape(values, (-1, *np.shape(values)[-2:])) for axis in (0, 1)
+            for jumps in [np.abs(np.diff(image.astype(np.float64), axis=axis))]
+        )
     return period if folded else None
 
 
@@ -133,15 +136,15 @@ def sample_line_profile_from_points(
     index = min(max(int(frame_index), 0), stack.n_images - 1)
     start = tuple(float(value) for value in start_xy)
     end = tuple(float(value) for value in end_xy)
-    start_px, end_px = stack.physical_line_to_pixel(start, end)
+    line = stack.line_on_pixels(start, end, width)
+    start_px, end_px = line["start_xy"], line["end_xy"]
+    if even_in_pixels:
+        line["samples"] = None
     period = sampled_angle_period(stack, stack.data[index])
     distance_px, profile = line_profile_from_image(
         stack.data[index],
-        start_px,
-        end_px,
-        width_px=width,
+        **line,
         interpolation_order=interpolation_order,
-        samples=None if even_in_pixels else stack.line_samples_px(start, end),
         period=period,
     )
     distance = stack.line_distance_axis(start, end, profile.size, distance_px)
@@ -210,6 +213,7 @@ def sample_xps_profile_from_points(
         high_px,
         start_voltage=scale.start_voltage,
         energy_per_pixel=scale.energy_per_pixel,
+        pixel_shape=pixel_shape_from_metadata(stack.data_array.attrs, (int(frame_index), stack.n_images)),
     )
     profile = line.profile
     start_xy_out, end_xy_out = line.start_xy, line.end_xy

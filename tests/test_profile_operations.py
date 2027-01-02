@@ -257,6 +257,25 @@ class ProfileOperationTests(unittest.TestCase):
             y = np.array([1.0, 2.0, value, 4.0, 5.0])
             self.assertEqual(smooth_profile(x[:5], y, algorithm="hampel", window=5, sigma=3.0)[0][2], kept)
 
+    def test_savitzky_golay_keeps_a_polynomial_of_its_order(self) -> None:
+        # With 101 points and order 10 a flat 100 came out as 6e-9.
+        x = np.linspace(-1.0, 1.0, 401)
+        for window, order in ((5, 2), (21, 4), (51, 10), (101, 10), (201, 7), (301, 20)):
+            for power in (0, 1, min(order, 6)):
+                with self.subTest(window=window, order=order, power=power):
+                    y = 100.0 * x**power
+                    smooth, details = smooth_profile(x, y, algorithm="savitzky_golay", window=window, polynomial_order=order)
+                    np.testing.assert_allclose(smooth, y, atol=1e-8)
+                    self.assertEqual((details["window"], details["polynomial_order"]), (window, order))
+
+    def test_savitzky_golay_is_that_of_scipy(self) -> None:
+        from scipy.signal import savgol_filter
+
+        y = np.random.default_rng(4).normal(100.0, 10.0, 80)
+        for window, order in ((3, 0), (5, 2), (7, 3), (11, 4), (21, 5)):
+            smooth, _details = smooth_profile(None, y, algorithm="savitzky_golay", window=window, polynomial_order=order)
+            np.testing.assert_allclose(smooth, savgol_filter(y, window, order), rtol=1e-9)
+
     def test_angles_are_smoothed_across_the_fold(self) -> None:
         # The mean of 88 and -88 degrees of an axis was 0 (2026-12-26).
         x = np.arange(31.0)

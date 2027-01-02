@@ -20,7 +20,7 @@ from matplotlib.colors import hsv_to_rgb
 
 from pyathina import complex_data, hdf5_parallel, ondemand
 from pyathina.io import load_stack_auto, load_stacks_from_files
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, same_places
 
 
 class ComponentTests(unittest.TestCase):
@@ -116,6 +116,88 @@ class ComponentTests(unittest.TestCase):
                     offset = offset[np.isfinite(offset)]
                     np.testing.assert_allclose(offset, np.round(offset[0]), atol=1e-6)
                     self.assertTrue(np.isnan(unwrapped[1]).all())
+
+    def test_pixels_of_zero_tell_nothing_of_the_turns(self) -> None:
+        # The phase of 0 is that of the signs of two zeros: an empty border made
+        # a smooth step of 100° one of -260° in the illuminated part.
+        true = np.deg2rad(60.0 + 100.0 * np.arange(6))[:, None, None]
+        lit = np.zeros((16, 16))
+        lit[5:11, 5:11] = 1.0
+        slope = 0.3 * np.arange(16)
+        for border in (0.0, complex(-0.0, 0.0), complex(-0.0, -0.0), np.nan):
+            for shape in ((6, 1, 16, 16), (1, 6, 16, 16), (6, 16, 16)):
+                with self.subTest(border=border, shape=shape):
+                    values = np.where(lit, np.exp(1j * (true + slope)), border)
+                    unwrapped = complex_data.component(
+                        values.reshape(shape), "phase", unwrap=True
+                    ).reshape(values.shape)
+                    offset = (unwrapped - true - slope)[:, lit > 0] / (2 * np.pi)
+                    np.testing.assert_allclose(offset, np.round(offset[0, 0]), atol=1e-9)
+                    np.testing.assert_array_equal(unwrapped[:, lit == 0], np.angle(values)[:, lit == 0])
+
+    def test_a_hot_pixel_does_not_choose_the_turns_between_the_layers(self) -> None:
+        y, x = np.mgrid[:48, :48] - 23.5
+        steps = 100.0 * np.arange(6)
+        values = np.exp(1j * np.radians(steps[:, None, None] + 8.0 * x)) * (np.hypot(x, y) < 20)
+        few = np.zeros((6, 48, 48), dtype=np.complex128)
+        few[:, 20, 20:25] = values[:, 20, 20:25]
+        for name, images in (("lit", values), ("five pixels lit", few)):
+            hot = images.copy()
+            hot[:, 2, 2] = 1e6  # its phase is always 0
+            for magnitudes, data in (("even", images), ("hot", hot)):
+                with self.subTest(name, magnitudes=magnitudes):
+                    phase = complex_data.component(data, "phase", unwrap=True, degrees=True)[:, 20, 22]
+                    np.testing.assert_allclose(phase - phase[0], steps, atol=1e-6)
+
+    def test_a_dark_border_tells_little_of_the_turns(self) -> None:
+        # The phase of its noise is chance, and its pixels are more than the lit
+        # ones: a smooth step of 100° was one of -260°.
+        true = np.deg2rad(60.0 + 100.0 * np.arange(6))[:, None, None]
+        lit = np.zeros((16, 16), dtype=bool)
+        lit[5:11, 5:11] = True
+        for level in (1e-6, 1e-3, 1e-2):
+            for seed in range(8):
+                rng = np.random.default_rng(seed)
+                noise = level * (rng.normal(size=(6, 16, 16)) + 1j * rng.normal(size=(6, 16, 16)))
+                values = np.where(lit, np.exp(1j * true), noise).astype(np.complex64)
+                for shape in ((6, 1, 16, 16), (1, 6, 16, 16), (6, 16, 16)):
+                    with self.subTest(level=level, seed=seed, shape=shape):
+                        unwrapped = complex_data.component(values.reshape(shape), "phase", unwrap=True)
+                        offset = (unwrapped.reshape(values.shape) - true)[:, 7:9, 7:9] / (2 * np.pi)
+                        np.testing.assert_allclose(offset, np.round(offset[0, 0, 0]), atol=1e-5)
+
+    def test_the_parts_of_an_image_cut_by_a_dead_line_lie_on_the_same_turns(self) -> None:
+        # Each part was on turns of its own: a step of 24° over the line was -336°.
+        y, x = np.mgrid[0:24, 0:48]
+        cuts = [np.zeros((24, 48), dtype=bool) for _ in range(4)]
+        cuts[0][:, 23] = cuts[1][:, 23:25] = cuts[2][11] = cuts[3][:, 30] = cuts[3][5] = True
+        for dead in (0.0, complex(-0.0, 0.0), np.nan, complex(np.nan, np.nan)):
+            for start, along_x, along_y in ((0, 12, 0), (100, -12, 3), (100, 6, -20), (-50, 25, 10), (170, 0, 0)):
+                true = np.deg2rad(start + along_x * x + along_y * y)
+                for cut in cuts:
+                    with self.subTest(dead=dead, start=start, along_x=along_x, cut=int(cut.sum())):
+                        values = np.where(cut, dead, np.exp(1j * (true + 0.9 * np.arange(3)[:, None, None])))
+                        unwrapped = complex_data.component(values, "phase", unwrap=True)
+                        offset = (unwrapped - true - 0.9 * np.arange(3)[:, None, None])[:, ~cut] / (2 * np.pi)
+                        np.testing.assert_allclose(offset, np.round(offset[0, 0]), atol=1e-9)
+                        np.testing.assert_array_equal(unwrapped[:, cut], np.angle(values)[:, cut])
+
+    def test_a_missing_image_does_not_put_others_on_another_turn(self) -> None:
+        # The first layers of the chunks were compared, whichever these were: one
+        # missing image, and layer 1 of a chunk was taken for layer 0.
+        y, x = np.mgrid[0:6, 0:7]
+        for step_t, step_z in ((100.0, 100.0), (-100.0, -100.0), (170.0, 10.0), (60.0, -150.0)):
+            true = step_t * np.arange(4)[:, None] + step_z * np.arange(3)
+            for missing in ([], [(1, 0)], [(0, 0)], [(0, 1)], [(2, 1), (1, 0)], [(3, 2)], [(1, 0), (1, 1)]):
+                with self.subTest(step_t=step_t, step_z=step_z, missing=missing):
+                    values = np.exp(1j * (np.deg2rad(true)[..., None, None] + 0.2 * x - 0.1 * y))
+                    for place in missing:
+                        values[place] = complex(np.nan, np.nan)
+                    unwrapped = complex_data.component(values, "phase", unwrap=True, degrees=True)
+                    offset = (unwrapped[:, :, 2, 3] - true - np.degrees(0.6 - 0.2)) / 360.0
+                    offset = offset[np.isfinite(offset)]
+                    self.assertEqual(offset.size, 12 - len(missing))
+                    np.testing.assert_allclose(offset, np.round(offset[0]), atol=1e-9)
 
     def test_unwrap_takes_values_in_any_memory_order(self) -> None:
         # 4D values with other axes first in memory came back as whatever the
@@ -275,6 +357,62 @@ class CombineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "axes"):
                 complex_data.combine_stacks(first, stack(axis, delays, "phase", "ps"), "magnitude_phase")
             complex_data.combine_stacks(first, stack(axis, delays, "phase", ""), "magnitude_phase")
+
+    def test_axes_far_from_the_origin_are_compared_by_their_steps(self) -> None:
+        # At 1 mm a millionth of the value is more than the whole image of six
+        # pixels of 0.1 nm: one stored the other way round was taken.
+        def stack(axis, values, name, unit="nm"):
+            result = ImageStack(np.ones((6, 6, 6)), name=name)
+            result.data_array = result.data_array.assign_coords({axis: (axis, values, {"units": unit})})
+            return ImageStack.from_xarray(result.data_array, name=name)
+
+        for origin in (0.0, 1e5, -1e6):
+            for axis in "xyz":
+                places = origin + 0.1 * np.arange(6)
+                first = stack(axis, places, "magnitude")
+                for other in (places[::-1], places + 0.1, places - 0.1):
+                    with self.subTest(axis, origin=origin, other=other[0]), self.assertRaisesRegex(ValueError, "axes"):
+                        complex_data.combine_stacks(first, stack(axis, other, "phase"), "magnitude_phase")
+                for same, unit in ((places, "nm"), (places / 1000.0, "µm")):
+                    complex_data.combine_stacks(first, stack(axis, same, "phase", unit), "magnitude_phase")
+
+    def test_axes_read_back_from_a_motor_are_the_same_as_written(self) -> None:
+        # The smallest step of such an axis is its jitter: what single precision
+        # or a text file keeps of it was taken for another axis.
+        rng = np.random.default_rng(3)
+        jitter = rng.normal(0.0, 2e-4, 24)
+        scan = 700.0 + 0.1 * np.arange(24) + jitter
+        repeated = 700.0 + 0.5 * np.repeat(np.arange(8), 3) + jitter
+        one_energy = 700.0 + jitter
+        gap = np.array([0.0, 0.1, 0.2, 1000.0])
+        # Steps of 10 fs, then coarse ones up to 1 ns.
+        delays = np.concatenate((0.01 * np.arange(41), [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]))
+        read_back = 700.0 + 0.0002 * np.random.default_rng(3).uniform(-1.0, 1.0, 20)
+        for name, own, other, same in (
+            ("single precision", scan, scan.astype(np.float32), True),
+            ("three decimals", scan, np.round(scan, 3), True),
+            ("six digits", scan, np.array([float(f"{value:g}") for value in scan]), True),
+            ("each energy three times", repeated, repeated.astype(np.float32), True),
+            ("each energy three times, three decimals", repeated, np.round(repeated, 3), True),
+            ("images at one energy", one_energy, one_energy.astype(np.float32), True),
+            ("images at one energy, read back to 0.2 meV", read_back, read_back.astype(np.float32), True),
+            ("images at one energy, to three decimals", read_back, np.round(read_back, 3), True),
+            ("fine and coarse delays", delays, delays.astype(np.float32), True),
+            ("one image", np.array([700.0002]), np.array([700.0]), True),
+            ("no value", np.array([np.nan, 1.0, 2.0]), np.array([np.nan, 1.0, 2.0]), True),
+            ("a step further", scan, scan + 0.1, False),
+            ("half a step further", scan, scan + 0.05, False),
+            ("backwards", scan, scan[::-1], False),
+            ("a finer scan", 700.0 + 0.001 * np.arange(6), 700.005 + 0.001 * np.arange(6), False),
+            ("another length", scan, scan[1:], False),
+            ("two exchanged before a large gap", gap, gap[[0, 2, 1, 3]], False),
+            ("delays a fine step later", delays, delays + 0.01, False),
+            ("delays in seconds, a part of a step later", 1e-12 * delays, 1e-12 * (delays + 0.003), False),
+            ("400 fs backwards", 1e-13 * np.arange(5), 1e-13 * np.arange(5)[::-1], False),
+        ):
+            with self.subTest(name):
+                self.assertIs(same_places(own, other), same)
+                self.assertIs(same_places(other, own), same)
 
     def test_a_magnitude_squared_gives_its_square_root(self) -> None:
         z = np.array([[[3 + 4j, -1j], [2.0, 5j]]])

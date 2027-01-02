@@ -63,7 +63,7 @@ hide it (``"hidden"``) instead of removing it. Its record adds::
     "text": "…",             # its label; "default_text" when cleared
     "default_text": "…",     # the profile's name, without the image's
     "hidden": False,
-    "band": [[x, y]] * 4,    # a line: the width it was averaged over
+    "band": [[x, y], ...],   # a line: the width it was averaged over, four corners or more
     "ends": ["#…", "#…"],    # a line: the colors of its start and end
     "xps": [{"label", "color", "point", "segment"}, …],  # XPS energies
 """
@@ -433,8 +433,8 @@ def _profile_fields(value: dict) -> dict:
     }
     if shape != "line":
         return fields
-    band = _finite_points(value.get("band"), 4)
-    if band is not None:
+    band = _finite_points(value.get("band"))
+    if band is not None and len(band) >= 4:
         fields["band"] = band
     ends = value.get("ends")
     if not (isinstance(ends, (list, tuple)) and len(ends) == 2):
@@ -654,14 +654,13 @@ def rescaled_drawing(attrs, old_axes, new_axes, units, old_units=None) -> dict |
             continue
         before = record["points"]
         record["points"] = [[map_x(x), map_y(y)] for x, y in before]
-        factor = record.get("scale_factor")
-        if is_mark(record) and factor not in (None, 1.0) and len(before) > 1:
+        if is_mark(record) and record.get("calibrated") and len(before) > 1:
             # A mark calibrated with Set scale… keeps its value: its factor
             # (units per axis unit) follows the axis units.
             old = mark_distance(before[0], before[1], marks_were_in)
             new = mark_distance(record["points"][0], record["points"][1], marks_in)
             if old > 0.0 and new > 0.0 and math.isfinite(old / new):
-                record["scale_factor"] = float(factor) * old / new
+                record["scale_factor"] *= old / new
     return with_drawing(attrs, records, marks_in)
 
 
@@ -687,22 +686,20 @@ def _another_length(x_units, old_x, new_x) -> bool:
 def rescaled_geometry(geometry, old_axes, new_axes, axis_units=None) -> dict | None:
     """A saved analysis' geometry (where a profile was measured, see
     pyathina.analysis) in physical coordinates on the same pixels when the
-    image's x and y coordinates change, as :func:`rescaled_drawing` does
-    for its drawing; with ``axis_units`` ({"x": …, "y": …}) the new units.
+    image's x and y coordinates (and z, where given) change, as
+    :func:`rescaled_drawing` does for its drawing; with ``axis_units`` ({"x": …, "y": …}) the new units.
     None when it cannot follow."""
     if not isinstance(geometry, dict):
         return None
+    # Of the Slice viewer: along the two axes of its view, perhaps z (whose
+    # values were taken for y's).
+    shown = [str(geometry.get(name, axis)) for name, axis in (("across", "x"), ("up", "y"))]
     maps = {
-        axis: _coordinate_map(old, new) for axis, old, new in zip("xy", old_axes, new_axes)
+        axis: _coordinate_map(old, new) for axis, old, new in zip("xyz", old_axes, new_axes) if axis in shown
     }
     if None in maps.values():
         return None
-    # Of the Slice viewer: along the two axes of its view, perhaps z (whose
-    # values were taken for y's).
-    map_x, map_y = (
-        maps.get(str(geometry.get(name, axis)), float)
-        for name, axis in (("across", "x"), ("up", "y"))
-    )
+    map_x, map_y = (maps.get(axis, float) for axis in shown)
 
     def point(value) -> list[float]:
         values = [float(v) for v in value]
@@ -734,6 +731,46 @@ def rescaled_geometry(geometry, old_axes, new_axes, axis_units=None) -> dict | N
     if isinstance(axis_units, dict) and "axis_units" in result:
         result["axis_units"] = {"x": str(axis_units.get("x", "")), "y": str(axis_units.get("y", ""))}
     return result
+
+
+def bends(geometry, old_axes, new_axes) -> bool:
+    """Whether a saved profile's area or line on an image, straight or an
+    ellipse on its old x and y values, is neither on the new ones: then its
+    corners (:func:`rescaled_geometry`) enclose other pixels. So it is where
+    the steps change unevenly; a rectangle and a level or upright line stay
+    straight. By over a quarter of the pixel it lies in: the steps of an axis read back from
+    a motor differ by a few hundredths, and made even they change an area by
+    one pixel in thousands."""
+
+    def bent(axis: int, start: float, end: float) -> bool:
+        """Whether even steps from start to end come out uneven."""
+        old, new = (np.asarray(axes[axis], dtype=np.float64).ravel() for axes in (old_axes, new_axes))
+        across = _coordinate_map(old, new)
+        between = (old > min(start, end)) & (old < max(start, end))
+        if across is None or not between.any():
+            return False
+        first, last = across(start), across(end)
+        straight = first + (old[between] - start) / (end - start) * (last - first)
+        return bool(np.any(np.abs(new[between] - straight) > 0.25 * np.abs(np.gradient(new))[between]))
+
+    kind = geometry.get("type") if isinstance(geometry, dict) else None
+    try:
+        if kind in ("circle", "ellipse"):
+            x, y, width, height = (float(value) for value in geometry["bounds"])
+            return bent(0, x, x + width) or bent(1, y, y + height)
+        if kind == "polygon":
+            points = [(float(point[0]), float(point[1])) for point in geometry["points"]]
+            edges = list(zip(points, points[1:] + points[:1]))
+        elif kind == "line_roi":
+            edges = [(geometry["start_physical"], geometry["end_physical"])]
+        else:
+            return False
+        return any(
+            start[0] != end[0] and start[1] != end[1] and (bent(0, start[0], end[0]) or bent(1, start[1], end[1]))
+            for start, end in edges
+        )
+    except (KeyError, TypeError, ValueError, IndexError):
+        return False
 
 
 def legacy_key_records(attrs) -> list[dict]:

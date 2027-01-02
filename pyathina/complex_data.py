@@ -29,7 +29,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.formatting import in_units, no_unit
-from pyathina.models import AXES_3D, AXES_4D, ImageStack, steps_differ
+from pyathina.models import AXES_3D, AXES_4D, NO_DIRECTION, ImageStack, same_places, steps_differ
 
 try:  # NumPy 1.25 and later
     from numpy.exceptions import ComplexWarning
@@ -170,6 +170,20 @@ def no_value(dtype) -> float | complex:
     return complex(np.nan, np.nan) if np.issubdtype(np.dtype(dtype), np.complexfloating) else np.nan
 
 
+def beside_complex(values):
+    """``values`` as they are taken among complex ones: a real NaN has no
+    imaginary part either. (NumPy gives it 0, which counted as measured.) A
+    plain number stays one: as an array it would make double precision of
+    single."""
+    if type(values) in (bool, int, float, complex):
+        return no_value(np.complex128) if values != values and type(values) is float else values
+    values = np.asarray(values)
+    if np.iscomplexobj(values) or values.dtype.kind != "f":
+        return values
+    missing = np.isnan(values)
+    return np.where(missing, no_value(np.complex128), values) if missing.any() else values
+
+
 def phase_range(degrees: bool = False) -> tuple[float, float]:
     """The range of the (wrapped) phase: −π…π, or −180…180 in degrees."""
     return (-180.0, 180.0) if degrees else (-float(np.pi), float(np.pi))
@@ -179,66 +193,142 @@ def phase_units(degrees: bool = False) -> str:
     return "°" if degrees else "rad"
 
 
-def _unwrap(phase: np.ndarray) -> np.ndarray:
-    """Unwrap each 2D image of ``phase`` (the last two axes) with
-    scikit-image's ``unwrap_phase`` (Herráez et al. 2002). Pixels that are
-    not finite take no part and stay NaN."""
+def carries_phase(values: np.ndarray) -> np.ndarray:
+    """Which complex ``values`` have a phase: the finite ones but 0, whose atan2
+    only tells the signs of two zeros (the empty border of a reconstruction)."""
+    return np.isfinite(values) & (values != 0)
+
+
+def phase_weights(values: np.ndarray) -> np.ndarray:
+    """How much the phase of each of the complex ``values`` (images, the last
+    two axes) tells, nothing (0) where there is none: the root of its
+    magnitude, as two are multiplied where two images are compared. None tells
+    more than the 20th largest of its image (of fewer, the smallest): one hot
+    pixel outweighed all others together."""
+    weights = np.sqrt(np.abs(values), out=np.zeros(values.shape, real_dtype(values.dtype)), where=carries_phase(values))
+    for image in weights.reshape(-1, *weights.shape[-2:]):  # (a view: new and whole)
+        telling = min(20, np.count_nonzero(image))
+        if telling:
+            np.minimum(image, np.partition(image, -telling, axis=None)[-telling], out=image)
+    return weights
+
+
+def _unwrap(phase: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Unwrap each 2D image of ``phase`` (the last two axes), that of complex
+    ``values``, with scikit-image's ``unwrap_phase`` (Herráez et al. 2002).
+    Pixels that carry no phase take no part and stay as they are. Areas they
+    part (a dead line) are each unwrapped on turns of their own: these are
+    brought onto the turns of the nearest pixels across the gap."""
+    from scipy import ndimage
     from skimage.restoration import unwrap_phase
 
-    phase = np.asarray(phase, dtype=np.float64)
-    if phase.ndim < 2:
+    if values.ndim < 2:
         raise ValueError("Phase unwrapping needs images (2D or more).")
-    result = np.empty(phase.shape)  # C order: written through reshape
-    images = phase.reshape(-1, *phase.shape[-2:])
-    out = result.reshape(-1, *phase.shape[-2:])
-    for index, image in enumerate(images):
-        finite = np.isfinite(image)
-        if finite.all():
-            out[index] = unwrap_phase(image)
-        elif not finite.any():
-            out[index] = np.nan
-        else:
+    result = np.array(phase, dtype=np.float64, order="C")  # written through reshape
+    out = result.reshape(-1, *values.shape[-2:])
+    for image, numbers in zip(out, values.reshape(-1, *values.shape[-2:])):
+        carried = carries_phase(numbers)
+        if carried.all():
+            image[:] = unwrap_phase(image)
+        elif carried.any():
             # Masked pixels take no part, but unwrap_phase never returns
             # when one of them holds NaN: they hold 0 instead.
-            masked = np.ma.masked_array(np.where(finite, image, 0.0), mask=~finite)
-            out[index] = np.ma.filled(unwrap_phase(masked), np.nan)
-    if phase.ndim > 2:
-        join_turns_of_chunks(result.reshape(-1, *phase.shape[-3:]))
+            masked = np.ma.masked_array(np.where(carried, image, 0.0), mask=~carried)
+            alone = np.ma.getdata(unwrap_phase(masked))
+            areas, count = ndimage.label(carried)  # neighbours by a side, as in unwrap_phase
+            if count > 1:
+                nearest = ndimage.distance_transform_edt(~carried, return_distances=False, return_indices=True)
+                across = unwrap_phase(image[tuple(nearest)])
+                between = ndimage.median(across - alone, areas, np.arange(1, count + 1))
+                turns = np.round(between / (2.0 * np.pi))
+                alone = alone + 2.0 * np.pi * np.concatenate(([0.0], turns))[areas]
+            image[carried] = alone[carried]
+    if values.ndim > 2:
+        join_turns(result, values)
     return result
 
 
-def join_turns(
-    layers: np.ndarray, *, degrees: bool = False, before: np.ndarray | None = None
-) -> np.ndarray | None:
-    """Unwrapping tells the phase of an image but for a whole number of
-    turns: each layer of ``layers`` (layers, rows, columns; changed in place)
-    is moved by the turns that bring it nearest to the layer before it (the
-    median over the pixels both have). Else a phase that goes up smoothly
-    with the energy jumped by 2π, and a mean over the layers was that of
-    different turns. ``before``: the layer the first one follows. Returns the
-    first layer with values, which that of the next chunk follows."""
-    turn = 360.0 if degrees else 2.0 * np.pi
-    first = None
-    for layer in layers:
-        if not np.isfinite(layer).any():
-            continue
-        if before is not None:
-            step = np.asarray(layer, dtype=np.float64) - before
-            step = step[np.isfinite(step)]
-            turns = np.round(np.median(step) / turn) if step.size else 0.0
-            if turns:
-                layer -= turn * turns
-        first = layer if first is None else first
-        before = layer
-    return before if first is None else first
+class TurnsBetweenImages:
+    """Unwrapping tells the phase of an image but for a whole number of turns.
+    This finds the turns to add to each image of 3D or 4D data, so that it is
+    nearest to its neighbours: the layer before it, and the same layer of the
+    chunk before. Else a phase that goes up smoothly with the energy jumped by
+    2π, and a mean over the layers was that of different turns.
+
+    Two images are compared by the median over the pixels that carry a phase
+    in both, each counted by its magnitudes: a dark border is noise, and its
+    phase chance, however large it is. The nearest ones are joined first (the
+    layers of a chunk before the chunks): over a missing image only where no
+    others lead round it, as two steps of 100° are one of -160°. The chunks are
+    given one at a time (:meth:`add`), so that data read on demand stay out of
+    memory."""
+
+    def __init__(self, *, degrees: bool = False) -> None:
+        self.turn = 360.0 if degrees else 2.0 * np.pi
+        self._pairs: list[tuple] = []  # how far apart, layers or chunks, the two images, turns between them
+        self._last: dict[int, tuple] = {}  # of each layer the last image with a phase
+        self._chunks = self._layers = 0
+
+    def add(self, phase: np.ndarray, weights: np.ndarray) -> None:
+        """The next chunk: its unwrapped images (layers, rows, columns), and
+        the :func:`phase_weights` of their pixels."""
+        chunk, self._chunks, self._layers = self._chunks, self._chunks + 1, len(phase)
+        layer_before = None
+        for layer, (image, weight) in enumerate(zip(phase, weights)):
+            if not weight.any():
+                continue
+            here = (chunk, layer)
+            for over_chunks, before in enumerate((layer_before, self._last.get(layer))):
+                if before is None:
+                    continue
+                there, other, other_weight = before
+                together = weight * other_weight
+                both = together > 0
+                if both.any():
+                    steps = np.asarray(image[both], dtype=np.float64) - other[both]
+                    steps = np.round(steps / self.turn).astype(np.int64)
+                    lowest = int(steps.min())
+                    counts = np.bincount(steps - lowest, together[both])
+                    median = lowest + int(np.searchsorted(np.cumsum(counts), 0.5 * counts.sum()))
+                    apart = (chunk - there[0]) + (layer - there[1])
+                    self._pairs.append((apart, over_chunks, there, here, median))
+            layer_before = self._last[layer] = (here, image, weight)
+
+    def turns(self) -> np.ndarray:
+        """The turns to add to each image (chunks, layers). The first image of
+        those that hang together stays as it is."""
+        turns = np.zeros((self._chunks, self._layers), dtype=np.int64)
+        group = np.arange(turns.size).reshape(turns.shape)
+        for _apart, _over_chunks, one, other, between in sorted(self._pairs):
+            if group[one] == group[other]:
+                continue
+            shift = turns[one] - between - turns[other]
+            if group[one] > group[other]:
+                one, other, shift = other, one, -shift
+            moved = group == group[other]
+            turns[moved] += shift
+            group[moved] = group[one]
+        return turns
 
 
-def join_turns_of_chunks(chunks: np.ndarray, *, degrees: bool = False) -> None:
-    """The same for 4D values (changed in place): the first layer of each
-    chunk follows that of the chunk before it, and the others follow it."""
-    before = None
-    for chunk in chunks:
-        before = join_turns(chunk, degrees=degrees, before=before)
+def join_turns(phase: np.ndarray, values: np.ndarray, *, degrees: bool = False) -> None:
+    """Bring the images of ``phase`` (3D or 4D, changed in place), each
+    unwrapped alone from the complex ``values``, onto the turns of their
+    neighbours (:class:`TurnsBetweenImages`)."""
+    if phase.ndim == 3:
+        phase, values = phase[np.newaxis], values[np.newaxis]
+    between = TurnsBetweenImages(degrees=degrees)
+    for images, numbers in zip(phase, values):
+        between.add(images, phase_weights(numbers))
+    turns = between.turns()
+    for place in zip(*np.nonzero(turns)):
+        phase[place][carries_phase(values[place])] += np.float64(between.turn * turns[place])
+
+
+def phase_of(values) -> np.ndarray:
+    """atan2(im, re) in rad. A value that is not finite, as of a division by
+    zero, has none: the signs of two infinities gave 45° and the like."""
+    return np.where(np.isfinite(values), np.angle(values), np.nan)
 
 
 def component(
@@ -270,9 +360,9 @@ def component(
     elif name == "imaginary":
         result = values.imag.copy()
     elif name == "phase":
-        result = np.angle(values)
+        result = phase_of(values)
         if unwrap:
-            result = _unwrap(result)
+            result = _unwrap(result, values)
         if degrees:
             result = np.degrees(result)
     else:
@@ -640,13 +730,7 @@ def _check_same_axes(first: ImageStack, second: ImageStack) -> None:
                 f"The {axis} axes of {first.name} ({units[1]}) and {second.name} ({units[0]}) "
                 "have units that do not go together."
             )
-        # By the size of the axis and its step, whatever the unit: delays of
-        # 0 to 50 ps in seconds are not those of 500 to 550 ps.
-        scale = float(np.nanmax(np.abs(np.concatenate([a, b])))) if a.size else 0.0
-        steps = np.abs(np.diff(a))
-        steps = steps[np.isfinite(steps) & (steps > 0)]
-        near = max(1e-9 * scale, 1e-3 * float(np.min(steps)) if steps.size else 0.0)
-        if not np.allclose(a, b, rtol=1e-6, atol=near, equal_nan=True):
+        if not same_places(a, b):
             raise ValueError(
                 f"The {axis} axes of {first.name} and {second.name} differ: "
                 "they must hold values of the same pixels."
@@ -787,11 +871,11 @@ def phase_ramp_fit(
         down = values[1:, :] * np.conj(values[:-1, :])
         if not np.any(along) or not np.any(down):
             raise ValueError("Too few neighbouring pixels to fit a phase ramp.")
-        a = _slope(along.sum(axis=0), columns)
-        b = _slope(down.sum(axis=1), rows)
+        a = _slope(along.sum(axis=0), np.abs(along).sum(axis=0), columns)
+        b = _slope(down.sum(axis=1), np.abs(down).sum(axis=1), rows)
     flattened = values * np.exp(-1j * _ramp(values.shape, a, b, columns, rows))
     total = flattened.sum()
-    if total == 0:
+    if np.abs(total) <= NO_DIRECTION * np.abs(flattened).sum():
         raise ValueError("The phase offset is undefined (the values cancel).")
     c = float(np.angle(total))
     return a, b, c
@@ -807,16 +891,23 @@ def _pixel_places(coords) -> np.ndarray | None:
     return (values - values[0]) * ((values.size - 1) / (values[-1] - values[0]))
 
 
-def _slope(products: np.ndarray, places: np.ndarray | None) -> float:
+def _slope(products: np.ndarray, sizes: np.ndarray, places: np.ndarray | None) -> float:
     """The slope of a phase ramp along one axis, from the summed products of
-    each pixel and the next one: the phase of their sum where the steps are
-    even; else the slope that turns each back by its own step so that they
-    add up to most (the same for even steps), below π over the largest step."""
+    each pixel and the next one (``sizes``: the sum of their magnitudes): the
+    phase of their sum where the steps are even; else the slope that turns each
+    back by its own step so that they add up to most (the same for even steps),
+    below π over the largest step that has products: one outside the fitted
+    area tells nothing. Products that cancel have no slope."""
     if places is None:
-        return float(np.angle(products.sum()))
+        products, sizes = products.sum(keepdims=True), sizes.sum(keepdims=True)
+    told = np.abs(products) > NO_DIRECTION * sizes
+    if not told.any():
+        raise ValueError("The phase ramp is undefined: the steps from pixel to pixel cancel.")
+    if places is None:
+        return float(np.angle(products[0]))
     from scipy.optimize import brentq
 
-    steps = np.diff(places)
+    products, steps = products[told], np.diff(places)[told]
     slopes = np.linspace(-np.pi, np.pi, 1441) / np.max(np.abs(steps))
     sums = (products[None, :] * np.exp(-1j * slopes[:, None] * steps[None, :])).sum(axis=1).real
     best = int(np.argmax(sums))

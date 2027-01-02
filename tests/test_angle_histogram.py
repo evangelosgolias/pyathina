@@ -232,6 +232,63 @@ class WindowTests(MainWindowTestCase):
         self.assertTrue(histogram.isVisible())
         return histogram
 
+    def test_one_infinite_pixel_leaves_the_threshold_its_decimals(self) -> None:
+        """A limit of 0.000005 became 0, and every pixel counted."""
+        histogram = self.open_histogram()
+        for extra in (np.inf, -np.inf, np.nan, 1.0):
+            values = np.tile([0.0, 4e-6, 5e-6, 6e-6], (30, 10))
+            values[0, 0] = extra
+            mask = self.window.add_stack_to_experiment(ImageStack(values[None], name="Fe"))
+            histogram._fill_only_where()
+            histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(mask))
+            histogram.spin_threshold.setValue(5e-6)
+            histogram.refresh()
+            self.assertEqual(histogram.spin_threshold.value(), 5e-6)
+            self.assertEqual(histogram.histogram.total, 600)
+
+    def phases(self) -> tuple:
+        """A complex dataset (22° and 32°) shown as its phase, and the window."""
+        phase = np.broadcast_to(np.array([22.0, 32.0])[:, None, None], (2, 12, 16))
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.exp(1j * np.deg2rad(phase)), name="Fe"))
+        display = self.window.display_experiment_item(item_id) or self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        display.set_complex_view("phase")
+        histogram = self.open_histogram()
+        histogram.set_target(display)
+        histogram.refresh()
+        return item_id, display, histogram
+
+    @staticmethod
+    def peaks(histogram) -> list[float]:
+        return [float(one.centers[np.argmax(one.counts)]) for _name, one in histogram.series_windows[-1].entries]
+
+    def test_a_series_waits_for_the_change_before_it(self) -> None:
+        """Asked for just after the phase went from radians to degrees, it
+        read the degrees as radians."""
+        _item_id, display, histogram = self.phases()
+        for degrees in (True, False, True):
+            display.set_phase_degrees(degrees)
+            histogram.show_layer_series()
+            np.testing.assert_allclose(self.peaks(histogram), [22.5, 32.5], atol=1.0)
+
+    def test_a_series_of_phases_takes_complex_datasets(self) -> None:
+        """They were left out without a word: one rose came for two datasets."""
+        item_id, display, histogram = self.phases()
+        ids = [item_id]
+        for name, phase, is_complex in (("Co", 62.0, True), ("Ni", 102.0, False)):
+            values = np.full((1, 12, 16), phase)
+            stack = ImageStack(np.exp(1j * np.deg2rad(values)) if is_complex else values, name=name)
+            if not is_complex:
+                stack.data_array.attrs["units"] = "deg"
+            ids.append(self.window.add_stack_to_experiment(stack))
+        for degrees in (False, True):
+            display.set_phase_degrees(degrees)
+            self.window.workspace.select_datasets(ids)
+            with patch.object(QMessageBox, "information") as box:
+                histogram.show_dataset_series()
+            box.assert_not_called()
+            np.testing.assert_allclose(self.peaks(histogram), [22.5, 62.5, 102.5], atol=1.0)
+
     def test_only_where_takes_the_layer_at_the_same_field(self) -> None:
         """An amplitude measured with the field down picked the pixels of the
         first layer with its values at the last field; so did the arrow map's
@@ -267,10 +324,21 @@ class WindowTests(MainWindowTestCase):
                 np.testing.assert_array_equal(mask, strong[layer])
                 field = self.window._arrow_map_field(display, settings)
                 np.testing.assert_array_equal(np.nan_to_num(field.weight[0]), np.arange(6) <= layer)
+            self.assertNotIn("paired", histogram.lbl_error.text())
             # Of a series: its own first layer, at 30 mT here.
             other = self.window.experiment.get(down)
             counted = histogram._pixel_mask(display, (16, 24), 0, other)
             np.testing.assert_array_equal(counted, strong[3])
+        # T and mT are not converted: by their number, and the window says so.
+        tesla = add(strong, fields / 1000, "tesla")
+        self.window.experiment.get(tesla).stack.data_array.coords["z"].attrs["units"] = "T"
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(tesla))
+        histogram.refresh()
+        self.assertEqual(
+            histogram.lbl_error.text(),
+            "⚠ Only where: the layers are in mT in angle and in T in tesla, and are paired by their number.",
+        )
 
     def test_the_domains_button_opens_it_on_the_active_image(self) -> None:
         self.window.processing.btn_angle_histogram.click()

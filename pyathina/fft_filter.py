@@ -252,7 +252,11 @@ class FFTFilterWindow(QMainWindow):
         # 179° and -179° are next to each other, not 358° apart. Where no two
         # neighbours are that far apart (the phase of a thin object), the
         # numbers are amounts, whose background can be taken off.
-        self._period = angle_period(self.stack) if angles_wrap(self.stack) else None
+        # (The jumps are asked of this layer: those of the others change
+        # nothing in it. Whether the numbers are directions at all is asked of
+        # the dataset: a layer of an unwrapped phase may lie within one turn.)
+        layer = select_stack_layers(self.stack, [self.current_layer], source_name=self.stack.name)
+        self._period = angle_period(self.stack) if angles_wrap(layer) else None
         if self._period is not None:
             turn = 2.0 * np.pi / self._period
             values = np.asarray(self.stack.data)
@@ -293,6 +297,7 @@ class FFTFilterWindow(QMainWindow):
         self.image_item.set_axes(self.stack.x_coords, self.stack.y_coords)
         self.image_plot.setLabel("top", self.stack.axis_label("x"))
         self.image_plot.setLabel("left", self.stack.axis_label("y"))
+        self.cancel_drawing()  # an outline begun on another spectrum
         self._shapes.clear()
         self._clear_shape_items()
         self._filtered_image = None
@@ -383,10 +388,11 @@ class FFTFilterWindow(QMainWindow):
 
     def _show_stack(self, stack: ImageStack) -> bool:
         """Go on with the dataset's values as they are now. The mask stays
-        with its frequencies; False when these changed: it is to be drawn
-        again."""
+        with its frequencies; False when these or their units changed: it is
+        to be drawn again."""
         shapes = list(self._shapes)
         frequencies = self._frequency_x, self._frequency_y
+        labels = [self._frequency_label(axis) for axis in "xy"]
         self.stack = stack
         self.current_layer = min(self.current_layer, stack.n_images - 1)
         with signals_blocked(self.spin_layer):
@@ -397,6 +403,7 @@ class FFTFilterWindow(QMainWindow):
         if not (
             np.array_equal(frequencies[0], self._frequency_x)
             and np.array_equal(frequencies[1], self._frequency_y)
+            and labels == [self._frequency_label(axis) for axis in "xy"]
         ):
             return not shapes
         for shape in shapes:
@@ -406,7 +413,7 @@ class FFTFilterWindow(QMainWindow):
 
     def set_layer(self, layer: int) -> None:
         self.current_layer = int(layer)
-        drawn = bool(self._shapes)
+        drawn = bool(self._shapes) or self._drawing
         self._load_layer()
         if drawn:
             self.status.setText("This layer is shown unfiltered. Draw the mask again.")

@@ -14,6 +14,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import xarray as xr
 
 from pyathina.experiment import Experiment
 from pyathina.image_operations import apply_image_filter, local_average, remove_background_by_flattening
@@ -21,6 +22,7 @@ from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
+from pyathina.xpsprofile import photon_energy_from_metadata
 
 
 class ConsoleCase(unittest.TestCase):
@@ -208,6 +210,141 @@ class AveragesBesideABrightPixel(ConsoleCase):
             padded = np.pad(image, (before, size - 1 - before), mode="edge")
             right = [[padded[y : y + size, x : x + size].mean() for x in range(12)] for y in range(9)]
             np.testing.assert_allclose(local_average(image, size), right, rtol=1e-12)
+
+
+class LayersKeepWhatIsTheirs(ConsoleCase):
+    """Energies and exposures go with the images they were recorded with."""
+
+    def scan(self) -> None:
+        stack = ImageStack(np.arange(4.0)[:, None, None] * np.ones((4, 6, 8)), name="Fe")
+        stack.data_array.attrs.update({
+            "Camera Exposure": {"value": [1.0, 2.0, 3.0, 4.0], "units": "s"},
+            "user_metadata": {"Photon Energy": {"value": [700.0, 710.0, 720.0, 730.0], "units": "eV"}},
+        })
+        self.start(Experiment())
+        self.experiment.add_stack(stack)
+
+    def recorded(self, name: str = "Fe") -> tuple[list, list | None]:
+        stack = self.item(name).full_stack
+        attrs = stack.data_array.attrs
+        return (
+            [photon_energy_from_metadata(attrs, (index, stack.n_images)) for index in range(stack.n_images)],
+            attrs.get("Camera Exposure", {}).get("value"),
+        )
+
+    def test_points_inserted_none(self) -> None:
+        for command in ("InsertPoints/M=2 1,0,", "InsertPoints/M=2 9,0,", "InsertPoints 1,-2,", "DeletePoints/M=2 1,0,"):
+            with self.subTest(command):
+                self.scan()
+                self.assertEqual(self.do(f"{command} Fe"), "")
+                self.assertEqual(self.recorded(), ([700.0, 710.0, 720.0, 730.0], [1.0, 2.0, 3.0, 4.0]))
+                self.assertEqual(self.item("Fe").full_stack.data.shape, (4, 6, 8))
+
+    def test_layers_reshaped_out_of_others(self) -> None:
+        # Half the pixels a layer: the last one holds pixels of the second image, and was still said to be at 730 eV.
+        for size, kept in (("(4,6,4)", False), ("(6,6,4)", False), ("(6,8,4)", True), ("(8,6,4)", True)):
+            with self.subTest(size):
+                self.scan()
+                said = self.do(f"Redimension/E=1/N={size} Fe")
+                self.assertEqual(self.recorded(), ([700.0, 710.0, 720.0, 730.0], [1.0, 2.0, 3.0, 4.0]) if kept else ([None] * 4, None))
+                self.assertEqual("have pixels of other layers now" in said, not kept)
+        self.scan()
+        self.do("Redimension/N=(4,6,4) Fe")  # cut, not reshaped
+        self.assertEqual(self.recorded()[1], [1.0, 2.0, 3.0, 4.0])
+
+    def test_scans_of_4d_data_joined_along_the_energies(self) -> None:
+        # The second scan was labelled by going on with the steps of the first: 715 eV was called 703.
+        for start, step in ((703, 1), (710, 2), (715, -2)):
+            with self.subTest(start=start):
+                self.start(Experiment())
+                for name, first, delta in (("Fe", 700, 1), ("Co", start, step)):
+                    self.do(f"Make/D/N=(4,3,3,2) {name}={first}+({delta})*r+1000*s", f'SetScale/P z {first},{delta},"eV",{name}')
+                    self.item(name).full_stack.data_array.attrs["Camera Exposure"] = {"value": [start, 2.0, 3.0], "units": "s"}
+                self.assertEqual(self.do("Concatenate/NP=2 {Fe,Co}, joined"), "")
+                joined = self.item("joined").full_stack
+                energies = [700.0, 701.0, 702.0, *(start + step * np.arange(3.0))]
+                self.assertEqual(joined.z_coords.tolist(), energies)
+                self.assertEqual(joined.axis_units("z"), "eV")
+                np.testing.assert_array_equal(joined.data[:, :, 0, 0], [energies, np.add(energies, 1000)])
+                self.assertEqual(joined.data_array.attrs["Camera Exposure"]["value"], [start, 2.0, 3.0] * 2)
+
+    def test_chunks_that_follow_as_layers(self) -> None:
+        # With other numbers of layers the chunks come one after the other, and each has the energies of its wave.
+        for first, chunks in (("(4,3,3,2)", 2), ("(4,3,3)", 1)):
+            for command in ("Concatenate", "Concatenate/NP"):
+                with self.subTest(first=first, command=command):
+                    self.start(Experiment())
+                    for name, size, start, step in (("Fe", first, 700, 1), ("Co", "(4,3,5,2)", 715, -2)):
+                        self.do(f"Make/D/N={size} {name}={start}+({step})*r", f'SetScale/P z {start},{step},"eV",{name}')
+                        layers = self.item(name).full_stack.n_images
+                        self.item(name).full_stack.data_array.attrs["Camera Exposure"] = {
+                            "value": [start + step * layer for layer in range(layers)], "units": "s",
+                        }
+                    self.assertEqual(self.do(f"{command} {{Fe,Co}}, joined"), "")
+                    joined = self.item("joined").full_stack
+                    energies = [700, 701, 702] * chunks + [715, 713, 711, 709, 707] * 2
+                    self.assertEqual(joined.data[:, 0, 0].tolist(), energies)
+                    self.assertEqual(joined.z_coords.tolist(), energies)
+                    self.assertEqual(joined.data_array.attrs["Camera Exposure"]["value"], energies)
+
+    def test_two_new_waves_of_one_name(self) -> None:
+        for names in ("a;b;a;d;", "a;b;A;d;"):
+            with self.subTest(names):
+                self.scan()
+                self.assertIn("one name twice", self.do(f'SplitWave/NAME="{names}" Fe'))
+                self.assertEqual([item.name for item in self.experiment.items()], ["Fe"])
+        self.assertEqual(self.do('SplitWave/NAME="a;b;c;d;a;" Fe'), "")  # the fifth is not needed
+        self.assertEqual([item.name for item in self.experiment.items()], ["Fe", "a", "b", "c", "d"])
+
+
+class SlopesAndOrders(ConsoleCase):
+    """Differentiate where X turns back, Sort by very large whole numbers."""
+
+    def slopes(self, x: list, command: str) -> tuple[list, str]:
+        self.start(Experiment())
+        y = 10 + 3 * np.array(x, dtype=float)
+        y[3] += 0.01
+        for name, values in (("Fe", y), ("field", np.array(x, dtype=float))):
+            self.experiment.add_profile(xr.DataArray(values, dims=("x",)), name=name, kind="line profile")
+        said = self.do(f"{command}/X=field/D=slope")
+        return self.item("slope").profile.values.round(3).tolist(), said
+
+    def test_no_slope_where_x_turns_back(self) -> None:
+        nan = np.nan
+        for x, command, wanted in (
+            ([0, 1, 2, 1.00001, 0], "Differentiate Fe", [3, 3, nan, 3, 3.01]),  # (-997 at the turn)
+            ([0, 1, 2, 1, 0], "Differentiate Fe", [3, 3, nan, 3, 3.01]),
+            ([0, 1, 2, 2, 3], "Differentiate Fe", [3, 3, nan, nan, 2.99]),
+            ([0, 1, 2, 2, 3], "Differentiate/METH=1 Fe", [3, 3, nan, 2.99, 2.99]),
+            ([0, 1, 2, 2, 3], "Differentiate/METH=2 Fe", [3, 3, 3, nan, 2.99]),
+            ([0, 1, 2, 1, 0], "Differentiate/METH=1 Fe", [3, 3, 2.99, 3.01, 3.01]),  # from a point to the next there is one
+        ):
+            with self.subTest(x=x, command=command):
+                found, said = self.slopes(x, command)
+                np.testing.assert_allclose(found, wanted, atol=1e-9)
+                count = int(np.isnan(wanted).sum())
+                self.assertEqual(said.count(f"no derivative (NaN) at {count} of the 5 X values of 'Fe'"), 1 if count else 0)
+        for x in ([0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [0, 1, 3, 3.5, 9]):
+            found, said = self.slopes(x, "Differentiate Fe")
+            self.assertEqual((said, np.isnan(found).any()), ("", False))
+
+    def test_times_in_nanoseconds_as_keys(self) -> None:
+        # In double precision all of them were the same, and the waves stayed as they were.
+        offsets = [3, 1, 0, 2]
+        for kind in (np.int64, np.uint64):
+            for origin in (0, 2**53, 1_700_000_000_000_000_000):
+                with self.subTest(kind=kind, origin=origin):
+                    self.start(Experiment())
+                    times = np.array([origin + offset for offset in offsets], dtype=kind)
+                    for name, values in (("time", times), ("counts", np.array(offsets) * 10.0), ("second", np.arange(4.0))):
+                        self.experiment.add_profile(xr.DataArray(values, dims=("x",)), name=name, kind="line profile")
+                    self.assertEqual(self.do(
+                        "Duplicate counts, rising, falling, byindex", "Sort {time,second}, rising", "Sort/R time, falling",
+                        "MakeIndex time, order", "IndexSort order, byindex",
+                    ), "")
+                    self.assertEqual(self.curve("rising")[0], [0, 10, 20, 30])
+                    self.assertEqual(self.curve("byindex")[0], [0, 10, 20, 30])
+                    self.assertEqual(self.curve("falling")[0], [30, 20, 10, 0])
 
 
 if __name__ == "__main__":

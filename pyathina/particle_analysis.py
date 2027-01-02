@@ -11,7 +11,7 @@ import numpy as np
 import pyqtgraph as pg
 from scipy import ndimage as ndi
 from scipy.spatial import ConvexHull
-from skimage import feature, filters, measure, restoration, segmentation
+from skimage import feature, filters, measure, morphology, restoration, segmentation
 from PyQt6.QtCore import QRectF, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -108,8 +108,64 @@ def _place_and_eccentricity(pixels: np.ndarray, x_edges: np.ndarray, y_edges: np
     weights = np.abs(np.diff(y_edges))[rows] * np.abs(np.diff(x_edges))[columns]
     places = np.stack([(0.5 * (edges[1:] + edges[:-1]))[at] for edges, at in ((x_edges, columns), (y_edges, rows))])
     x, y = np.average(places, axis=1, weights=weights)
-    small, large = np.linalg.eigvalsh(np.atleast_2d(np.cov(places, aweights=weights, ddof=0)))
+    # Counted from its first pixel: the mean of one place far from 0 is off it
+    # by a rounding, and that was taken for the length of a line.
+    spread = np.cov(places - places[:, :1], aweights=weights, ddof=0)
+    small, large = np.linalg.eigvalsh(np.atleast_2d(spread))
     return float(x), float(y), float(np.sqrt(np.clip(1.0 - small / large, 0.0, 1.0))) if large > 0.0 else 0.0
+
+
+# Two parts are cut apart where the way to the ground is shorter between them than in the smaller
+# one by more than so many pixels (the neck narrower by twice as many): the tolerance of ImageJ's
+# Process > Binary > Watershed (MAXFINDER_TOLERANCE in ij/plugin/filter/EDM.java, github.com/imagej/ImageJ).
+NECK = 0.5
+
+
+def _ridge_heights(distance: np.ndarray, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+    """The distance map, with the height that a top or a ridge has between the
+    pixels where it has one: along the middle of a rod at 10° the pixels alone
+    go up and down by more than a neck. ``rows`` and ``columns``: the places of
+    the pixels, in pixels. As trueEdmHeight in ij/plugin/filter/MaximumFinder.java:
+    no point is farther from the ground than a neighbour and the way to it."""
+    heights = distance.copy()
+    if min(distance.shape) < 3:
+        return heights
+    here = distance[1:-1, 1:-1]
+    found = here + 0.5 * np.hypot(*np.meshgrid(np.gradient(rows)[1:-1], np.gradient(columns)[1:-1], indexing="ij"))
+    ridge = np.zeros(here.shape, dtype=bool)
+    for down, right in ((0, 1), (1, 1), (1, 0), (1, -1)):
+        reach = []
+        for way in (1, -1):
+            to = tuple(slice(1 + way * step, size - 1 + way * step) for step, size in zip((down, right), distance.shape))
+            length = np.hypot(*np.meshgrid(rows[to[0]] - rows[1:-1], columns[to[1]] - columns[1:-1], indexing="ij"))
+            reach.append((distance[to], distance[to] + length))
+        (one, one_far), (other, other_far) = reach
+        across = (here >= one) & (here >= other)
+        ridge |= across
+        found = np.minimum(found, np.where(across, 0.5 * (one_far + other_far), np.minimum(one_far, other_far)))
+    heights[1:-1, 1:-1] = np.where(ridge & (here > 0.0), found, here)
+    return heights
+
+
+def _seeds(distance: np.ndarray, mask: np.ndarray, rows: np.ndarray, columns: np.ndarray, apart: int) -> np.ndarray:
+    """The seeds of the separation, numbered as they come: the tops of the
+    distance map, ``apart`` pixels from each other at least, from which every
+    way to a higher one leads down by more than NECK. Each top was one before,
+    and a rod, which has one every few pixels, was cut to pieces."""
+    neck = NECK * max(1.0, _axis_step(rows), _axis_step(columns))  # (of the longer side: known no better along it)
+    heights = np.where(mask, _ridge_heights(distance, rows, columns), -neck - 1.0)  # (the ground: below every neck)
+    # The tops of each particle by itself: looked for in all of them as one, a
+    # particle nearer than the peak distance to a larger one, with a gap
+    # between the two, got none and was lost.
+    peaks = feature.peak_local_max(heights, min_distance=apart, labels=measure.label(mask), exclude_border=False)
+    cut = morphology.reconstruction(heights - neck, heights)  # all tops lower by it; flat where one was no higher
+    tops = measure.label(morphology.local_maxima(cut), connectivity=2)
+    peaks = peaks[tops[tuple(peaks.T)] > 0]
+    at = tuple(peaks[np.lexsort(peaks.T[::-1])].T)
+    _tops, first, which = np.unique(tops[at], return_index=True, return_inverse=True)
+    seeds = np.zeros(distance.shape, dtype=np.int64)
+    seeds[at] = np.argsort(np.argsort(first))[which] + 1
+    return seeds
 
 
 def _uneven_distance(mask: np.ndarray, x_edges: np.ndarray, y_edges: np.ndarray) -> np.ndarray:
@@ -434,32 +490,25 @@ def analyze_particles(
     # The edges of the pixels give distances and a hull only where both axes
     # run one way (centre, area and perimeter go on as before where one does not).
     by_edges = uneven and runs_one_way(x_coords) and runs_one_way(y_coords)
+    # Square pixels (to 1 %), whichever of the two steps is the longer one.
+    alike = abs(dx - dy) <= 0.01 * max(dx, dy)
     if watershed_enabled and np.any(mask):
-        # Where the pixels are not square (to 1 %), distances as they are on the
+        # Where the pixels are not square, distances as they are on the
         # image, in sides of a square pixel of the same area: counted in pixels
         # a round particle is an oval, and was cut like two that touch.
         side = np.sqrt(dx * dy)
-        oblong = one_unit and side > 0.0 and abs(dx - dy) > 0.01 * dy
-        sampling = (dy / side, dx / side) if oblong else None
+        oblong = one_unit and side > 0.0 and not alike
+        sampling = (dy / side, dx / side) if oblong else (1.0, 1.0)
+        rows, columns = (step * np.arange(size) for step, size in zip(sampling, mask.shape))
         if one_unit and by_edges and side > 0.0 and not (_nearly_even(x_coords) and _nearly_even(y_coords)):
             # By the mean steps a round particle was cut to pieces where the
             # steps are finer or coarser.
-            distance = _uneven_distance(mask, _coord_edges(x_coords), _coord_edges(y_coords)) / side
+            x_edges, y_edges = _coord_edges(x_coords), _coord_edges(y_coords)
+            distance = _uneven_distance(mask, x_edges, y_edges) / side
+            rows, columns = (0.5 * np.abs(edges[1:] + edges[:-1] - 2.0 * edges[0]) / side for edges in (y_edges, x_edges))
         else:
             distance = ndi.distance_transform_edt(mask, sampling=sampling)
-        # The peaks of each particle by itself: looked for in all of them as
-        # one, a particle nearer than the peak distance to a larger one, with
-        # a gap between the two, got no peak and was lost.
-        peaks = feature.peak_local_max(
-            distance,
-            min_distance=max(1, int(peak_distance)),
-            labels=measure.label(mask),
-            exclude_border=False,
-        )
-        marker_mask = np.zeros(mask.shape, dtype=bool)
-        if peaks.size:
-            marker_mask[tuple(peaks.T)] = True
-        markers, _ = ndi.label(marker_mask)
+        markers = _seeds(distance, mask, rows, columns, max(1, int(peak_distance)))
         labels = (
             segmentation.watershed(
                 -distance,
@@ -495,10 +544,10 @@ def analyze_particles(
     pixel_areas = np.outer(np.abs(np.diff(y_edges)), np.abs(np.diff(x_edges)))
     length_scale = float(np.sqrt(pixel_area))
     # A perimeter is counted along the pixels' sides and diagonals: a length
-    # only where they are square (to 1 %, as exact as the count). On an axis
+    # only where they are square (the 1 % are as exact as the count). On an axis
     # that is nearly even it is as exact as on an even one. A step of 0.1 µm
     # is not as long as one of 0.1 nm, nor as one of 0.1 eV.
-    square = one_unit and abs(dx - dy) <= 0.01 * dy and (
+    square = one_unit and alike and (
         not uneven or (_nearly_even(x_coords) and _nearly_even(y_coords))
     )
     measurements = []
@@ -1017,6 +1066,9 @@ class ParticleAnalysisWindow(QMainWindow):
         return colours[np.ix_(even_grid(y), even_grid(x))] if is_uneven(x) or is_uneven(y) else colours
 
     def _update_table(self) -> None:
+        # (The selection is of rows: what was chosen is another particle once
+        # the rows were filled anew and sorted.)
+        self.table.clearSelection()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(self.result.measurements))
         for row_index, record in enumerate(self.result.measurements):
@@ -1072,13 +1124,21 @@ class ParticleAnalysisWindow(QMainWindow):
         self.highlight_item.setImage(self._on_the_axes(overlay), autoLevels=False)
         self.highlight_item.setRect(self._image_rect)
 
-    def _highlight_table_selection(self) -> None:
+    def _selected_label(self) -> int:
+        """The label of the particle chosen in the table, 0 without one."""
         selected = self.table.selectedItems()
-        if not selected:
-            self._highlight_label(0)
-            return
-        label_item = self.table.item(selected[0].row(), 0)
-        self._highlight_label(int(label_item.data(Qt.ItemDataRole.UserRole)))
+        return int(self.table.item(selected[0].row(), 0).data(Qt.ItemDataRole.UserRole)) if selected else 0
+
+    def _select_label(self, label: int) -> None:
+        """Choose the particle ``label`` in the table, in whatever row it is."""
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if int(item.data(Qt.ItemDataRole.UserRole)) == label:
+                self.table.selectRow(row)
+                break
+
+    def _highlight_table_selection(self) -> None:
+        self._highlight_label(self._selected_label())
 
     def _image_clicked(self, event) -> None:
         if self.result is None:
@@ -1093,12 +1153,8 @@ class ParticleAnalysisWindow(QMainWindow):
         if label <= 0:
             self.table.clearSelection()
             return
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            if int(item.data(Qt.ItemDataRole.UserRole)) == label:
-                self.table.selectRow(row)
-                self.table.scrollToItem(item)
-                break
+        self._select_label(label)
+        self.table.scrollToItem(self.table.selectedItems()[0])
 
     def _layer_changed(self, layer: int) -> None:
         self.current_layer = int(layer)
@@ -1149,6 +1205,7 @@ class ParticleAnalysisWindow(QMainWindow):
         held the particles of its earlier values."""
         before = self.stack
         view = self.image_plot.vb.viewRange()
+        chosen = self._selected_label()
         self.update_analysis()
         if self.result is None:  # it said why
             return
@@ -1156,7 +1213,7 @@ class ParticleAnalysisWindow(QMainWindow):
             # Writing a file leaves what is looked at as it is: measuring
             # again showed the whole image, without the chosen particle's mark.
             self.image_plot.vb.setRange(xRange=view[0], yRange=view[1], padding=0)
-            self._highlight_table_selection()
+            self._select_label(chosen)
 
         def write(path: Path) -> None:
             with path.open("w", newline="", encoding="utf-8") as stream:

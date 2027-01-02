@@ -34,7 +34,7 @@ from pyathina.icons import set_icon
 # The edges of the pixels along an axis, one more than there are centres. The
 # image windows and most tool windows draw their images with it, and Particle
 # analysis measures areas with it.
-from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven, nearest_pixel, place_in_pixels
+from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven, line_band, nearest_pixel, place_in_pixels, place_of_pixel
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
@@ -1561,35 +1561,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def _line_band_corners(
         self, start, end, width_px: int
     ) -> list[tuple[float, float]] | None:
-        """The corners of the band ``width_px`` image pixels wide along a
-        line (data coordinates); None for a line without length."""
-        def pixel(point) -> np.ndarray:
-            return np.array([
-                place_in_pixels(
-                    self.x_coords, float(point[0]), extrapolate=True
-                ),
-                place_in_pixels(
-                    self.y_coords, float(point[1]), extrapolate=True
-                ),
-            ], dtype=np.float64)
-
-        start_px, end_px = pixel(start), pixel(end)
-        delta_px = end_px - start_px
-        length_px = float(np.hypot(*delta_px))
-        if length_px <= 1e-12:
+        """What a line ``width_px`` image pixels wide takes (data
+        coordinates); None for a line without length."""
+        if tuple(start) == tuple(end):
             return None
-        perpendicular = np.array([-delta_px[1], delta_px[0]]) / length_px
-        offset = perpendicular * (0.5 * width_px)
-        corners = (
-            start_px + offset, end_px + offset, end_px - offset, start_px - offset
-        )
-        return [
-            (
-                self._pixel_to_coord_float(self.x_coords, corner[0]),
-                self._pixel_to_coord_float(self.y_coords, corner[1]),
-            )
-            for corner in corners
-        ]
+        return line_band(self.x_coords, self.y_coords, start, end, width_px)
 
     def _xps_markers(self, xps_scale, width_px: int) -> list[dict]:
         """Low KE, STV and High KE of an XPS line: label, color, point and
@@ -2721,12 +2697,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         start_px = point - perpendicular * half
         end_px = point + perpendicular * half
         start = (
-            self._pixel_to_coord_float(self.x_coords, start_px[0]),
-            self._pixel_to_coord_float(self.y_coords, start_px[1]),
+            place_of_pixel(self.x_coords, start_px[0]),
+            place_of_pixel(self.y_coords, start_px[1]),
         )
         end = (
-            self._pixel_to_coord_float(self.x_coords, end_px[0]),
-            self._pixel_to_coord_float(self.y_coords, end_px[1]),
+            place_of_pixel(self.x_coords, end_px[0]),
+            place_of_pixel(self.y_coords, end_px[1]),
         )
         return [float(start[0]), float(end[0])], [float(start[1]), float(end[1])]
 
@@ -2799,23 +2775,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_profile_width_px = max(1, int(width_px))
         self._update_line_profile_band()
 
-    def _pixel_to_coord_float(self, axis_vals: np.ndarray, pixel_value: float) -> float:
-        vals = np.asarray(axis_vals, dtype=np.float64)
-        if vals.size == 0:
-            return 0.0
-        if vals.size == 1:
-            return float(vals[0])
-        coord_edges = _coord_edges(vals)
-        pixel_edges = np.arange(vals.size + 1, dtype=np.float64) - 0.5
-        pixel_value = float(pixel_value)
-        if pixel_value < pixel_edges[0]:
-            slope = (coord_edges[1] - coord_edges[0]) / (pixel_edges[1] - pixel_edges[0])
-            return float(coord_edges[0] + (pixel_value - pixel_edges[0]) * slope)
-        if pixel_value > pixel_edges[-1]:
-            slope = (coord_edges[-1] - coord_edges[-2]) / (pixel_edges[-1] - pixel_edges[-2])
-            return float(coord_edges[-1] + (pixel_value - pixel_edges[-1]) * slope)
-        return float(np.interp(pixel_value, pixel_edges, coord_edges))
-
     def _update_line_profile_band(self) -> None:
         if not self.line_roi.isVisible():
             self.line_profile_band.hide()
@@ -2832,48 +2791,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self._hide_line_endpoint_labels()
             return
 
-        # Keep the integration width defined strictly in pixels, matching the
-        # sampling done by the line-profile extraction code. The overlay is then
-        # converted back to the physical axis units for display.
-        start_px = np.array([
-            place_in_pixels(self.x_coords, x1, extrapolate=True),
-            place_in_pixels(self.y_coords, y1, extrapolate=True),
-        ], dtype=np.float64)
-        end_px = np.array([
-            place_in_pixels(self.x_coords, x2, extrapolate=True),
-            place_in_pixels(self.y_coords, y2, extrapolate=True),
-        ], dtype=np.float64)
-
-        width_px = max(1, int(self.line_profile_width_px))
-        delta_px = end_px - start_px
-        length_px = float(np.hypot(delta_px[0], delta_px[1]))
-        half_width_px = 0.5 * float(width_px)
-
-        if length_px <= 1e-12:
-            cx, cy = start_px
-            corners_px = np.array([
-                [cx - half_width_px, cy - half_width_px],
-                [cx + half_width_px, cy - half_width_px],
-                [cx + half_width_px, cy + half_width_px],
-                [cx - half_width_px, cy + half_width_px],
-            ], dtype=np.float64)
-        else:
-            perp_px = np.array([-delta_px[1], delta_px[0]], dtype=np.float64) / length_px
-            offset_px = perp_px * half_width_px
-            corners_px = np.array([
-                start_px + offset_px,
-                end_px + offset_px,
-                end_px - offset_px,
-                start_px - offset_px,
-            ], dtype=np.float64)
-
-        polygon = QPolygonF([
-            QPointF(
-                self._pixel_to_coord_float(self.x_coords, px),
-                self._pixel_to_coord_float(self.y_coords, py),
-            )
-            for px, py in corners_px
-        ])
+        # The width is counted in pixels, as the line is sampled.
+        corners = line_band(self.x_coords, self.y_coords, (x1, y1), (x2, y2), self.line_profile_width_px)
+        polygon = QPolygonF([QPointF(x, y) for x, y in corners])
 
         self.line_profile_band.setPolygon(polygon)
         self.line_profile_band.show()

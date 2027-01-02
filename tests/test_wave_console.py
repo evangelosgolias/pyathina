@@ -38,6 +38,7 @@ from pyathina.repeat_processing import history
 from pyathina.scripting import SCRIPT_OPERATION_METADATA_KEY, PyAthinaSession
 from pyathina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY, PythonConsoleWindow
 from pyathina.wave_console import Wave, WaveConsole, wave_alias
+from pyathina.xpsprofile import photon_energy_from_metadata
 from tests.qt_cleanup import dispose
 
 
@@ -371,6 +372,30 @@ class SessionInTheConsoleTests(_ConsoleCase):
         np.testing.assert_array_equal(self.wave("d"), self.wave("w1")[:1])
         self.assertEqual(self.run_lines("_item = session.apply('select_layers', 'w1', indices=numbers, name='e')"), "")
         np.testing.assert_array_equal(self.wave("e"), self.wave("w1")[1:])
+
+
+class AttributesWithArraysTests(_ConsoleCase):
+    def energies(self) -> list:
+        return [photon_energy_from_metadata(self.item("w1").stack.data_array.attrs, (layer, 2)) for layer in range(2)]
+
+    def test_arrays_inside_a_dictionary_are_compared(self) -> None:
+        # A correction of photon energies typed there was dropped, and nothing said so.
+        for form in ("[{}]", "np.array([{}])", "{{'value': [{}]}}", "{{'value': np.array([{}])}}", "{{'data': np.array([{}])}}"):
+            with self.subTest(form):
+                self.run_lines(f"w1.xr.attrs['hv'] = {form.format('700., 710.')}")
+                steps = self.console.steps_made
+                self.assertEqual(self.run_lines(f"w1.xr.attrs['hv'] = {form.format('701., 711.')}"), "")
+                self.assertEqual((self.energies(), self.console.steps_made), ([701.0, 711.0], steps + 1))
+                # The same again, or only read: nothing has changed.
+                self.run_lines(f"w1.xr.attrs['hv'] = {form.format('701., 711.')}", "m = w1.xr.mean()")
+                self.assertEqual(self.console.steps_made - steps, 1)
+        self.run_lines("w1.xr.attrs['hv']['data'][1] = 712")  # in its place
+        self.assertEqual(self.energies(), [701.0, 712.0])
+
+    def test_arrays_in_the_attributes_of_an_axis(self) -> None:
+        self.run_lines("w1.xr.coords['z'].attrs['read'] = {'back': np.array([1., np.nan])}")
+        self.run_lines("w1.xr.coords['z'].attrs['read'] = {'back': np.array([2., np.nan])}")
+        self.assertEqual(self.item("w1").stack.data_array.coords["z"].attrs["read"]["back"][0], 2.0)
 
 
 class UndoOwnStepsTests(_ConsoleCase):

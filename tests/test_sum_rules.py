@@ -97,6 +97,103 @@ class EdgeStepTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no levels"):
             xe.edge_step_curve(X, STEPS.copy())
 
+    def test_the_split_with_a_stronger_second_line(self) -> None:
+        # The highest point between the edges lies on the rise of the second line then, and p went on to it.
+        lines = np.exp(-0.5 * ((X - 708.0) / 1.5) ** 2), np.exp(-0.5 * ((X - 721.0) / 1.5) ** 2)
+        for order in (slice(None), slice(None, None, -1)):
+            for second in (0.5, 1.0, 2.0, 5.0):
+                y = xe.step_sum(X, STEPS) + 2.0 * lines[0] + 2.0 * second * lines[1]
+                between = (X > 709.0) & (X < 719.0)
+                with self.subTest(second=second):
+                    split = xe.white_line_split(X[order], y[order], STEPS)
+                    self.assertAlmostEqual(split, X[between][np.argmin(y[between])], delta=0.11)
+        self.assertAlmostEqual(xe.white_line_split(X, X - 690.0, STEPS), 713.5)  # it only rises: half-way
+
+    def test_the_split_of_lines_that_are_dips(self) -> None:
+        # (Transmitted intensities: the deepest place was the first line itself, and half of it was left out.)
+        rng = np.random.default_rng(1)
+        lines = np.exp(-0.5 * ((X - 708.0) / 1.5) ** 2), np.exp(-0.5 * ((X - 721.0) / 1.5) ** 2)
+        for second in (0.3, 1.0, 2.0):
+            for slope in (-0.02, 0.0, 0.01):
+                for first_edge in (704.0, 707.0, 709.0):  # also typed on the far side of the line
+                    steps = xe.EdgeSteps(pre=701.0, edges=(first_edge, 720.0), post=735.0)
+                    y = xe.step_sum(X, STEPS) + 2.0 * (lines[0] + second * lines[1]) + slope * (X - 700.0)
+                    y = y + rng.normal(0.0, 0.01, X.size)
+                    with self.subTest(second=second, slope=slope, first_edge=first_edge):
+                        split = xe.white_line_split(X, y, steps)
+                        self.assertTrue(711.0 < split < 717.5, split)
+                        self.assertEqual(xe.white_line_split(X, 7.0 - y, steps), split)
+        _x, w1, w2 = fe_spectra()
+        upright = sr.analyse(X, w1, w2, fe_settings(match=False))
+        turned = sr.analyse(X, 5.0 - w1, 5.0 - w2, fe_settings(match=False))
+        self.assertAlmostEqual(turned.moments["spin"], upright.moments["spin"], places=9)
+
+    def test_the_split_of_weak_lines_on_a_long_or_curved_background(self) -> None:
+        # (The tail of weak lines lies below a line from the pre- to the post-edge point, like a dip.)
+        def line(x, at, width):
+            return 1.0 / (1.0 + ((x - at) / width) ** 2)
+
+        for start in (873.0, 913.0):
+            x = np.arange(start, 970.0, 0.25)
+            steps = xe.EdgeSteps(pre=start + 3.0, edges=(932.7, 952.3), post=967.0, edge_set="l23")
+            edges = [0.5 + np.arctan((x - at) / 0.3) / np.pi for at in steps.edges]
+            for height in (0.3, 0.5, 2.0):
+                lines = line(x, 933.6, 1.1) + 0.44 * line(x, 953.2, 1.5)
+                # A weaker peak of the first line, 3 eV after it: the gap before it is no split.
+                lines = height * (lines + 0.3 * line(x, 936.6, 0.5))
+                for curved in (0.0, 1.0):
+                    y = (2.0 * edges[0] + edges[1]) / 3.0 + lines + curved * np.exp((start - x) / 30.0)
+                    for name, signal in (("upright", y), ("dips", 5.0 - y)):
+                        with self.subTest(start=start, height=height, curved=curved, lines=name):
+                            self.assertTrue(938.5 < xe.white_line_split(x, signal, steps) < 950.5)
+
+    def test_a_level_one_step_beyond_the_data(self) -> None:
+        y = fe_mean()
+        for end, known in ((734.9, True), (734.8, False)):
+            keep = X <= end + 1e-6
+            with self.subTest(end=end):
+                if known:
+                    self.assertEqual(xe.point_level(X[keep], y[keep], 735.0, 0.0), y[keep][-1])
+                else:
+                    with self.assertRaisesRegex(ValueError, "no level at 735"):
+                        xe.point_level(X[keep], y[keep], 735.0, 0.0)
+
+    def test_a_level_beyond_the_data_is_refused(self) -> None:
+        y = fe_mean()
+        keep = X <= 721.0  # on the second white line, which was taken for the level at 735
+        with self.assertRaisesRegex(ValueError, "no level at 735"):
+            xe.normalize_by_points(X[keep], y[keep], STEPS)
+        with self.assertRaisesRegex(ValueError, "no level at 700"):
+            xe.point_level(X[X > 707.0][::-1], y[X > 707.0][::-1], 700.0, 0.5)
+        beside = np.abs(X - 735.0) > 0.6  # a gap between two values is no end
+        self.assertAlmostEqual(xe.point_level(X[beside], y[beside], 735.0, 0.5), 1.2, places=6)
+        self.assertEqual(xe.point_level(X, y, X[-1] + 1e-12, 0.0), y[-1])
+
+    def test_the_error_of_the_edge_step(self) -> None:
+        """Against the scatter of 300 spectra: readings repeated at each
+        energy, and points that lie between two energies."""
+        for repeats, moved in ((1, 0.0), (4, 0.0), (9, 0.0), (1, 0.025), (1, 0.05), (4, 0.05)):
+            steps = STEPS.copy()
+            steps.average = 0.5 if moved == 0.0 else 0.01
+            steps.pre, steps.post = steps.pre + moved, steps.post + moved
+            rng = np.random.default_rng(3)
+            x = np.repeat(X, repeats)
+            found = [
+                xe.normalize_by_points(x, np.repeat(fe_mean(), repeats) + rng.normal(0.0, 0.01, x.size), steps)[1]
+                for _ in range(300)
+            ]
+            told = np.mean([one["edge_step_error"] for one in found])
+            with self.subTest(repeats=repeats, moved=moved):
+                self.assertAlmostEqual(told / np.std([one["edge_step"] for one in found], ddof=1), 1.0, delta=0.12)
+
+    def test_levels_in_any_unit(self) -> None:
+        y = fe_mean() + 0.3 * np.exp(-((X - 734.6) / 0.2) ** 2)
+        levels = [xe.point_level(X * unit, y, 735.1 * unit, 0.5 * unit) for unit in (1.0, 0.001, 1000.0)]
+        np.testing.assert_allclose(levels, levels[0], rtol=1e-12)  # in meV the reading at 734.6 was left out
+        # Of an energy read three times each reading counts.
+        weights = xe.level_weights(np.array([1.0, 2.0, 3.0]), 1.5, 0.6, np.array([3, 1, 1]))
+        np.testing.assert_allclose(weights, [0.75, 0.25, 0.0])
+
     def test_normalize_by_points(self) -> None:
         normalized, details = xe.normalize_by_points(X, fe_mean(), STEPS)
         self.assertAlmostEqual(float(normalized[np.argmin(abs(X - 700.0))]), 0.0, places=9)
@@ -553,6 +650,82 @@ def assert_graphs_keep_their_range(case: unittest.TestCase, window: SumRulesWind
         case.assertTrue(np.all(np.isfinite(view.viewRange())))
 
 
+class RepeatedEnergiesTests(unittest.TestCase):
+    """Energies measured more than once, and energies of w2 beside those of
+    w1: the noise goes the way of the spectrum."""
+
+    def test_the_order_of_three_readings_makes_no_moment(self) -> None:
+        times = np.where((X >= 707.0) & (X <= 709.0), 3, 1)
+        x, mean = np.repeat(X, times), fe_mean()
+        for shift in range(3):
+            w1 = np.repeat(mean, times)
+            w1[(x >= 707.0) & (x <= 709.0)] += np.tile(np.roll([-0.04, 0.08, -0.04], shift), 21)
+            pairs = {"w1": (x, w1, X, mean), "w2": (X, mean, x, w1), "both": (x, w1, x, np.repeat(mean, times))}
+            for which, spectra in pairs.items():
+                for order in (slice(None), slice(None, None, -1)):
+                    grid = sr.common_grid(*(values[order] for values in spectra))
+                    with self.subTest(which=which, shift=shift):
+                        np.testing.assert_array_equal(grid[0], X)
+                        self.assertAlmostEqual(sr.analyse(*grid, fe_settings(match=False)).q, 0.0, places=10)
+            # Also without common_grid.
+            direct = sr.analyse(x, w1, np.repeat(mean, times), fe_settings(match=False))
+            self.assertAlmostEqual(direct.q, 0.0, places=10)
+            paired = sr.common_grid(x, w1, X, mean, (w1, np.repeat(mean, times)))
+            np.testing.assert_allclose(paired[1], paired[2], atol=1e-12)
+
+    def test_energies_the_same_but_for_rounding(self) -> None:
+        up = X[0] + np.arange(X.size) * 0.1
+        added = X[0] + np.append(0.0, np.cumsum(np.full(X.size - 1, 0.1)))
+        down = X[-1] - np.append(0.0, np.cumsum(np.full(X.size - 1, 0.1)))[::-1]
+        self.assertFalse(np.array_equal(up, added))
+        x, mean = np.concatenate([up, added, down]), fe_mean()
+        for noise in ((-0.04, 0.08, -0.04), (0.08, -0.04, -0.04)):
+            w1 = np.concatenate([mean + part * ((X > 706.95) & (X < 709.05)) for part in noise])
+            grid = sr.common_grid(x, w1, x, np.tile(mean, 3))
+            self.assertEqual(grid[0].size, X.size)
+            self.assertAlmostEqual(sr.analyse(*grid, fe_settings(match=False)).q, 0.0, places=8)
+        y = np.tile(mean, 3) + np.random.default_rng(2).normal(0.0, 0.01, x.size)
+        rounded, same = (xe.normalize_by_points(xs, y, STEPS)[1] for xs in (x, np.tile(X, 3)))
+        self.assertAlmostEqual(rounded["edge_step_error"], same["edge_step_error"], places=9)
+        # An x of other things can have steps as small (a profile in metres).
+        fine = np.arange(50) * 1e-10
+        self.assertEqual(xe.each_energy_once(fine, fine)[0].size, 50)
+
+    def test_the_error_is_what_repeated_measurements_scatter_by(self) -> None:
+        # Nine readings of w2 at each energy gave an error twice too large.
+        settings, (_x, clean1, clean2) = fe_settings(split=714.0, match=False), fe_spectra()
+        for repeats1, repeats2 in ((1, 1), (1, 4), (1, 9), (4, 1)):
+            x1, x2 = np.repeat(X, repeats1), np.repeat(X[::2], repeats2)
+            rng, found, told = np.random.default_rng(5), [], []
+            for index in range(300):
+                w1 = np.repeat(clean1, repeats1) + rng.normal(0.0, 0.01, x1.size)
+                w2 = np.repeat(clean2[::2], repeats2) + rng.normal(0.0, 0.01, x2.size)
+                x, first, second = sr.common_grid(x1, w1, x2, w2)
+                result = sr.analyse(x, first, second, settings)
+                found.append([result.q, result.moments["spin"]])
+                if index < 15:
+                    error = sr.noise_uncertainty(
+                        x, first, second, settings, w2_measured=sr.as_measured(x, x2, w2), seed=index
+                    )
+                    told.append([error["q"], error["spin"]])
+            with self.subTest(repeats=(repeats1, repeats2)):
+                np.testing.assert_allclose(np.mean(told, axis=0) / np.std(found, axis=0, ddof=1), 1.0, atol=0.2)
+
+    def test_what_w2_has_beyond_w1_is_no_noise_of_the_moments(self) -> None:
+        _x, w1, w2 = fe_spectra(noise=0.01, seed=1)
+        tail = np.round(np.arange(740.1, 900.0, 0.1), 4)
+        x2, longer = np.r_[X, tail], np.r_[w2, 1.2 + 0.5 * np.sin(8.0 * tail)]
+        moved = X.copy()
+        moved[1] += 1e-5
+        for first in (X, moved):  # one energy beside those of w2 made all of w2 tell the noise
+            own = sr.as_measured(first, x2, longer)
+            error = sr.noise_uncertainty(first, w1, w2, fe_settings(match=False), w2_measured=own)
+            self.assertAlmostEqual(error["sigma"][1], 0.01, delta=0.003)
+        self.assertEqual((own[0][0], own[0][-1]), (X[0], X[-1]))
+        x = np.array([700.05, 700.55])  # with the neighbours that the interpolation needs
+        np.testing.assert_allclose(sr.as_measured(x, X[::-1], w2[::-1])[0], np.arange(700.0, 700.61, 0.1))
+
+
 class EmptyGraphTests(unittest.TestCase):
     """The graphs of the window without spectra keep their range. They held
     only the empty labels L3, L2, p and q, and the graphs fitted their range
@@ -592,6 +765,35 @@ class WindowTests(unittest.TestCase):
     def tearDown(self) -> None:
         dispose(self.window)
         app_settings().remove("sum_rules")
+
+    def test_the_side_of_the_post_edge_check(self) -> None:
+        for end, unit, scale, side in ((737.1, "keV", 0.001, "±"), (737.1, "meV", 1000.0, "±"), (736.0, "eV", 1.0, "−")):
+            x, w1, w2 = fe_spectra(x=X[X <= end])
+            w1 = w1 + 0.12 * np.exp(-(((x - 736.8) / 0.35) ** 2))  # only the upper point is on it
+            self.window.set_spectra(x, w1, w2)
+            self.window.settings = fe_settings(split=714.0, match=False)
+            self.window.settings.steps.post = 735.1
+            self.window.refresh()
+            in_ev = self.window.stable
+            self.window.set_spectra(x * scale, w1, w2, x_label=f"Photon energy ({unit})")
+            with self.subTest(unit=unit, end=end):
+                self.assertEqual((self.window.stable["side"], in_ev["side"]), (side, side))
+                # In keV and meV the upper point was beyond the last energy by a rounding: 0.46 became 0.
+                self.assertAlmostEqual(self.window.stable["spin"], in_ev["spin"], places=8)
+                self.assertIn(f"post-edge point {side} ", self.window.lbl_summary.text())
+                self.assertTrue(any(row[0].startswith(f"post-edge {side} ") for row in self.window.results_rows()))
+
+    def test_a_point_on_the_last_energy_stays_in_another_unit(self) -> None:
+        x, w1, w2 = fe_spectra(x=X[X <= 737.1])
+        self.window.set_spectra(x, w1, w2)
+        self.window.settings = fe_settings(split=714.0)
+        self.window.settings.steps.post = 737.1
+        self.window.refresh()
+        spin, history = self.window.result.moments["spin"], len(self.window._undo)
+        for scale, unit in ((0.001, "keV"), (1000.0, "meV")):
+            self.window.set_spectra(x * scale, w1, w2, x_label=f"Photon energy ({unit})")
+            self.assertEqual(len(self.window._undo), history)  # (the points were not found again)
+            self.assertAlmostEqual(self.window.result.moments["spin"], spin, places=9)
 
     def test_p_lies_on_the_drawn_integral(self) -> None:
         window = self.window
@@ -1100,6 +1302,14 @@ class AppTests(MainWindowTestCase):
         np.testing.assert_allclose(
             MainWindow._layer_means(data, None), data.reshape(3, -1).mean(axis=1)
         )
+
+    def test_an_infinite_pixel_is_none(self) -> None:
+        data = np.ones((3, 4, 5), dtype=np.float32)
+        data[1, 1, 2], data[2] = -np.inf, np.inf
+        np.testing.assert_array_equal(MainWindow._layer_means(data, None), [1.0, 1.0, np.nan])
+        mask = np.zeros((4, 5), dtype=bool)
+        mask[1:3, 2:4] = True
+        np.testing.assert_array_equal(MainWindow._layer_means(data, mask), [1.0, 1.0, np.nan])
 
     def test_stacks_of_different_sizes(self) -> None:
         small = self.window.add_stack_to_experiment(stack(-1.0, "small", shape=(10, 16)))

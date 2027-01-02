@@ -19,7 +19,10 @@ from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
 from pyathina import image_operations as ops
 from pyathina.app_xmcd import ImageCalculationDialog
+from pyathina.complex_data import extract_stack
+from pyathina.experiment import Experiment
 from pyathina.models import ImageStack, even_grid, is_uneven, runs_one_way
+from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
 from pyathina.xmcd import calculate_image_expression_stack
 from pyathina.xmld_angle import k2_meaning
@@ -163,6 +166,29 @@ class MaskOfFourDimensionalDataTests(MainWindowTestCase):
                 binned = ops.bin_stack(made.chunk(0), (1, 2, 2), source_name="m").data
                 np.testing.assert_allclose(np.abs(binned), 90.0, atol=1e-6)
 
+    def test_a_mask_that_is_1_everywhere_in_a_chunk(self) -> None:
+        angles = np.full((2, 2, 2, 4), 179.0)
+        angles[..., ::2] = -179.0
+        gaps = np.ones(angles.shape)
+        gaps[1, 1, 0] = np.nan
+        for shown in (0, 1):
+            made = self.calculate("w1*w2", _stack(angles, units="deg"), _stack(gaps, units="counts"), shown)
+            self.assertEqual(made.data_array.attrs.get("units"), "deg")
+            self.assertEqual(float(abs(ops.bin_stack(made.chunk(0), (1, 2, 2), source_name="m").data[0, 0, 0])), 180.0)
+
+    def test_the_console_looks_at_every_chunk_too(self) -> None:
+        angles = np.full((2, 1, 2, 4), 179.0)
+        dark, gaps, two = angles.copy(), np.ones(angles.shape), np.full(angles.shape, 2.0)
+        dark[0] = 0.0
+        gaps[1, 0, 0] = np.nan
+        for line, unit in (("r = Formula('w1*w2', angles, gaps)", "deg"), ("r = Formula('w1/w2', dark, two)", None)):
+            experiment = Experiment()
+            for name, values, units in (("angles", angles, "deg"), ("dark", dark, "deg"), ("gaps", gaps, "counts"), ("two", two, None)):
+                experiment.add_stack(_stack(values, name=name, units=units))
+            WaveConsole(PyAthinaSession(experiment), mode="python").push(line)
+            with self.subTest(line=line):
+                self.assertEqual(experiment.items()[-1].full_stack.data_array.attrs.get("units"), unit)
+
     def test_a_result_that_is_w1_in_the_chunk_shown_only(self) -> None:
         # w1 is dark in chunk 0, where w1/w2 is 0 as w1 is: no current.
         first, second = np.zeros((2, 1, 2, 4)), np.full((2, 1, 2, 4), 2.0)
@@ -206,6 +232,74 @@ class PhasesOfAFitTests(MainWindowTestCase):
         masked = calculate_image_expression_stack(phases, phases, expression="where(w2 > -90, w1, nan)")
         self.assertEqual(masked.data_array.attrs["units"], "deg")
         np.testing.assert_allclose(self.mean(masked), 0.0, atol=1e-6)
+
+    def test_the_formula_says_what_is_handed_on(self) -> None:
+        # Not the numbers alone: an angle divided by 1 degree is a ratio, and
+        # the counts of w2 are no angle where w1 has the same numbers.
+        angles = np.tile([179.0, -179.0], (1, 4, 2))
+        angle, counts, ones = _stack(angles, units="deg"), _stack(angles, units="counts"), _stack(np.ones((1, 4, 4)))
+        nothing, degree = _stack(np.zeros((1, 4, 4))), _stack(np.ones((1, 4, 4)), units="deg")
+        gaps = np.ones((1, 4, 4))
+        gaps[0, 3] = np.nan
+        mask, counted, masked = _stack(gaps), _stack(gaps, units="counts"), [180.0, 180.0, 180.0, np.nan]
+        for first, second, formula, unit, mean in (
+            (angle, ones, "w1", "deg", 180.0),
+            (angle, ones, "where(w2 > 0.1, w1, nan)", "deg", 180.0),
+            (angle, ones, "where(w2 > 5, nan, where(w2 < 0, nan, w1))", "deg", 180.0),
+            (ones, angle, "where(w1 > 0.1, w2, nan)", "deg", 180.0),
+            (angle, degree, "w1/w2", None, 0.0),
+            (angle, degree, "where(w2 > 0.1, w1, nan)/w2", None, 0.0),
+            (angle, ones, "-w1", None, 0.0),
+            (angle, mask, "where(w2 > 0.1, w1, 0)", None, [0.0, 0.0, 0.0, 0.0]),
+            # A mask may be written in many ways, and the numbers of an angle
+            # by 1 are still those of the angle.
+            (angle, mask, "where(w2 > 0.1, w1, nan)", "deg", masked),
+            (angle, mask, "w1*where(w2 > 0.1, 1, nan)", "deg", masked),
+            (angle, mask, "w1/where(w2 > 0.1, 1, nan)", "deg", masked),
+            (angle, mask, "w1 + where(w2 > 0.1, 0, nan)", "deg", masked),
+            (angle, mask, "w1*w2", "deg", masked),
+            (mask, angle, "w1*w2", "deg", masked),
+            (angle, degree, "w1*where(w2 > 0.1, 1, nan)", "deg", 180.0),
+            # A mask may still have the unit of the image it was made of.
+            (angle, counted, "w1*w2", "deg", masked),
+            (angle, counted, "w1/w2", "deg", masked),
+            (counted, angle, "w2 + 0*w1", "deg", masked),
+            (counted, angle, "w1*w2", "deg", masked),
+            (angle, _stack(gaps, units="deg"), "w1*w2", "deg", masked),
+            (angle, ImageStack.from_xarray(counted.data_array.astype(complex), name="m"), "real(w1*w2)", "deg", masked),
+            (counted, counted, "w1", "counts", [1.0, 1.0, 1.0, np.nan]),
+            (angle, degree, "w1*w2", None, 0.0),
+            (angle, _stack(np.nan_to_num(gaps), units="counts"), "w1*w2", None, 0.0),  # 0 is an angle
+            (angle, _stack(2 * gaps, units="counts"), "w1*w2/2", None, [0.0, 0.0, 0.0, np.nan]),
+            (angle, ones, "w1*1", "deg", 180.0),
+            (angle, ones, "+real(w1)", "deg", 180.0),
+            (angle, counts, "w2", "counts", 0.0),
+            (counts, angle, "w1", "counts", 0.0),
+            (angle, counts, "where(w1 > 0, w1, w2)", None, 0.0),
+            (angle, nothing, "where(w2 > 0.1, w1, nan)", "deg", np.nan),
+        ):
+            with self.subTest(formula=formula, unit=unit):
+                made = calculate_image_expression_stack(first, second, expression=formula)
+                self.assertEqual(made.data_array.attrs.get("units"), unit)
+                binned = ops.bin_stack(made, (1, 1, 2), source_name="m").data
+                np.testing.assert_allclose(np.abs(binned[0].T), np.broadcast_to(mean, (2, 4)), atol=1e-6)
+
+    def test_an_unwrapped_phase_masked(self) -> None:
+        turn = np.tile([-150.0, -50.0, 50.0, 150.0], (1, 4, 1))
+        keep = np.ones(turn.shape)
+        keep[0, -1] = 0.0
+        for unwrap, mean in ((True, 0.0), (False, 180.0)):
+            phase = extract_stack(ImageStack(np.exp(1j * np.deg2rad(turn)), name="wave"), "phase", degrees=True, unwrap=unwrap)
+            ids = [self.window.add_stack_to_experiment(one) for one in (phase, ImageStack(keep, name="keep"))]
+            with (
+                patch.object(self.window.workspace, "selected_item_ids", return_value=ids),
+                patch("pyathina.app_xmcd.run_dialog", return_value=True),
+                patch.object(ImageCalculationDialog, "expression", return_value="where(w2 > 0.1, w1, nan)"),
+            ):
+                self.window.calculate_selected_image_expression()
+            masked = self.window.experiment.items()[-1].stack
+            binned = ops.bin_stack(masked, (1, 1, 4), source_name="m").data[0, :, 0]
+            np.testing.assert_allclose(np.abs(binned), [mean, mean, mean, np.nan], atol=1e-6)
 
     def test_a_stack_of_two(self) -> None:
         ids = [self.window.add_stack_to_experiment(self.phases(170.0, -170.0, name)) for name in ("cold", "warm")]

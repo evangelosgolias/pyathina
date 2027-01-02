@@ -1458,6 +1458,10 @@ class ScanModel(QAbstractTableModel):
             said = []
             if scan.left_out:
                 said.append(f"{scan.left_out} more files have the names of these images, but are of another kind.")
+            if scan.other_kind:
+                said.append(
+                    f"Of another kind than the others, so not counted: {some_of([file.name for file in scan.other_kind])}."
+                )
             if scan.empty:
                 said.append(f"Empty, so not counted: {some_of([file.name for file in scan.empty])}.")
             if scan.no_image:
@@ -1885,6 +1889,7 @@ class ScanWindow(QMainWindow):
         self._trouble_drive = ""
         self._trouble_notes = ""
         self._told = ""
+        self._told_of_letters = False
         self._progress = ""  # of a look that takes long
         self._elsewhere: list[str] = []  # folders with notes that are not shown here
         self._of_nothing: list[Note] = []  # notes whose files are not there
@@ -1902,6 +1907,8 @@ class ScanWindow(QMainWindow):
         self.looker.hangs.connect(self._drive_hangs)
         self.looker.goes_on.connect(lambda folders: self._say_progress(f"Looking… {folders} folders so far."))
         self._writer = OneAtATime("pyathina-scan-notes", Notes.write, self._notes_written, self)
+        self._again = OneAtATime("pyathina-scan-notes-again", Notes.look_again, self._notes_written, self)
+        self._again_soon: set[Notes] = set()  # (looked at also when closed or in another folder by then)
         self._marker = OneAtATime("pyathina-scan-marks", self._find_imported, self._mark_imported, self)
         self._mark_timer = QTimer(self)
         self._mark_timer.setSingleShot(True)
@@ -1980,6 +1987,7 @@ class ScanWindow(QMainWindow):
         self.settings.setValue(FOLDER_KEY, folder)
         self._trouble_drive = self._trouble_notes = self._progress = ""
         self._elsewhere, self._of_nothing = [], []
+        self._told_of_letters = False
         self._last_look = None
         self.preview.previews.leave_folder()
         self.tell("")
@@ -2063,6 +2071,8 @@ class ScanWindow(QMainWindow):
                 f"Gone from {NOTES_NAME} once more, and not put back: “{gone[0].text}”{more}. Still on this computer, in "
                 f"{self.context.local_notes.path}"
             )
+        if not (back or gone):
+            self._say_of_letters()
         if self.notes.unreadable:
             self._trouble_notes = f"{NOTES_NAME} cannot be read: {self.notes.unreadable}."
         elif not self.notes.waits():
@@ -2232,7 +2242,18 @@ class ScanWindow(QMainWindow):
         self._say_of_notes()
         self._writer.ask(self.notes)
 
+    def _look_again_soon(self, notes: Notes) -> None:
+        if notes in self._again_soon:
+            return
+        self._again_soon.add(notes)
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: (self._again_soon.discard(notes), self._again.ask(notes), timer.deleteLater()))
+        timer.start(int(1000 * notes.AGAIN_S))
+
     def _notes_written(self, notes: Notes, _done: bool | None) -> None:
+        if notes.was_just_written():
+            self._look_again_soon(notes)
         if notes is not self.notes:  # of the folder before
             if notes.trouble():
                 self.tell(f"The notes on {Path(notes.folder).name or notes.folder} stay on this computer: {notes.trouble()}.")
@@ -2244,6 +2265,15 @@ class ScanWindow(QMainWindow):
             self.model.set_notes(*self._texts(self.model.scans))
         self.tell_notes()
         self._say_of_notes()
+        if not both:
+            self._say_of_letters()
+
+    def _say_of_letters(self) -> None:
+        """Once, when the file has come to have two kinds of letters."""
+        mixed = self.notes.is_mixed or self.notes.marks.is_mixed  # (a star is written after the notes)
+        if mixed and not self._told_of_letters:
+            self.tell(f"{NOTES_NAME} has two kinds of letters now: athina reads both, but Excel shows some of them wrong.")
+        self._told_of_letters = mixed
 
     def tell_notes(self, typed: bool = False, emptied: bool = False) -> None:
         """What the notes are now, for the experiment's copy of them."""
@@ -2336,7 +2366,8 @@ class ScanWindow(QMainWindow):
     def threads(self) -> list[threading.Thread]:
         """Those that may still be at work."""
         found = [
-            *self.looker.threads, *self.preview.previews.threads, *self._writer.running.values(), *self._marker.running.values(),
+            *self.looker.threads, *self.preview.previews.threads, *self._writer.running.values(), *self._again.running.values(),
+            *self._marker.running.values(),
         ]
         return [thread for thread in found if thread.is_alive()]
 

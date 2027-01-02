@@ -576,7 +576,12 @@ class WheelAndArrowTests(_MapWindow):
                 display.item_id, QRectF(0.55, 1.0, 10.8, 9.9), layer=None, suffix="_PART", operation="partition_wave"
             )
 
-        for step in (cropped, resampled, binned):
+        def viewed(display) -> None:
+            self.window._partition_region(
+                display.item_id, QRectF(0.55, 1.0, 10.8, 9.9), even=False, suffix="_view", operation="save_current_view"
+            )
+
+        for step in (cropped, viewed, resampled, binned):
             with self.subTest(step=step.__name__):
                 self.add(maps())
                 self.show()

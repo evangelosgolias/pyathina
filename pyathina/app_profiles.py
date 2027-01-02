@@ -504,7 +504,7 @@ class LiveProfilesMixin:
         plane = self.line_slice_window
         units = plane.measurement_units()
         lines = report_lines(
-            values, units, plane._measurement_scale, plane._measurement_reciprocal, plane._measurement_two_pi,
+            values, units, plane._measurement_scale != 1.0, plane._measurement_reciprocal, plane._measurement_two_pi,
             bare=not (units and isinstance(units, UnlikeUnits)),  # µm and nm: which one the distance is in
         )
         report.set_report("distance", "\n".join(lines), positions)
@@ -1292,6 +1292,9 @@ class LiveProfilesMixin:
         if spin is None:
             return
         with signals_blocked(spin):
+            # That of saved settings on an image with more pixels can be wider
+            # than what is typed.
+            spin.setMaximum(max(spin.maximum(), int(width)))
             spin.setValue(max(1, int(width)))
 
     def _set_new_profile_width(self, width: int) -> None:
@@ -1821,18 +1824,13 @@ class LiveProfilesMixin:
         display.set_line_width(width)
         try:
             start_xy, end_xy = line
-            start_px, end_px = item.stack.physical_line_to_pixel(
-                start_xy,
-                end_xy,
-            )
+            line_px = item.stack.line_on_pixels(start_xy, end_xy, width)
+            start_px, end_px = line_px["start_xy"], line_px["end_xy"]
             values = self._values_stack(item, display)
             period = sampled_angle_period(values, values.data)
             distance_px, slice_image = line_slice_from_stack(
                 values.data,
-                start_px,
-                end_px,
-                width_px=width,
-                samples=item.stack.line_samples_px(start_xy, end_xy),
+                **line_px,
                 period=period,
             )
             distance = item.stack.line_distance_axis(

@@ -23,7 +23,8 @@ Quick: XMC(L)D
    Stacks are combined layer by layer; of two energy scans in opposite
    directions, w2 is turned round, so that each layer is one energy. The
    status bar says so when the energies of the two differ by more than half a
-   step, or when their pixels have other sizes.
+   step, when their pixels have other sizes, or when their values or layers are
+   in different units that are not converted (nA and pA, mT and T).
 
 A **two-layer stack** works too: bring its window to the front and press
 **X** — layer 0 is w1, layer 1 is w2, the result is ``<name>_xmcd``.

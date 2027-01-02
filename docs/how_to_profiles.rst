@@ -119,7 +119,21 @@ demand with ``All saved``.
 
 The window opens with the start voltage, energy per pixel, photon energy and
 work function that the image's metadata record, for the layer shown; a value
-you type instead stays.
+you type instead stays for every layer, until you type the recorded one again.
+An energy per pixel or a work function that only some layers record holds for the
+whole stack if they all have the same. If they have different ones, a layer
+without it has no energies and no spectrum until you type the number. What no
+layer records is the number that you restored with saved parameters, or else the
+one the window begins with: 0.00558659 eV/px, 4.27 eV, and 0 for a start voltage or
+a photon energy. An energy per pixel or a work function stays in the open window when
+a change of the image loses its record. The text below the graph says which numbers
+are not recorded.
+
+Turn, flip or shift the image first, then set Low KE and High KE and draw the line: they stay
+at their x and y, so after such a step set them again. The text below the graph says so, and
+where the steps of x and y differ it can ask for the energy per pixel as well. Saved parameters
+come back at the x and y they were saved with. Binning, cropping or another scale keep the
+energies.
 
 **Point trace** works here as in the line profile (:ref:`point-trace`):
 the mouse over the spectrum shows, as a dot on the line, where that energy
@@ -164,7 +178,11 @@ ranges overlap, and stitch them.
 
 **From a stack**, a layer for each start voltage: open its **XPS profile**, set
 the XPS scale, draw the line and press **Stitch Layers…**. The same line, width
-and energy scale are used on every layer, each at its own start voltage. Where
+and markers are used on every layer, each with its own start voltage, photon
+energy, energy per pixel and work function where the file records them. An energy
+per pixel, photon energy or work function that you typed counts for every layer. A
+layer that has no energies in the XPS profile stops it, with a message that names
+the layer. Where
 the file does not record the start voltages, athina asks for them: the first
 value and the step, or a list. A line moved in the XPS profile moves here too.
 
@@ -176,6 +194,8 @@ energies, or all kinetic energies: the name of the axis says which.
 1. Look at the sentence in the lower left. Green: the overlaps agree within
    about the noise. Orange: they do not, or something is missing, and it says
    where. The lower graph shows the differences: they should scatter around 0.
+   An overlap that is too short to match by is compared too; with few points, or
+   with many overlaps, more of a difference is taken for noise.
 2. **Match by** what can differ. **Factor**: only the brightness, as after a
    change of the beam current or the exposure time. If a dark image was
    subtracted, this is the right choice, and the most certain one. **Offset**:
@@ -228,6 +248,8 @@ What to know about the result:
   factor alone and says so in orange. That is right if the windows have no offset
   of their own; one of 5 % of the signal makes the factor wrong by about 5 %.
   Choose overlaps with a line in them when you measure: a slope is not enough.
+* The values are not converted: when the spectra are in different units (pA and
+  nA), the sentence says so in orange.
 * A detector that is evenly brighter towards one end cannot be told from the
   spectrum. It is **not** corrected and **not** in the errors: if one end is 5 %
   brighter than the other, each factor is off by up to 5 % from window to window.
@@ -237,6 +259,9 @@ What to know about the result:
   at least. If fewer would be left, or more than a third of the points would be
   lost by this, those beside a gap of one or two missing values count too, as in
   two spectra whose points were measured in turn.
+* The result has even steps, as fine as the finest of the windows, but hardly more than
+  20 000 of them. When a part was measured in much finer steps than the result can
+  have, the sentence says so: narrow lines are lost there. Untick windows far away.
 * The errors come from the noise, and are larger where the overlaps agree less
   well than the noise allows. Each window is matched to its neighbours, so the
   errors grow with the distance from the fixed one. The noise is the scatter of
@@ -274,8 +299,9 @@ principles:
    energies change with it, ``STV`` stays at the middle of Low KE and High KE.
    In a z-profile, ``Scale`` asks for the known Δx and Δy between the
    cursors, and the plotted axes stay as they are. A scale holds for the axis
-   it was set on: where the numbers of that axis are changed (``Set scale``,
-   Set dataset scaling of a saved profile), it is let go.
+   it was set on: where its points are other distances apart since (``Set
+   scale``, Set dataset scaling of a saved profile), it is let go. Where all
+   are moved by the same amount, it stays.
 5. Turn on ``Reciprocal`` when you need reciprocal distances.
 6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
    pressing the button to mark the Y distance.

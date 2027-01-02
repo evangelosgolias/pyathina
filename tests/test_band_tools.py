@@ -220,6 +220,22 @@ class BandToolsTests(MainWindowTestCase):
         np.testing.assert_allclose(source.stack.data, 0.0, atol=1e-9)  # linear along kx
         self.assertIsNotNone(self.window.experiment.backup_for(self.item_id))
 
+    def test_points_that_are_averaged_are_told_once(self) -> None:
+        # Also of 4D data, of which each chunk says it.
+        energy = np.r_[ENERGY[:4], ENERGY[3] + 0.001, ENERGY[4:]]
+        values = np.random.default_rng(1).normal(size=(3, 10, 6, 8))
+        da = xr.DataArray(values, dims=("t", "z", "y", "x"), coords={"t": np.arange(3.0), "z": energy, "y": np.arange(6.0), "x": np.arange(8.0)})
+        for data, name in ((da.isel(t=0, drop=True), "bands"), (da, "chunks")):
+            self.show(ImageStack.from_xarray(data, name=name))
+            self.window.experiment.get(self.item_id).all_chunks = name == "chunks"
+            self.run_sharpen(method="laplacian", axes=("x", "z"))
+            told = "10 points along an axis are 9 different places"
+            self.assertEqual(self.window.statusBar().currentMessage().count(told), 1)
+            saved = self.names()[f"{name}_lap"]
+            self.assertEqual(saved.is_4d, name == "chunks")
+            record = (saved.full_stack if saved.is_4d else saved.stack).data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            self.assertEqual(record["remark"].count(told), 1)
+
     # ------------------------------------------------------- angles to k
     def test_the_k_dialog_guesses_the_axes(self) -> None:
         dialog = KConversionDialog(angle_scan())
@@ -274,6 +290,61 @@ class BandToolsTests(MainWindowTestCase):
                 self.assertEqual(dialog.lbl_reads.styleSheet() != calm, told)
                 self.assertTrue(dialog.btn_convert.isEnabled())  # only a doubt
 
+    def test_the_k_dialog_counts_the_energies_above_the_fermi_level(self) -> None:
+        # Nine points on one side and one farther off on the other: the one
+        # decided (told for one above, silent for nine).
+        near, far = np.linspace(0.1, 0.9, 9), -10.0
+        for values, above_as_fermi in ((np.r_[far, near], True), (np.sort(-np.r_[far, near]), False)):
+            scan = angle_scan().data_array.isel(z=[0] * 10).assign_coords(z=("z", values, {"long_name": "Energy", "units": "eV"}))
+            dialog = KConversionDialog(ImageStack.from_xarray(scan, name="scan"))
+            self.addCleanup(dialog.deleteLater)
+            for kind, told in (("fermi", above_as_fermi), ("binding", not above_as_fermi)):
+                dialog.cmb_kind.setCurrentIndex(dialog.cmb_kind.findData(kind))
+                self.assertEqual("counted the other way?" in dialog.lbl_reads.text(), told)
+
+    def test_the_k_dialog_offers_only_what_can_be_converted(self) -> None:
+        dialog = KConversionDialog(angle_scan())
+        self.addCleanup(dialog.deleteLater)
+
+        def choose(box, data) -> None:
+            box.setCurrentIndex(box.findData(data))
+
+        def refused(words: str) -> None:
+            self.assertFalse(dialog.btn_convert.isEnabled())
+            self.assertRegex(dialog.lbl_reads.text(), words)
+
+        choose(dialog.cmb_angle, "z")  # as the energy
+        refused("an axis each")
+        choose(dialog.cmb_angle, "x")
+        self.assertTrue(dialog.btn_convert.isEnabled())
+        choose(dialog.cmb_second, "photon")  # the energies are kinetic ones
+        refused("kinetic energy does not say")
+        choose(dialog.cmb_second, "tilt")
+        self.assertTrue(dialog.btn_convert.isEnabled())
+        dialog.spin_second_zero.setValue(-89.0)  # 0 to 2 become 89 to 91
+        refused("second axis")
+        # Each angle below 90°, the two of a deflector together above it.
+        dialog.spin_second_zero.setValue(-80.0)
+        dialog.spin_zero.setValue(-60.0)
+        self.assertTrue(dialog.btn_convert.isEnabled())
+        choose(dialog.cmb_second, "deflector")
+        refused("from normal emission everywhere")
+        # A part below 90°: converted, and the rest is told.
+        dialog.spin_zero.setValue(-15.0)
+        dialog.spin_second_zero.setValue(-85.0)
+        self.assertTrue(dialog.btn_convert.isEnabled())
+        self.assertRegex(dialog.lbl_reads.text(), r"Check: .*\d % of the directions are 90° or more")
+        # The range of k by the deflector's own formula.
+        dialog.spin_second_zero.setValue(-40.0)
+        dialog.spin_zero.setValue(0.0)
+        eta = np.radians(np.hypot(16.0, 40.0))
+        k = K_PER_ROOT_EV * np.sqrt(44.0) * np.radians(16.0) * np.sin(eta) / eta
+        self.assertIn(f"to {k:.3g} 1/Å.", dialog.lbl_reads.text())
+        dialog.spin_points.setValue(1)
+        refused("One point cannot hold k")
+        dialog.spin_points.setValue(2)
+        self.assertTrue(dialog.btn_convert.isEnabled())
+
     def test_convert_makes_a_dataset_on_k(self) -> None:
         self.show(angle_scan())
         answers = iter([-80.0, 1.0])  # first a normal emission that cannot be, then a good one
@@ -303,6 +374,20 @@ class BandToolsTests(MainWindowTestCase):
         self.assertNotIn("photon_energy_eV", record)
         # The scan itself stays in angles.
         self.assertEqual(self.window.experiment.get(self.item_id).stack.axis_units("x"), "deg")
+
+    def test_a_map_partly_beyond_90_degrees_is_told(self) -> None:
+        wide = angle_scan().data_array.assign_coords(y=("y", [-70.0, 0.0, 70.0], {"units": "deg"}), x=("x", 5.0 * THETA, {"units": "deg"}))
+        self.show(ImageStack.from_xarray(wide, name="scan"))
+
+        def answer(dialog) -> QDialog.DialogCode:
+            dialog.cmb_second.setCurrentIndex(dialog.cmb_second.findData("deflector"))
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(KConversionDialog, "exec", answer):
+            self.window.run_command("convert_angles_to_k")
+        self.assertRegex(self.window.statusBar().currentMessage(), r"as scan_k\. [\d.]+ % of the directions are 90° or more .* stay empty\.$")
+        record = self.names()["scan_k"].stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertIn("stay empty", record["remark"])
 
     def test_the_preview_has_rows_up_and_complex_data_are_refused_in_words(self) -> None:
         # A flat band (the same in every column) must preview as a level line.

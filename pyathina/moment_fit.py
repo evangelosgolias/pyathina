@@ -323,8 +323,8 @@ def _rounding(x, x2) -> np.ndarray:
     difference of w1 and w2 of the same sign in opposite domains and without
     magnetism; the reference and the pixels both have it, and it was fitted as
     dichroism (integrated, it is 0)."""
-    there = np.array([mm._interpolation(x, energy) for energy in x2])
-    back = np.array([mm._interpolation(x2, energy) for energy in x])
+    there = np.array([xe.interpolation_weights(x, energy) for energy in x2])
+    back = np.array([xe.interpolation_weights(x2, energy) for energy in x])
 
     def cut(points, given):  # a·b, 0 at a point of ``given``
         right = np.clip(np.searchsorted(given, points), 1, given.size - 1)
@@ -344,41 +344,45 @@ class _Prepared:
 
     def __init__(self, reference: Reference, layers: mm.PairedLayers) -> None:
         settings = reference.settings
-        steps = xe.ordered(settings.steps, 0.0)
         if len(settings.steps.edges) != 2:
             raise ValueError("The sum rules need two edges (L₃ and L₂, or M₅ and M₄).")
-        if steps.points() != settings.steps.points():
-            raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
         spectra = np.array([reference.x, reference.w1, reference.w2], dtype=np.float64)
         spectra = spectra[:, np.all(np.isfinite(spectra), axis=0)]
         if spectra.shape[1] < 12:
             raise ValueError("The spectra of the window need at least twelve energies.")
         known, w1, w2 = spectra[:, np.argsort(spectra[0], kind="stable")]
-        inside = (layers.x >= known[0] - 1e-9) & (layers.x <= known[-1] + 1e-9)
+        inside = (layers.x >= known[0] - xe.SAME_ENERGY) & (layers.x <= known[-1] + xe.SAME_ENERGY)
         self.x = x = layers.x[inside]
         if x.size < 12:
             raise ValueError("The fit needs at least twelve energies that the reference has, too.")
-        if steps.pre < x[0] or steps.post > x[-1]:
-            raise ValueError("The pre- and post-edge points must lie inside the spectra.")
-        if layers.resample is None:
-            self.layers = layers.first[inside], layers.second[inside], None
-        else:
-            self.layers = layers.first[inside], layers.second, layers.resample[inside]
+        steps = xe.points_inside(settings.steps, x)
+        self.x2, self.resample = layers.x2, None
+        if layers.resample is not None:
+            # Only the layers of w2 that these energies lie between: a pixel
+            # missing in another one left the whole pixel empty (0 · NaN).
+            needed = np.any(layers.resample[inside] != 0, axis=0)
+            self.x2, self.resample = layers.x2[needed], layers.resample[np.ix_(inside, needed)]
+        # What the pixels are read from, and of how many camera pixels each is.
         # (Binned images are interpolated already, their noise is not less for it.)
-        self.read = (layers.first[inside], layers.second[inside], None) if layers.at_x else self.layers
+        if layers.resample is None or layers.at_x:
+            self.read = layers.first[inside], layers.second[inside], None
+        else:
+            self.read = layers.first[inside], layers.second[needed], self.resample
+        self.counts = None
+        if layers.binned is not None and np.any(layers.binned.changing()):
+            self.counts = layers.binned.counts.reshape(layers.x.size, -1)[inside]
         self.settings, self.growth = settings, float(reference.growth)
-        self.rounding = None if layers.resample is None else _rounding(x, layers.x2)
+        self.rounding = None if layers.resample is None else _rounding(x, self.x2)
         self.split = float(np.clip(reference.split, steps.pre, steps.post))
         self.first_part = x <= self.split
         # From −1 to 1, whatever the unit of the energies.
         self.energy = (2.0 * x - x[0] - x[-1]) / (x[-1] - x[0])
-        self.pre = mm._level_weights(x, steps.pre, steps.average)
-        self.post = mm._level_weights(x, steps.post, steps.average)
+        self.pre = xe.level_weights(x, steps.pre, steps.average)
+        self.post = xe.level_weights(x, steps.post, steps.average)
         w1, w2 = (np.interp(x, known, y) for y in (w1, w2))
         self.pair = w1, w2
         if self.rounding is not None:
             w1 = self.rounding @ w1
-        self.x2 = layers.x2
         self._find_outside(w1, w2)
         self._correct_reference(w1, w2)
 
@@ -393,7 +397,7 @@ class _Prepared:
         self.smooth = np.sqrt(own[0])
         # What takes independent noise at the energies of w2 to that of w2 as
         # interpolated.
-        self.noise_of_w2 = None if self.rounding is None else self.layers[2] * np.sqrt(own[1])
+        self.noise_of_w2 = None if self.rounding is None else self.resample * np.sqrt(own[1])
         self.covariance = self._covariance(own)
         self.variance = np.diag(self.covariance).copy()
 
@@ -403,7 +407,7 @@ class _Prepared:
         if self.rounding is None:
             return np.diag(variances[0])
         # w2 as interpolated, and w1 rounded as much: neighbours share noise.
-        return 0.5 * sum((take * own) @ take.T for take, own in zip((self.rounding, self.layers[2]), variances))
+        return 0.5 * sum((take * own) @ take.T for take, own in zip((self.rounding, self.resample), variances))
 
     def _find_outside(self, w1, w2) -> None:
         """Where the reference has no dichroism: from the difference itself,
@@ -546,8 +550,6 @@ class _Prepared:
         columns = np.array([*under, white / self.jump])
         weighted = columns / self.variance
         self.white_lines = np.linalg.solve(weighted @ columns.T, weighted)[2]
-        apart = self.white_lines - self.step
-        self.white_line_noise = 0.5 * math.sqrt(float(apart @ self.covariance @ apart))
 
     def _less_line(self, weights) -> np.ndarray:
         """``weights`` of a level, for spectra without the line through the
@@ -602,9 +604,11 @@ class _Prepared:
         w1, w2 = mm.pixel_spectra(flat1, flat2, self.read, start, stop)
         return w1 if self.rounding is None else self.rounding @ w1, w2
 
-    def fit(self, w1, w2) -> dict:
+    def fit(self, w1, w2, counts=None) -> dict:
         """The fit of pixels: w1 and w2 are energies × pixels, and every
-        number that comes out has one value per pixel."""
+        number that comes out has one value per pixel. ``counts``: how many
+        camera pixels each value is the mean of (None: as many at all
+        energies)."""
         count, pixels = self.weights.shape[0], w1.shape[1]
         lights, factors = self.lights, self.factors
         matrix = np.empty((pixels, count, count))
@@ -632,18 +636,29 @@ class _Prepared:
             corrected += found[:, lights - 1]
         heights = found[:, lights:]
         left = w1 - corrected - (heights @ self.parts).T
-        squares = left**2 / self.variance[:, None]
+        # A mean of fewer camera pixels is noisier by this much.
+        noisier = np.ones((1, pixels)) if counts is None else np.sqrt(counts.max(axis=0) / np.maximum(counts, 1))
+        squares = (left / noisier) ** 2 / self.variance[:, None]
         noise = squares.sum(axis=0) / (self.x.size - count)
         jump = 0.5 * (self.step @ (w1 + corrected))
         # The errors of both heights and of the edge step. The step has the
         # noise of w1 + w2, which is not that of w1 − w2, and of the light.
-        spread = inverse @ self.shared @ inverse.transpose(0, 2, 1) * noise[:, None, None]
+        shared = np.broadcast_to(self.shared, matrix.shape).copy()
+        beside_step = self.white_lines - self.step
+        of_step, of_white_lines = (
+            np.full(pixels, float(sums @ self.covariance @ sums)) for sums in (self.step, beside_step)
+        )
+        for pixel in np.flatnonzero(np.any(noisier != 1.0, axis=0)):
+            sums = np.vstack([self.weights, self.step, beside_step]) * noisier[:, pixel]
+            own = sums @ self.covariance @ sums.T
+            shared[pixel], of_step[pixel], of_white_lines[pixel] = own[:count, :count], own[-2, -2], own[-1, -1]
+        spread = inverse @ shared @ inverse.transpose(0, 2, 1) * noise[:, None, None]
         to_step = np.zeros((pixels, 3, count))
         to_step[:, 0, lights] = to_step[:, 1, lights + 1] = 1.0
         for index, factor in enumerate(factors):
             to_step[:, 2, index] = 0.5 * ((self.step * factor) @ w2)
         spread = to_step @ spread @ to_step.transpose(0, 2, 1)
-        spread[:, 2, 2] += 0.25 * noise * float(self.step @ self.covariance @ self.step)
+        spread[:, 2, 2] += 0.25 * noise * of_step
         with np.errstate(divide="ignore", invalid="ignore"):
             strengths = heights / jump[:, None]
             by_step = np.zeros((pixels, 2, 3))
@@ -661,7 +676,7 @@ class _Prepared:
             size = np.maximum(size, (1e-3 * jump) ** 2)  # (no noise at all)
             other_shape = (under > self._most_scatter() * beside) & (under - beside > MISFIT**2 * size)
             apart = np.abs(0.5 * (self.white_lines @ (w1 + corrected)) / jump - 1.0)
-            other_shape |= apart > np.maximum(MISFIT, SURE * self.white_line_noise * np.sqrt(noise) / np.abs(jump))
+            other_shape |= apart > np.maximum(MISFIT, SURE * 0.5 * np.sqrt(of_white_lines * noise) / np.abs(jump))
 
         def root(values):
             return np.sqrt(np.maximum(values, 0.0))
@@ -773,7 +788,7 @@ def fit_moments(
         stop = min(start + block, pixels)
         spectra = prepared.spectra(flat1, flat2, start, stop)
         beside[:, start:stop] = [values[prepared.outside].mean(axis=0) for values in spectra]
-        found = prepared.fit(*spectra)
+        found = prepared.fit(*spectra, None if prepared.counts is None else prepared.counts[:, start:stop])
         for images, numbers in ((values, found["values"]), (errors, found["errors"])):
             for key, image in images.items():
                 image[start:stop] = numbers[key]
@@ -805,6 +820,7 @@ def fit_moments(
         leave_out=float(leave_out),
         empty_layers=layers.empty,
         unpaired=unpaired,
+        changing=layers.changing(image(kept)),
         errors={key: image(numbers) for key, numbers in errors.items()},
         strengths=image(strengths),
         other_shape=image(other_shape & kept),
@@ -889,7 +905,7 @@ def fit_pixel(
     *binned, layers, _unpaired = mm.paired_images(*pieces, mm.paired_layers(x, x2, *filled), b)
     prepared = _Prepared(reference, layers)
     w1, w2 = prepared.spectra(*(images.reshape(-1, 1) for images in binned), 0, 1)
-    found = prepared.fit(w1, w2)
+    found = prepared.fit(w1, w2, prepared.counts)
     jump = float(found["values"]["jump"][0])
     if not np.isfinite(jump):
         raise ValueError("This pixel has no value at some energy, or no signal.")

@@ -16,9 +16,12 @@ import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QStyle, QStyleOptionSpinBox
+from scipy import ndimage as ndi
 from scipy.ndimage import shift as nd_shift
 
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, rotate_axes
 from pyathina.models import ImageStack
+from pyathina.operands import history_in
 from pyathina.xmcd import (
     DOMAIN_SEGMENTATION_METADATA_KEY,
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
@@ -377,6 +380,17 @@ class XMCDTests(unittest.TestCase):
         np.testing.assert_array_equal(result.x_coords, source.x_coords)
         np.testing.assert_array_equal(result.y_coords, source.y_coords)
 
+    def test_a_sum_that_is_zero_but_for_rounding_gives_nothing(self) -> None:
+        # 0.1 + 0.2 - 0.1 - 0.2 is 0, or 1e-17 in another order: the XMCD was 1 or -1.
+        dark, light = [0.1, 0.2, -0.1, -0.2], [90.0, 110.0, 95.0, 105.0]
+        source = ImageStack(np.array([dark, light]).T[:, None, :])
+        for first, second in (((3, 2, 0, 1), (0, 2, 1, 3)), ((0, 2, 3, 1), (0, 1, 3, 2)), ((0, 3, 1, 2), (1, 3, 0, 2))):
+            with self.subTest(first=first, second=second):
+                np.testing.assert_allclose(calculate_averaged_xmcd(source, first, second).data[0, 0], [np.nan, 0.0], atol=1e-12)
+        # One layer each is taken as it is.
+        pair = ImageStack(np.array([1.0, -1.0 + 2.0**-52])[:, None, None])
+        self.assertGreater(calculate_averaged_xmcd(pair, [0], [1]).data[0, 0, 0], 1e15)
+
     def test_random_xmcd_sampling_is_disjoint_or_overlapping_by_n(self) -> None:
         first, second, seed = random_sample_xmcd_indices(
             10,
@@ -638,6 +652,102 @@ class XMCDTests(unittest.TestCase):
                 window.viewer.set_selection_geometry({"type": "rectangle", "bounds": [21.6, 1.6, 7.8, 2.8]})
                 stats = window.statistics()  # columns 22 to 29, of which 26 to 29 are the border
                 self.assertEqual([stats[name]["count"] for name in means], [3 * 4] * len(means))
+
+    def test_statistics_follow_the_axes_of_the_result(self) -> None:
+        # w1 is brighter in the six columns that w2 left: nowhere else is a signal.
+        w1 = np.full((24, 40), 100.0)
+        w1[:, :6] = 200.0
+        window = self._interactive(w1, np.full((24, 40), 100.0))
+        window.spin_drift.setValue(6.0)
+        QTest.keyClick(window, Qt.Key.Key_Right)
+        window.btn_show_stats.setChecked(True)
+        self.assertIn("XMCD: avg 0, std 0, rms 0 (n=816)", window.lbl_stats.text())
+        # The last four bring it back by way of the layers, each then one image.
+        for order, count in (("YXZ", 816), ("YXZ", 816), ("ZXY", 34), ("XZY", 0), ("YXZ", 0), ("ZXY", 816)):
+            turned = rotate_axes(window.result_stack(), order)
+            turned.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+                *history_in(window.stack.data_array.attrs), {"operation": "rotate_axes", "permutation": order},
+            ]
+            window.set_stack(turned)
+            with self.subTest(shape=turned.data.shape):
+                found = window.statistics()["xmcd"]
+                self.assertEqual(found["count"], count)
+                if count:
+                    self.assertEqual((found["mean"], found["std"]), (0.0, 0.0))
+                    self.assertIn(f"XMCD: avg 0, std 0, rms 0 (n={count})", window.lbl_stats.text())
+        self.assertEqual(window.stack.data.shape, (1, 24, 40))
+
+    def test_statistics_follow_a_filter(self) -> None:
+        w1 = np.full((24, 40), 100.0)
+        w1[1::3, 1::3] = 300.0
+        window = self._interactive(w1, np.full((24, 40), 100.0))
+        window.btn_show_stats.setChecked(True)
+        self.assertIn("n=960", window.lbl_stats.text())
+        self.assertNotIn("XMCD: avg 0,", window.lbl_stats.text())
+        window.set_stack(ImageStack(ndi.median_filter(window.result_stack().data, size=(1, 3, 3))))
+        self.assertIn("XMCD: avg 0, std 0, rms 0 (n=960)", window.lbl_stats.text())
+
+    def test_the_xmcd_of_the_means_where_w2_averages_to_zero(self) -> None:
+        w2 = np.full((8, 10), 25.0)
+        w2[2:4] = 0.0
+        w2[4:6] = [[10.0], [-10.0]]
+        w2[6:] = -100.0
+        window = self._interactive(np.full((8, 10), 100.0), w2)
+        for row, of_means, ratio in ((0, 0.6, 4.0), (2, 1.0, np.nan), (4, 1.0, np.nan), (6, np.nan, -1.0)):
+            window.viewer.set_selection_geometry({"type": "rectangle", "bounds": [-0.5, row - 0.5, 10.0, 2.0]})
+            with self.subTest(row=row):
+                stats = window.statistics()
+                np.testing.assert_allclose(stats["xmcd_of_the_means"], of_means, rtol=1e-12)
+                np.testing.assert_allclose(stats["mean_ratio_w1_to_w2_scaled"], ratio, rtol=1e-12)
+
+    def test_drift_and_warp_that_cancel_change_nothing(self) -> None:
+        # The warp took back what the drift had moved over the border, where
+        # only the edge was left.
+        scene = np.full((60, 80), 100.0)
+        scene[:, :8] = scene[:, -5:] = 200.0
+        for drift, warp, outside in ((8.0, -8.0, 0), (-8.0, 8.0, 0), (8.0, -6.0, 2 * 60), (1.5, -1.5, 0)):
+            window = self._interactive(scene, np.roll(scene, -2, axis=1) if outside else scene)
+            window.chk_zero.setChecked(True)
+            window._zero_roi.setPos((-0.5, -0.5), finish=False)
+            window._zero_roi.setSize((80.0, 60.0), finish=False)
+            window._drift_yx[:] = [0.0, drift]
+            window._show_warp([[1.0, 0.0, warp], [0.0, 1.0, 0.0]])
+            with self.subTest(drift=drift, warp=warp):
+                self.assertAlmostEqual(window.factor, 1.0, places=12)
+                stats = window.statistics()
+                self.assertEqual(stats["xmcd"]["count"], 80 * 60 - outside)
+                self.assertAlmostEqual(stats["xmcd"]["rms"], 0.0, places=12)
+
+    def test_a_result_is_that_of_the_formula_and_the_drift(self) -> None:
+        columns = np.tile(np.arange(40.0), (10, 1))
+        window = self._interactive(np.full((10, 40), 100.0), columns, InteractiveImageCalculationWindow)
+        window.edit_expression.setText("w1-")
+        window.edit_expression.editingFinished.emit()
+        window.spin_drift.setValue(4.0)
+        window.drift(0, 1)
+        self.assertFalse(window.calculated())
+        window.edit_expression.setText("w1-w2")  # as before the mistake
+        self.assertTrue(window.calculated())
+        self.assertEqual(window.result_stack().data[0, 0, 20], 100.0 - 16.0)
+        self.assertEqual(window.statistics()["formula_error"], "")
+
+    def test_the_second_result_is_that_of_its_formula(self) -> None:
+        columns = np.tile(np.arange(40.0), (10, 1))
+        window = self._interactive(np.full((10, 40), 100.0), columns, InteractiveImageCalculationWindow)
+        window.chk_second_operation.setChecked(True)
+        self.assertEqual(window.statistics()["second_result"]["mean"], 119.5)
+        window.set_stack(ImageStack(window.result_stack().data + 1.0))  # worked on since
+        window.edit_second_expression.setText("w1*2")  # typed only
+        self.assertEqual(window.statistics()["second_formula"], "w1+w2")
+        self.assertTrue(window.calculated())
+        stats = window.statistics()
+        self.assertEqual((stats["second_formula"], stats["second_result"]["mean"]), ("w1*2", 200.0))
+        self.assertEqual(stats["result"]["mean"], 81.5)  # the first stays as it is
+        window.edit_second_expression.setText("w1-")
+        self.assertTrue(window.calculated())
+        stats = window.statistics()
+        self.assertEqual((stats["second_formula"], stats["second_result"]), ("w1-", None))
+        self.assertTrue(stats["second_formula_error"])
 
     def test_statistics_of_a_result_cropped_by_itself(self) -> None:
         rows, columns = np.indices((12, 14))

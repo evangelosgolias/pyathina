@@ -17,6 +17,7 @@ from pyathina.analysis import source_metadata
 from pyathina.complex_dialogs import CombineComplexDialog, ExtractComplexDialog, PhaseRampDialog
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentItem
+from pyathina.image_operations import values_apart
 from pyathina.models import ImageStack, is_uneven
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import remember_raw_files
@@ -309,7 +310,7 @@ class ComplexDataMixin:
                 )
                 if part == "phase" and unwrap and result.is_4d:
                     # Each chunk was unwrapped alone.
-                    complex_data.join_turns_of_chunks(result.data, degrees=degrees)
+                    complex_data.join_turns(result.data, item.full_stack.data, degrees=degrees)
                 details = {"part": part}
                 if part == "phase":
                     details["phase_units"] = complex_data.phase_units(degrees)
@@ -533,7 +534,8 @@ class ComplexDataMixin:
         saved = self._save_derived_image(result, name=result.name, kind="Complex")
         self._mark_experiment_dirty("combine_as_complex")
         self.display_experiment_item(saved.item_id)
+        apart = "" if mode == "magnitude_phase" else values_apart(first_stack, second_stack, (first.name, second.name))
         self.statusBar().showMessage(
-            f"Combined {first.name} and {second.name} as {saved.name}."
+            f"Combined {first.name} and {second.name} as {saved.name}.{f' Note: {apart}.' if apart else ''}"
         )
         return saved

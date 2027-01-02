@@ -16,7 +16,7 @@ import xarray as xr
 from pyathina import __version__
 from pyathina.analysis import hide_copied_mark, history_in, moves_undone, pixels_moved, stored_analysis_metadata
 from pyathina.complex_data import same_values
-from pyathina.console_lines import AFTER_COMMAND
+from pyathina.console_lines import AFTER_COMMAND, layers_stay
 from pyathina.experiment import (
     BACKUP_SUFFIX,
     DRAWING_METADATA_KEY,
@@ -32,6 +32,7 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     SAVED_DRIFT_METADATA_KEY,
     SCRIPT_OPERATION_METADATA_KEY,
+    XMCD_COMBINATION_PAIRS_METADATA_KEY,
     append_operation_name,
     apply_image_filter,
     average_layers,
@@ -49,7 +50,7 @@ from pyathina.image_operations import (
     whole_number,
 )
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
-from pyathina.models import AXES_3D, AXES_4D, ImageStack, deep_copy
+from pyathina.models import AXES_3D, AXES_4D, ImageStack, deep_copy, layer_places
 from pyathina.operands import goes_on, operand_of_a_line
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.source_files import is_source_file, source_data_paths
@@ -268,9 +269,10 @@ def image_axes_change(before: ImageStack | None, after: ImageStack | None):
     """What a new image means for things placed on the old one's pixels.
 
     None: the pixels are where they were. ``(old, new)``, each (x values, y
-    values): the same pixels with other coordinates (SetScale), so a place
-    moves from ``old`` to ``new``. ``(old, None)``: other rows or columns, a
-    place on the old image has none on the new one.
+    values, and where there are as many layers their places): the same pixels
+    with other coordinates (SetScale), so a place moves from ``old`` to
+    ``new``. ``(old, None)``: other rows or columns, a place on the old image
+    has none on the new one.
 
     An axis whose values are turned around with the data turned around too
     (Reverse) keeps its places: the data went with their coordinates.
@@ -281,6 +283,8 @@ def image_axes_change(before: ImageStack | None, after: ImageStack | None):
     new = tuple(np.asarray(after.data_array.coords[axis].values) for axis in ("x", "y"))
     if any(a.shape != b.shape for a, b in zip(old, new)):
         return old, None
+    if before.n_images == after.n_images:
+        old, new = (*old, layer_places(before.z_coords)), (*new, layer_places(after.z_coords))
     same = [np.array_equal(a, b, equal_nan=True) for a, b in zip(old, new)]
     if all(same):
         return None
@@ -326,10 +330,16 @@ def _coordinates_hold(before: ImageStack, after: ImageStack) -> bool:
         images = [stack.data.reshape(-1, *stack.data.shape[-2:]) for stack in (before, after)]
         if before.data.shape[:-2] != after.data.shape[:-2]:
             images = [layers[:1] for layers in images]
+
+        def same(one: np.ndarray, other: np.ndarray) -> bool:
+            # Values interpolated at their own points differ by rounding, and
+            # are NaN beside one.
+            known = ~(np.isnan(one) | np.isnan(other))
+            one, other = one[known], other[known]
+            return np.allclose(one, other, rtol=0.0, atol=1e-6 * float(np.abs(one).max(initial=0.0)))
+
         return all(
-            np.array_equal(
-                one[rows[0][:, None], columns[0]], other[rows[1][:, None], columns[1]], equal_nan=True
-            )
+            same(one[rows[0][:, None], columns[0]], other[rows[1][:, None], columns[1]])
             for one, other in zip(*images)
         )
 
@@ -340,9 +350,9 @@ def _coordinates_hold(before: ImageStack, after: ImageStack) -> bool:
         near = 0.01 * abs(step)
         if abs(b[0] - a[0]) < near and abs(b[-1] - a[-1]) < near:
             return True  # as many points between the same ends
-        start = (b[0] - wider / 2) - (a[0] - step / 2)
-        left = ((a[-1] + step / 2) - (b[-1] + wider / 2)) / wider  # rows that filled no bin
-        return bool(abs(start) < near and -0.01 < left < 1)
+        # Rows that filled no bin: at the end, or where y falls at the start.
+        left = ((b[0] - wider / 2) - (a[0] - step / 2)) / wider, ((a[-1] + step / 2) - (b[-1] + wider / 2)) / wider
+        return bool(-0.01 < min(left) and max(left) < 1 and min(left) < 0.01)
 
     return all(map(covers, old, new))
 
@@ -380,6 +390,8 @@ class PyAthinaSession:
         # Images that Undo put back: how many of Experiment.scales_followed
         # they had before the line; the later ones are to be taken back.
         self.scales_before: dict[str, int] = {}
+        # And their history before it.
+        self.steps_before: dict[str, list] = {}
         # For the GUI too: datasets (their ids) with a name it does not show yet.
         self.renamed: set[str] = set()
         # Images whose next replace() moves the pixels under the same axes
@@ -664,6 +676,7 @@ class PyAthinaSession:
                     replaced=item,
                 )
                 self._drift_follows(item, stack)
+                self._pairs_follow(item, stack)
                 self._drawing_follows(item, stack)
                 if item.full_stack is not None:
                     # With the history of another image (w = other in Python),
@@ -679,6 +692,21 @@ class PyAthinaSession:
                 )
         self._notify_changed(item)
         return item
+
+    @staticmethod
+    def _pairs_follow(item: ExperimentItem, stack: ImageStack) -> None:
+        """Which two images each XMC(L)D combination is of is known no more
+        after a line that may have given layers the values of others under
+        their old names: pairs[:] = pairs[::-1]. (Reverse(pairs) and
+        pairs[::-1] take the names along.)"""
+        before, attrs = item.full_stack, stack.data_array.attrs
+        pairs = attrs.get(XMCD_COMBINATION_PAIRS_METADATA_KEY)
+        if pairs is None or before is None or pairs != before.data_array.attrs.get(XMCD_COMBINATION_PAIRS_METADATA_KEY):
+            return
+        images = before.data, stack.data
+        known = images[0].ndim == images[1].ndim == 3 and len(images[0]) == len(images[1])
+        if not known or not (layers_stay(attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]) or same_values(*images)):
+            del attrs[XMCD_COMBINATION_PAIRS_METADATA_KEY]
 
     def _drift_follows(self, item: ExperimentItem, stack: ImageStack) -> None:
         """Saved drift corrections are shifts in rows and columns. Where

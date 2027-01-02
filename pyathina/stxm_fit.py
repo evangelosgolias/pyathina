@@ -24,7 +24,8 @@ References are read from text files (two columns: energy and value) or
 taken from 1D datasets, and may be shifted in energy (a reference measured
 on another beamline is often off by a few tenths of an eV). They are
 interpolated at the stack's energies; energies outside the range of a
-reference are left out of the fit.
+reference are left out of the fit, and so are those beside an energy at which
+it has no reading: a line over the gap took the peak away.
 Pixels with no value at an energy fitted (a border left by drift
 correction) have no value in the maps.
 """
@@ -73,7 +74,8 @@ _MISSING = re.compile(
 
 @dataclass(eq=False)
 class Reference:
-    """A known spectrum: ``values`` at ``energies`` (eV, as the stack)."""
+    """A known spectrum: ``values`` at ``energies`` (eV, as the stack). Given
+    with values that are not finite, it keeps their energies as ``missing``."""
 
     name: str
     energies: np.ndarray
@@ -82,10 +84,10 @@ class Reference:
     density: float | None = None  # g/cm³, for "mass"
     source: str = ""  # the file or the dataset it came from
     shift: float = 0.0  # eV added to its energies
+    missing: np.ndarray = field(init=False)  # energies between the others without a reading
 
     def __post_init__(self) -> None:
-        energies, values = _clean_spectrum(self.energies, self.values)
-        self.energies, self.values = energies, values
+        self.energies, self.values, self.missing = _clean_spectrum(self.energies, self.values)
         if self.kind not in REFERENCE_KINDS:
             raise ValueError(f"Unknown kind of reference: {self.kind!r}")
         self.shift = float(self.shift)
@@ -108,17 +110,39 @@ class Reference:
             return self.values * float(self.density) / NM_PER_CM
         return self.values
 
+    def points(self) -> tuple[np.ndarray, np.ndarray]:
+        """Its energies and values as given, with nan where a reading is missing."""
+        energies = np.append(self.energies, self.missing)
+        values = np.append(self.values, np.full(self.missing.size, np.nan))
+        order = np.argsort(energies)
+        return energies[order], values[order]
+
+    def missing_text(self, units: str = "") -> str:
+        """What to say of its missing readings; "" without one."""
+        if not self.missing.size:
+            return ""
+        shown = [f"{value:g}" for value in self.missing + self.shift]
+        where = ", ".join(shown) if len(shown) < 4 else f"{len(shown)} energies from {shown[0]} to {shown[-1]}"
+        return f"{self.name} has no value at {where}{f' {units}' if units else ''}: left out of the fit."
+
     def at(self, energies) -> np.ndarray:
-        """Its OD at ``energies`` (with its shift); NaN outside its range."""
+        """Its OD at ``energies`` (with its shift); NaN outside its range and
+        beside a missing reading."""
         energies = np.asarray(energies, dtype=np.float64) - self.shift
-        values = np.interp(energies, self.energies, self.od_values())
+        known, values = self.energies, self.od_values()
+        result = np.interp(energies, known, values)
         # 708.2 − 0.3 is above 707.9 by the rounding of the computer: such an
         # end is in the range (also when a file holds it in single precision).
-        first, last = float(self.energies[0]), float(self.energies[-1])
+        first, last = float(known[0]), float(known[-1])
         rounding = 1e-7 * max(abs(first), abs(last))
         outside = (energies < first - rounding) | (energies > last + rounding)
-        values[outside] = np.nan
-        return values
+        if self.missing.size:
+            above = np.clip(np.searchsorted(known, energies), 1, known.size - 1)
+            low, high = known[above - 1], known[above]
+            gap = np.searchsorted(self.missing, high) > np.searchsorted(self.missing, low)
+            outside |= gap & (energies > low + rounding) & (energies < high - rounding)
+        result[outside] = np.nan
+        return result
 
     def record(self) -> dict:
         """What a map remembers of it, its spectrum too (as given, before
@@ -135,9 +159,10 @@ class Reference:
         }
         if self.kind == "mass":
             record["density_g_cm3"] = float(self.density)
+        energies, values = self.points()
         record["spectrum"] = {
-            "energies": [float(value) for value in self.energies],
-            "values": [float(value) for value in self.values],
+            "energies": [float(value) for value in energies],
+            "values": [float(value) if np.isfinite(value) else None for value in values],
         }
         return record
 
@@ -156,13 +181,15 @@ class Reference:
         )
 
 
-def _clean_spectrum(energies, values) -> tuple[np.ndarray, np.ndarray]:
-    """Finite points in rising energy (repeated energies averaged)."""
+def _clean_spectrum(energies, values) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Finite points in rising energy (repeated energies averaged), and the
+    energies between them that have no value."""
     x = np.asarray(energies, dtype=np.float64).reshape(-1)
     y = np.asarray(values, dtype=np.float64).reshape(-1)
     if x.shape != y.shape:
         raise ValueError("A reference needs one value per energy.")
     keep = np.isfinite(x) & np.isfinite(y)
+    empty = np.unique(x[np.isfinite(x) & ~keep])
     x, y = x[keep], y[keep]
     unique, inverse = np.unique(x, return_inverse=True)
     if unique.size < 2:
@@ -171,7 +198,8 @@ def _clean_spectrum(energies, values) -> tuple[np.ndarray, np.ndarray]:
         y = np.bincount(inverse, weights=y) / np.bincount(inverse)
     else:
         y = y[np.argsort(x, kind="stable")]
-    return unique, y
+    empty = empty[(empty > unique[0]) & (empty < unique[-1]) & ~np.isin(empty, unique)]
+    return unique, y, empty
 
 
 def _two_numbers(line: str, cells: list[str]) -> tuple[float, float] | None:
@@ -191,21 +219,20 @@ def _two_numbers(line: str, cells: list[str]) -> tuple[float, float] | None:
     return None
 
 
-def read_reference_file(path: str | Path, *, missing: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def read_reference_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     """The energies and values of a reference spectrum in a text file: the
     first two numbers of each line (``_two_numbers``); lines that do not
     start with two numbers (titles, column names, comments) are left out.
     Whether 1.600 is 1.6 or 1600 is for the whole file to say
-    (text_spectra.find_columns). ValueError when there are not two such
-    lines. ``missing``: lines with an energy but no value (empty, nan, N/A) are
-    kept, with nan for it, for who must know that a reading is missing."""
+    (text_spectra.find_columns). Lines with an energy but no value (empty,
+    nan, N/A) are kept, with nan for it: in 700,5;N/A the decimal comma would
+    part 700 from 5. ValueError when there are not two lines with both."""
     path = Path(path)
     own = own_export(path)
     if own is not None:
         x, y = own.x, own.columns[0][2]
-        keep = np.isfinite(y) | missing  # (nan is no number of a line below either)
-        if keep.sum() >= 2:
-            return x[keep], y[keep]
+        if np.count_nonzero(np.isfinite(y)) >= 2:
+            return x, y
     lines = whole_records(read_lines(path)).lines
     found = find_columns(lines)
     energies, values = [], []
@@ -215,9 +242,9 @@ def read_reference_file(path: str | Path, *, missing: bool = False) -> tuple[np.
         if found and ('"' in line or (found.separator != "," and WRITTEN_OUT.search(line))):
             cells = found.cells[index]
         text = plain_signs(line).strip(" \r\n")
-        empty = _MISSING.fullmatch(text) if missing else None
+        empty = _MISSING.fullmatch(text)
         numbers = _two_numbers(line, cells) if empty is None else None
-        if missing and numbers is None and energies:  # (above the first it can say how many follow)
+        if numbers is None and energies:  # (above the first it can say how many follow)
             empty = empty or re.fullmatch(_ENERGY, text)
         if empty:
             numbers = float(empty.group(1).replace(",", ".")), np.nan
@@ -251,6 +278,7 @@ class ReferenceFit:
     nonnegative: bool = True
     pixels_without_value: int = 0
     errors: np.ndarray | None = None  # as maps: the standard error of each amount
+    energies_chosen: tuple[float, float] | None = None  # None: all
 
 
 def design_matrix(energies, references: list[Reference]) -> tuple[np.ndarray, np.ndarray]:
@@ -306,13 +334,15 @@ def fit_references(
     nonnegative: bool = True,
     offset: bool = False,
     energy_range: tuple[float, float] | None = None,
+    energies_chosen: tuple[float, float] | None = None,
     errors: bool = False,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> ReferenceFit:
     """Fit every pixel of ``od`` (energies × rows × columns) with the
     references (see the module). ``energy_range`` limits the energies
-    fitted; ``errors`` adds the standard error of each amount
+    fitted; ``energies_chosen`` are its ends as the maps keep them, without what
+    the window adds for its boxes' rounding. ``errors`` adds the standard error of each amount
     (:func:`amount_errors`). ``progress(done, total)`` follows the pixels;
     ``cancelled()`` true stops the work (InterruptedError)."""
     stack = np.asarray(od)
@@ -359,6 +389,7 @@ def fit_references(
         nonnegative=bool(nonnegative),
         pixels_without_value=without_value,
         errors=None if uncertain is None else uncertain.reshape(len(references), rows, cols),
+        energies_chosen=energies_chosen or energy_range,
     )
 
 
@@ -489,6 +520,8 @@ def reference_fit_stacks(
         "errors": fit.errors is not None,
         "energies_fitted": int(fit.used.sum()),
         "energy_range": [float(fitted.min()), float(fitted.max())],
+        # Not the same: of "all" only those that every reference covers are fitted.
+        "energies_chosen": None if fit.energies_chosen is None else [float(end) for end in fit.energies_chosen],
         "z_units": str(stack.axis_units("z") or ""),
         "pixels_without_value": int(fit.pixels_without_value),
     }

@@ -255,7 +255,8 @@ class XMLDInteractiveFitWindow(QMainWindow):
     def _errors(self, row: int, column: int, coefficients: np.ndarray) -> dict[str, float]:
         """The standard errors of the coefficients of one pixel, from how far
         its points lie from the curve. {} where that does not tell: with as
-        many parameters as points, or points on the curve."""
+        many parameters as points, or points on the curve. Infinite for one
+        that changes nothing, as the angle of a wave without a size."""
         signal = np.asarray(self.source.data[:, row, column], dtype=np.float64)
         used = np.isfinite(signal) & np.isfinite(self.angles)
         spare = int(np.count_nonzero(used)) - coefficients.size
@@ -268,10 +269,13 @@ class XMLDInteractiveFitWindow(QMainWindow):
             curves = [self.model(self.angles[used], coefficients + side * step) for side in (1.0, -1.0)]
             columns.append((curves[0] - curves[1]) / (2.0 * step[index]))
         slopes = np.column_stack(columns)
-        sizes = np.maximum(np.linalg.norm(slopes, axis=0), 1e-300)
-        spread = np.diag(np.linalg.pinv((slopes / sizes).T @ (slopes / sizes))) / sizes**2
+        sizes = np.linalg.norm(slopes, axis=0)
+        told = sizes > 0.0
+        slopes, sizes = np.compress(told, slopes, axis=1), sizes[told]
+        spread = np.full(coefficients.size, np.inf)
+        spread[told] = np.diag(np.linalg.pinv((slopes / sizes).T @ (slopes / sizes))) / sizes**2
         errors = np.sqrt(float(self.result.chi_square[row, column]) / spare * spread)
-        if not np.isfinite(errors).all() or errors[1:2].sum() <= 1e-6 * np.abs(coefficients[1:2]).sum():
+        if np.isnan(errors).any() or errors[1:2].sum() <= 1e-6 * np.abs(coefficients[1:2]).sum():
             return {}
         return {name: float(error) for name, error in zip(self.result.parameter_names, errors)}
 
@@ -301,8 +305,10 @@ class XMLDInteractiveFitWindow(QMainWindow):
         clear = "K1" in errors and abs(fit["coefficients"]["K1"]) >= 3.0 * errors["K1"]
         for name, value in fit["coefficients"].items():
             error = f" ± {np.rad2deg(errors[name]) if name == 'K2' else errors[name]:.2g}" if name in errors else ""
+            if not np.isfinite(errors.get(name, 0.0)) or name == "K2" and error and not clear:
+                error = " (uncertain)"
             if name == "K2":
-                parts.append(f"K2 = {np.rad2deg(value):.6g}°" + (f"{error}°" if clear else " (uncertain)" if error else ""))
+                parts.append(f"K2 = {np.rad2deg(value):.6g}°" + (f"{error}°" if "±" in error else error))
             else:
                 parts.append(f"{name} = {value:.6g}{error}")
         parts.append(f"χ² = {fit['chi_square']:.4g}")

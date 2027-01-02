@@ -571,7 +571,7 @@ class ProfileCurvesMixin:
         comparison = self._compared_item(window)
         scale = window.xps_scale()
         line_points = window.line_points()
-        if comparison is None or line_points is None or scale is None:
+        if comparison is None or line_points is None or scale is None or window.energies_not_known():
             self._no_comparison(window, comparison)
             return
         try:
@@ -589,9 +589,14 @@ class ProfileCurvesMixin:
         frame_index = min(
             max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
         )
-        scale, energies = self._xps_scale_there(
-            window, scale, comparison, frame_index, (low_ke_xy, high_ke_xy)
-        )
+        try:
+            scale, energies = self._xps_scale_there(
+                window, scale, comparison, frame_index, (low_ke_xy, high_ke_xy)
+            )
+        except ValueError as exc:
+            window.clear_comparison_profile()
+            self._compare_says(window, f"no curve of {comparison.name}: {exc}")
+            return
         try:
             sample = sample_xps_profile_from_points(
                 self._values_stack(comparison, self._part_shown_with(window)),

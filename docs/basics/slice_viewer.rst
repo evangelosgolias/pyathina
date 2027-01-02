@@ -144,7 +144,8 @@ Good to know
   its vertical axis: their profiles have that axis. A slanted line has its
   length from its first end, in the axes' unit when both have the same one.
   Across kx and the energy a length has no unit, so it is counted in pixels of
-  the view.
+  the view, along the line as it runs there where the steps are uneven.
+* Two points of a path at one place count as one, with the name of the first.
 * Values between pixels along a drawn line are interpolated linearly. A map of
   angles takes each sample from its nearest pixel.
 * Of complex data the curves show the magnitude; a saved profile keeps the

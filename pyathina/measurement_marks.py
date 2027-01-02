@@ -18,6 +18,7 @@ follows its points. Marks are saved in the dataset's metadata under
         "space": "direct" | "reciprocal",
         "inverse_two_pi": False,           # reciprocal: 2π/d instead of 1/d
         "scale_factor": 1.0,               # Set scale…: units per axis unit
+        "calibrated": False,               # whether Set scale… gave that factor
         "values": {…},                     # see mark_values
         "layer": 0,                        # the stack layer it belongs to
         "created_utc": "2026-12-03T…",
@@ -61,7 +62,7 @@ MARK_STYLE = {
 # and style.
 MARK_FIELDS = (
     "layer", "name", "note", "space", "inverse_two_pi", "scale_factor",
-    "created_utc",
+    "calibrated", "created_utc",
 )
 
 
@@ -100,6 +101,8 @@ def mark_units(x_units: str, y_units: str) -> str:
     if same_unit(x_units, y_units):
         return y_units if no_unit(x_units) else x_units
     factor = in_units(1.0, y_units, x_units)
+    if factor is None and (x_length := unit_inverted(x_units)) and (y_length := unit_inverted(y_units)):
+        factor = in_units(1.0, x_length, y_length)  # 1/nm and 1/µm, of an FFT
     units = UnlikeUnits("" if factor is None else x_units)
     units.x, units.y = ("" if no_unit(unit) else unit for unit in (x_units, y_units))
     units.y_factor = None if factor is None else float(factor)
@@ -129,10 +132,10 @@ def _own_units(values: dict, units: str) -> tuple[str, str, str]:
     return units.y if values["raw_dx"] == 0.0 else units.x, units.x, units.y
 
 
-def scaled_units(units: str, scale_factor: float) -> str:
-    """The units of a distance times the factor of Set scale…: with one,
+def scaled_units(units: str, calibrated: bool) -> str:
+    """The units of a distance, or none where Set scale… gave it its number:
     athina does not know them (100 px set to 5 are 5 of something else)."""
-    return units if scale_factor == 1.0 else ""
+    return "" if calibrated else units
 
 
 def reciprocal_units(units: str) -> str:
@@ -205,7 +208,7 @@ def _with_unit(value: float, unit: str) -> str:
 
 
 def value_text(
-    kind: str, values: dict, space: str, units: str, scale_factor: float = 1.0, two_pi: bool = False
+    kind: str, values: dict, space: str, units: str, calibrated: bool = False, two_pi: bool = False
 ) -> str:
     """The value of a mark with its unit: ``5 µm``, ``0.2 µm⁻¹``, ``90°``;
     its Δx and Δy where it has no distance."""
@@ -214,7 +217,7 @@ def value_text(
         return "undefined" if angle is None else f"{float(angle):.6g}°"
     reciprocal = space == "reciprocal"
     form = "reciprocal" if reciprocal else "scaled"
-    own = [scaled_units(unit, scale_factor) for unit in _own_units(values, units)]
+    own = [scaled_units(unit, calibrated) for unit in _own_units(values, units)]
     if reciprocal:
         own = [reciprocal_units(unit) for unit in own]
     if not math.isnan(values[f"{form}_distance"]):
@@ -226,7 +229,7 @@ def value_text(
 
 
 def report_lines(
-    values: dict, units: str, scale_factor: float, reciprocal: bool, two_pi: bool, *, bare: bool = False
+    values: dict, units: str, calibrated: bool, reciprocal: bool, two_pi: bool, *, bare: bool = False
 ) -> list[str]:
     """The report of Measure: the distance, Δx and Δy along the axes, then
     scaled or inverted. ``bare``: without the units."""
@@ -243,7 +246,7 @@ def report_lines(
     for name, key, unit in zip(
         ("distance", "horizontal", "vertical"), ("distance", "dx", "dy"), (distance_unit, x_unit, y_unit)
     ):
-        unit = "" if bare else scaled_units(unit, scale_factor)
+        unit = "" if bare else scaled_units(unit, calibrated)
         lines.append(
             f"  {letter} {name} = " + _with_unit(values[f"{form}_{key}"], reciprocal_units(unit) if reciprocal else unit)
         )
@@ -255,10 +258,10 @@ def mark_labels(record: dict, units: str) -> tuple[str, str]:
     value with its prefix (the mark's name, else D or R), then the note."""
     kind = "angle" if record.get("kind", record.get("type")) == "angle" else "distance"
     space = "reciprocal" if record.get("space") == "reciprocal" else "direct"
-    scale = _scale(record.get("scale_factor"))
-    two_pi = bool(record.get("inverse_two_pi", False))
-    values = mark_values(record["points"], scale, two_pi, units)
-    text = value_text(kind, values, space, units, scale, two_pi)
+    fields = mark_fields(record)
+    two_pi = fields["inverse_two_pi"]
+    values = mark_values(record["points"], fields["scale_factor"], two_pi, units)
+    text = value_text(kind, values, space, units, fields["calibrated"], two_pi)
     name = str(record.get("name") or "").strip()
     prefix = name or default_prefix(kind, space)
     if kind == "distance" and math.isnan(values["raw_distance"]):
@@ -312,13 +315,17 @@ def _layer(value) -> int | None:
 
 def mark_fields(value: dict) -> dict:
     """The mark fields of a saved record, valid."""
+    scale = _scale(value.get("scale_factor"))
     return {
         "layer": _layer(value.get("layer")),
         "name": str(value.get("name") or "").strip(),
         "note": str(value.get("note") or "").strip(),
         "space": "reciprocal" if value.get("space") == "reciprocal" else "direct",
         "inverse_two_pi": bool(value.get("inverse_two_pi", False)),
-        "scale_factor": _scale(value.get("scale_factor")),
+        "scale_factor": scale,
+        # A calibration can come to the factor 1 when the axes change. (Until
+        # 1.81.7 that was all a mark said.)
+        "calibrated": bool(value.get("calibrated", scale != 1.0)),
         "created_utc": str(value.get("created_utc") or ""),
     }
 
@@ -372,6 +379,7 @@ def drawing_to_mark(record: dict, units: str) -> dict:
         "space": fields["space"],
         "inverse_two_pi": fields["inverse_two_pi"],
         "scale_factor": fields["scale_factor"],
+        "calibrated": fields["calibrated"],
         "values": values,
         "layer": fields["layer"],
         "created_utc": fields["created_utc"],

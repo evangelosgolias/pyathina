@@ -40,7 +40,7 @@ from pyathina.app_saved_graphs import (
 )
 from pyathina.arrow_map import ArrowMapSettings
 from pyathina.console_lines import calculates_nothing
-from pyathina.direction_maps import SIZE, maps_lie_alike, mark_of
+from pyathina.direction_maps import calculation_of, maps_lie_alike
 from pyathina.drawing import PROFILE_KIND, normalize_records, saved_records
 from pyathina.experiment import Experiment, ExperimentFigure, ExperimentItem, with_new_ids
 from pyathina.figure_page import MOST_AT_START, Page, Panel
@@ -669,11 +669,11 @@ class FiguresMixin:
             now = replace(now, weight_item_id=start.weight_item_id)
         look["arrow_map"] = {**now.to_dict(), **({"weight_left_out": True} if weighted and not now.weight_item_id else {})}
 
-    def _made_with(self, item: ExperimentItem) -> str:
+    @staticmethod
+    def _made_with(item: ExperimentItem) -> str:
         """What the maps of one XMLD fit, or of one calculation of the
         magnetization, share; "" for other data."""
-        mark = None if item.stack is None else mark_of(item.stack) or mark_of(item.stack, SIZE)
-        return str((mark or {}).get("map_id") or (self._xmld_fit_operation(item) or {}).get("fit_id") or "")
+        return "" if item.stack is None else calculation_of(item.stack)
 
     def _arrows_note(self, window: StackDisplayWindow, look: dict) -> str:
         """What is to be said of the arrows of a panel's ``look``, or ""."""

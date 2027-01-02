@@ -43,9 +43,12 @@ Pixels without a value
 ----------------------
 
 A pixel can be without a value (``NaN``): the corners a rotation leaves empty,
-a division by zero, a pixel that got no light in an optical density. (The
-border that drift correction moves in is filled with the image's edge pixels,
-repeated: crop it before you measure there.) Averages and sums treat a pixel
+an XMC(L)D or a **Normalise** where there is nothing to divide by, a pixel that
+got no light in an optical density. (The border that drift correction moves in
+is filled with the image's edge pixels, repeated: crop it before you measure
+there.) In **Calculate** and the console a number divided by zero is infinite
+(``inf``), as in Igor; ``where(w2 != 0, w1/w2, nan)`` in **Calculate** leaves such
+pixels without a value. Averages and sums treat a pixel
 without a value in one of two ways:
 
 * **No value where one is missing**: **Average stack**, **Binning**, **Split

@@ -338,6 +338,26 @@ class MatchingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Layer 3 has the same value everywhere"):
             st.stitch(windows)
 
+    def test_the_largest_difference_is_told(self) -> None:
+        # The one nearest to its own limit was, and a short overlap differed by more.
+        told = []
+        shared = np.exp(-0.5 * np.arange(-4.0, 5.0) ** 2)  # the noise of neighbouring pixels
+        shared /= np.sqrt(np.sum(shared**2))
+        for seed in range(12):
+            rng, windows = np.random.default_rng(seed), []
+            for number in range(8):
+                energy = 690.0 + 5.9 * number + 0.05 * np.arange(241)
+                right = 2000.0 + 3000.0 * line(energy, 706.8, 1.2) + 1500.0 * line(energy, 719.9, 1.6)
+                noise = np.convolve(rng.normal(size=energy.size + 8), shared, "valid")
+                windows.append(st.Window(energy, right + np.sqrt(right) * noise))
+            result = st.stitch(windows, match="factor")
+            good, said = st.agreement(result)
+            if good:
+                largest = max(one.apart for one in result.told())
+                told.append(largest > result.worst().apart + 0.05)
+                self.assertIn(f"All overlaps agree within {largest:.1f} × the noise", said[0])
+        self.assertTrue(any(told))
+
     def test_a_slow_difference_under_the_noise(self) -> None:
         rng = np.random.default_rng(19)
         windows = measured(rng, lambda energy: 0.05 * spectrum(energy), count=2, spread=1.0)
@@ -543,6 +563,115 @@ class MatchingTests(unittest.TestCase):
             (1.0, 0.0, "1"), (512.3, 130.0, "512 ± 130"),
         ):
             self.assertEqual(with_error(value, error), text)
+
+
+class LimitsAndWarningsTests(unittest.TestCase):
+    """A point on a limit counts the same wherever the energies begin, and
+    what the matching cannot tell is said."""
+
+    def test_the_share_left_out_at_each_end(self) -> None:
+        for origin, step in ((0.0, 1.0), (0.0, 0.01), (700.0, 0.03), (700.1, 0.03), (100.0, 0.03)):
+            windows = []
+            for first in (0, 10):
+                points = first + np.arange(21)
+                peaks = 100.0 * (points == 2) + 100.0 * (points == 28)  # 2 of 20 steps from an end: 10 %
+                windows.append(st.Window(origin + step * points, 10.0 + points + peaks))
+            for kind in (np.float64, np.float32):
+                rounded = [st.Window(one.energy.astype(kind), one.values) for one in windows]
+                result = st.stitch(rounded, match="nothing", join="mean", leave_out=0.1)
+                with self.subTest(origin=origin, step=step, kind=kind.__name__):
+                    self.assertEqual([one.energy.size for one in result.windows], [17, 17])
+                    if kind is np.float64:
+                        self.assertAlmostEqual(float(np.nanmax(result.values)), 138.0, 2)
+
+    def test_the_noise_of_points_0_05_ev_apart(self) -> None:
+        x = np.arange(201) * 0.05
+        line = 1.0 + 3.0 * np.exp(-(((x - 5.0) / 0.75) ** 2))
+        smooth = np.exp(-0.5 * np.arange(-6.0, 7.0) ** 2)
+        first, second = (
+            0.01 * np.convolve(noise, smooth, mode="same") for noise in np.random.default_rng(42).normal(size=(2, 201))
+        )
+        for origin in (0.0, 500.0, 700.0, 1000.05):
+            energy = origin + 0.05 * np.arange(201)
+            windows = [st.Window(energy, line + first), st.Window(energy, line + 0.5 + second)]
+            result = st.stitch(windows, match="offset")
+            with self.subTest(origin=origin):
+                self.assertGreater(windows[0].together, 2.0)
+                self.assertTrue(st.agreement(result)[0])
+
+    @staticmethod
+    def _three(overlap: int, offset: float, rng=None) -> list:
+        windows = []
+        for start, more in ((0, 0.0), (20, 0.0), (61 - overlap, offset)):
+            x = np.arange(start, start + 41.0)
+            noise = 0.0 if rng is None else rng.normal(0.0, 1.0, x.size)
+            windows.append(st.Window(x, 100.0 + x + 0.2 * np.sin(x) + more + noise))
+        return windows
+
+    def test_an_overlap_too_short_to_match_by_can_disagree(self) -> None:
+        for overlap in (2, 6, 7, 8):
+            for turned in (1, -1):
+                windows = self._three(overlap, 100.0)[::turned]
+                good, said = st.agreement(st.stitch(windows, match="nothing"))
+                with self.subTest(overlap=overlap, turned=turned):
+                    self.assertFalse(good)
+                    self.assertIn("The windows do not agree at ", said[0])
+        rng = np.random.default_rng(3)
+        for overlap in (4, 7, 8):
+            good, said = st.agreement(st.stitch(self._three(overlap, 0.0, rng), match="nothing"))
+            self.assertTrue(good, said)
+
+    def test_good_windows_that_share_a_few_points(self) -> None:
+        # Each half over the next, and 3 to 5 points over the one after that;
+        # neighbouring pixels share their noise, as those of a camera do.
+        spread = np.exp(-0.5 * np.arange(-4.0, 5.0) ** 2)
+        spread /= np.sqrt(np.sum(spread**2))
+        said = 0
+        for seed in range(20):
+            rng, windows = np.random.default_rng(seed), []
+            for start in 690.0 + 5.9 * np.arange(8):
+                energy = start + 0.05 * np.arange(241)
+                counts = spectrum(energy)
+                noise = np.sqrt(counts) * np.convolve(rng.normal(size=249), spread, mode="valid")
+                windows.append(st.Window(energy, (counts + noise) * rng.uniform(0.8, 1.2)))
+            result = st.stitch(windows, match="factor")
+            short = [one for one in result.told() if one.difference.size < 10]
+            self.assertEqual(len(short), 6)
+            said += sum(one.apart > result.limit(one) for one in short)
+        self.assertEqual(said, 0)
+
+    def test_windows_that_are_not_matched_are_not_compared(self) -> None:
+        good, said = st.agreement(st.stitch(self._three(5, 100.0), match="offset"))
+        self.assertFalse(good)
+        self.assertTrue(any("too short to match by" in one for one in said), said)
+        self.assertFalse(any("do not agree" in one for one in said), said)
+
+    def test_no_energies_in_common(self) -> None:
+        x = np.arange(20.0)
+        windows = [st.Window(x, 10.0 + np.sin(x)), st.Window(x + 19.5, 10.0 + np.cos(x))]
+        good, said = st.agreement(st.stitch(windows, match="nothing"))
+        self.assertFalse(good)
+        self.assertTrue(any("whether they agree is not known" in one for one in said), said)
+
+    def test_a_fine_part_that_the_steps_cannot_show(self) -> None:
+        def window(x):
+            return st.Window(x, 1.0 + 10.0 * np.exp(-0.5 * ((x - 710.25) / 0.0625) ** 2) + 0.3 * np.cos(0.5 * x))
+
+        fine = np.unique(np.r_[np.arange(700.0, 781.0, 0.5), 710.0 + np.arange(65) / 128.0])
+        far = [np.arange(755.0, 856.25, 0.5), np.arange(836.0, 857.25, 0.5)]
+        for turned in (1, -1):
+            windows = [window(one[::turned]) for one in (fine, *far)]
+            kept = st.stitch(windows, use=[True, True, False], fixed=0, match="nothing")
+            self.assertAlmostEqual(float(np.nanmax(kept.values)), float(windows[0].values.max()), 6)
+            self.assertIsNone(kept.lost)
+            lost = st.stitch(windows, use=[True, True, True], fixed=0, match="nothing")
+            good, said = st.agreement(lost)
+            self.assertFalse(good)
+            self.assertTrue(any(one.startswith("710.00–710.50 eV: measured in steps of 0.0078 eV") for one in said), said)
+        # One energy read twice, a little beside each other, is no fine part.
+        x = np.sort(np.r_[np.arange(700.0, 900.0, 0.5), 710.000001])
+        whole = st.stitch([window(x), window(far[0] + 100.0)], match="nothing")
+        self.assertIsNone(whole.lost)
 
 
 class StitchWindowTests(MainWindowTestCase):

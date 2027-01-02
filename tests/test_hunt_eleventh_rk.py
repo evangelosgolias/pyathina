@@ -206,6 +206,16 @@ class EnergiesOfTheLayersTests(MainWindowTestCase):
         self.assertEqual(energy_axis_kind("start_voltage (V)"), "kinetic")
         self.assertEqual(energy_axis_kind("photon_energy (eV)"), "xas")
 
+    def test_an_axis_name_with_a_second_energy(self) -> None:
+        for name, kind in (
+            ("BE at hv = 1500 eV", "binding"), ("E_B at hν = 1.5 keV", "binding"), ("BE at fixed hv", "binding"),
+            ("KE at hv 1500 eV", "kinetic"), ("Ekin (photon energy 1500 eV)", "kinetic"),
+            ("hv = 1500 eV: kinetic energy (eV)", "kinetic"), ("Binding energy at hv = 1500 eV", "binding"),
+            ("Photon energy at kinetic energy 50 eV", "xas"), ("photon energy at constant binding energy", "xas"),
+            ("Photon energy = 1500 eV", "xas"), ("Photon energy 2 (eV)", "xas"), ("Be 1s", None),
+        ):
+            self.assertEqual(energy_axis_kind(name), kind, name)
+
     def test_a_start_voltage_axis_in_kilovolts(self) -> None:
         item, _display = self._over([0.1, 0.101, 0.102], "kV", [1.0, 2.0, 3.0])
         read = [self.window._default_xps_start_voltage(item, layer) for layer in range(3)]

@@ -16,10 +16,13 @@ import xarray as xr
 from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
 from pyathina import moment_fit as mf
-from pyathina.analysis import source_metadata
+from pyathina.analysis import history_in, source_metadata
 from pyathina.app_sum_rules import paired_stacks
+from pyathina.complex_data import same_values
+from pyathina.console_lines import moves_up, operation_key, step_moves_nothing
 from pyathina.experiment import ExperimentItem
-from pyathina.image_frame import image_frame
+from pyathina.history_macro import MOVED_LAYERS
+from pyathina.image_frame import image_frame, reversed_axes
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, append_operation_name
 from pyathina.info_cursor import info_cursor_for
 from pyathina.models import ImageStack
@@ -276,8 +279,6 @@ class MomentFitMixin:
                     close("its image was turned")
                     return
                 now_at = self._places_in_first(first_shown, checked, shown, places)
-                if image_frame(first_shown) is not None and image_frame(shown) is None:
-                    now_at = None  # by a console command that moves pixels
                 if now_at is None:
                     close("its image was changed")
                     return
@@ -362,28 +363,62 @@ class MomentFitMixin:
         return turns(before) != turns(now)
 
     @staticmethod
-    def _places_in_first(first: ImageStack, before: ImageStack, now: ImageStack, places: list) -> list | None:
+    def _may_have_moved(before: ImageStack, now: ImageStack) -> bool:
+        """Whether a step between the two can have moved the pixels against
+        their axes, or taken such a step back: a drift correction, or a line of
+        the console that does not say it left them (a cut, Rotate)."""
+        if image_frame(before) is not None and image_frame(now) is None:
+            return True
+
+        def moves(stack: ImageStack) -> int:
+            return sum(
+                step.get("operation") in MOVED_LAYERS or not step_moves_nothing(step) or moves_up(step)
+                for step in history_in(stack.data_array.attrs)
+                if step.get("operation") in MOVED_LAYERS or operation_key(step) == "console"
+            )
+
+        return moves(before) != moves(now)
+
+    @classmethod
+    def _places_in_first(cls, first: ImageStack, before: ImageStack, now: ImageStack, places: list) -> list | None:
         """The row of the image ``first`` shown for each row of the one shown
         ``now``, and the column for each column. ``places``: the same for the
-        one shown ``before`` it. None when ``now`` is no part of that."""
+        one shown ``before`` it. None when ``now`` is no part of that, or its
+        pixels were moved: its axes tell where they were (an axis reversed in
+        the console goes with them), and the values there whether they do."""
+
+        def found_in(other: ImageStack, one: ImageStack) -> list | None:
+            """The rows and columns of ``other`` at those of its part ``one``."""
+            found = []
+            for axis in "yx":
+                values, edges = one.data_array.coords[axis].values, other.axis_edges(axis)
+                if (
+                    one.axis_units(axis) != other.axis_units(axis)
+                    or values.min() < edges.min() or values.max() > edges.max()
+                ):
+                    return None
+                found.append(np.array([other.coord_to_nearest_index(axis, value) for value in values]))
+            return found
+
+        part, whole = now, before
         if now.shape2d == before.shape2d:  # the same pixels, perhaps given another scale
-            axes = [(getattr(before, f"{axis}_coords"), getattr(now, f"{axis}_coords")) for axis in "yx"]
-            return [  # reversed in the console, they go with their axis
-                at[::-1] if (then[-1] < then[0]) != (after[-1] < after[0]) else at
-                for at, (then, after) in zip(places, axes)
-            ]
-        if now.shape2d == first.shape2d:
-            return [np.arange(size) for size in first.shape2d]
-        found = []
-        for axis, at in zip("yx", places):
-            values, edges = now.data_array.coords[axis].values, before.axis_edges(axis)
-            if (
-                now.axis_units(axis) != before.axis_units(axis)
-                or values.min() < edges.min() or values.max() > edges.max()
-            ):
+            turned = reversed_axes(before, now)
+            if turned and same_values(before.data, now.data):
+                turned = []  # by another scale: every pixel is where it was
+            at = [np.arange(size)[:: -1 if axis in turned else 1] for axis, size in zip("yx", now.shape2d)]
+        elif now.shape2d == first.shape2d:  # the whole image again
+            part, whole, at = before, now, found_in(now, before)
+        else:
+            at = found_in(before, now)
+            if at is None:
                 return None
-            found.append(at[[before.coord_to_nearest_index(axis, value) for value in values]])
-        return found
+        if cls._may_have_moved(before, now) and (
+            at is None or not same_values(whole.data[:, at[0]][:, :, at[1]], part.data)
+        ):
+            return None
+        if whole is now:
+            return [np.arange(size) for size in first.shape2d]
+        return [place[index] for place, index in zip(places, at)]
 
     def _moment_fit_window_closed(self, window) -> None:
         self._stop_following_cursor(window, self.moment_fit_windows)

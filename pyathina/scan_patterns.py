@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
+from itertools import pairwise
+from statistics import median
 from typing import NamedTuple
 
 from pyathina import file_formats
@@ -225,6 +227,12 @@ MAXPEEM = Rules()
 _NUMBER = re.compile(r"(?:(?<![^\s=_(])[+-])?(?:(?<![0-9.,])[0-9]+[.,][0-9]+(?![.,]?[0-9])|[0-9]+)")
 _PLACE = "\0"  # for the number, in what the names have in common: no name has it
 _NINES_NEXT = re.compile(r"(.*[.,])1(0+)")
+# What is measured has a unit: 700.10 eV is 700.1 eV, and run 1.10 is the tenth.
+# It is a whole word: in "1.10 Vg=2" and "1.10 mm-a" there is none. And "1.10 K"
+# can be an element or an edge: these letters are units only without a blank.
+_UNIT = re.compile(
+    r"(?:[VKT]|ML|[\s_]?(?:[mk]?eV|ev|EV|[mk]V|mT|k?Oe|Å|[nµμum]m|[nµμum]A|deg|°C?|%|mrad|mbar|[fpnµμum]s|min|k?Hz))(?![^\W_]|-|\s*=)"
+)
 
 
 def _numbered(stem: str) -> dict[str, str]:
@@ -258,20 +266,33 @@ def is_of_series(series: str, stem: str) -> bool:
 def numbers_of(series: str, stems: Iterable[str]) -> dict[str, int | Decimal]:
     """The names that are of a series, each with its number."""
     texts = {stem: text for stem in stems if (text := _numbered(stem).get(series)) is not None}
-    numbers = _values(series.partition(_PLACE)[0], set(texts.values()))
+    before, _place, after = series.partition(_PLACE)
+    numbers = _values(before, set(texts.values()), _UNIT.match(after) is not None)
     return {stem: numbers[text] for stem, text in texts.items()}
 
 
-def _values(before: str, texts: set[str]) -> dict[str, int | Decimal]:
-    """The numbers that stand at one place in names, after the text ``before``."""
+def _go_on(texts: set[str]) -> bool:
+    """Whether the numbers after the point count one by one, mostly."""
+    counted: dict[str, set[int]] = {}
+    for text in texts:
+        whole, point, after = text.replace(",", ".").partition(".")
+        if point:
+            counted.setdefault(whole, set()).add(int(after))
+    return median(later - one for some in counted.values() for one, later in pairwise(sorted(some))) <= 1
+
+
+def _values(before: str, texts: set[str], measured: bool) -> dict[str, int | Decimal]:
+    """The numbers that stand at one place in names, after the text ``before``;
+    ``measured``: before a unit."""
     # "Co -1", "Co -2": a dash here, too
     dash = not before.endswith("=") and all(text.startswith("-") for text in texts)
     there = {text[dash:] for text in texts}
     # Where 1.10 comes after 1.9 or stands beside 1.1 these count, and 1.10 is not 1.1.
+    # (Not of a value: "E=700.10", "700.10 eV". But "run=1.8", "run=1.9", "run=1.10" go on one by one.)
     counts = any(
         (tens := _NINES_NEXT.fullmatch(text)) and not there.isdisjoint({f"{tens[1]}{'9' * len(tens[2])}", f"{tens[1]}1"})
         for text in there
-    )
+    ) and (not (measured or before.endswith("=")) or _go_on(there))
     digits = max((len(re.split("[.,]", text)[-1]) for text in there), default=0) if counts else 0
 
     def number(text: str) -> int | Decimal:
@@ -288,12 +309,16 @@ def name_order(names: Iterable[str]) -> dict[str, tuple]:
     """For each of the names what to sort them by, as a person does: 2 before
     10, 700.25 before 700.5 and SV=-2 before SV=1. (All are needed for it:
     whether 1.10 comes after 1.9, or is 1.1, only the others tell.)"""
-    parts = {name: _PARTS.split(composed(str(name)).casefold()) for name in names}  # text, number, text ...
-    there: dict[tuple[str, ...], set[str]] = {}  # by the text before the number
-    for split in parts.values():
+    parts, there, measured = {}, {}, {}  # (the last two by the text before the number)
+    for name in names:
+        split = _PARTS.split(composed(str(name)))  # text, number, text ...
+        units = [_UNIT.match(text) is not None for text in split]
+        parts[name] = split = [text.casefold() for text in split]
         for at in range(1, len(split), 2):
-            there.setdefault(tuple(split[:at:2]), set()).add(split[at])
-    numbers = {before: _values(before[-1], texts) for before, texts in there.items()}
+            before = tuple(split[:at:2])
+            there.setdefault(before, set()).add(split[at])
+            measured[before] = measured.get(before, True) and units[at + 1]
+    numbers = {before: _values(before[-1], texts, measured[before]) for before, texts in there.items()}
     return {
         name: (
             tuple(numbers[tuple(split[:at:2])][part] if at % 2 else part for at, part in enumerate(split)),

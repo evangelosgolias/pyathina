@@ -159,6 +159,34 @@ class NamesTests(unittest.TestCase):
         [scan] = scans_of("/f", "run", [ImageFile(name, 5, 0.0, scan_name(name)) for name in names])
         self.assertTrue(all(file.name.endswith(".tif") for file in scan.files))
 
+    def test_an_image_in_another_kind_of_file_is_not_dropped_without_a_word(self) -> None:
+        """.tif and .tiff are one; and what is left out although no other file
+        has this image is told."""
+
+        def scan_of(*endings: str, sizes: dict[int, int] = {}, damaged: tuple[int, ...] = ()) -> Scan:
+            names = [f"20260612_10153{at}-20260610-0390{ending}" for at, one in enumerate(endings) for ending in one.split()]
+            files = [ImageFile(name, sizes.get(at, 5), 0.0, scan_name(name)) for at, name in enumerate(names)]
+            others = [file for at, file in enumerate(files) if at in damaged]
+            [scan] = scans_of("/f", "run", [file for file in files if file not in others], others)
+            return scan
+
+        def names(files) -> list[str]:
+            return [file.name[14:15] + os.path.splitext(file.name)[1] for file in files]
+
+        for endings in ((".tif", ".tiff", ".tif"), (".tiff", ".tiff", ".tif"), (".tif", ".TIF", ".tif")):
+            scan = scan_of(*endings)
+            self.assertEqual(names(scan.files), [f"{at}{ending}" for at, ending in enumerate(endings)])
+            self.assertEqual((scan.left_out, scan.other_kind), (0, ()))
+        scan = scan_of(".tif .tiff", ".tiff", ".tif")
+        self.assertEqual((names(scan.files), scan.left_out, scan.other_kind), (["0.tif", "1.tiff", "2.tif"], 1, ()))
+        scan = scan_of(".dat", ".png", ".dat .png")
+        self.assertEqual((names(scan.files), scan.left_out, names(scan.other_kind)), (["0.dat", "2.dat"], 1, ["1.png"]))
+        # A copy of an image that is empty or damaged itself is none that is missing, too.
+        scan = scan_of(".tif .tiff", ".tif", ".tif", sizes={0: 0, 3: 0})
+        self.assertEqual((names(scan.files), names(scan.empty)), (["0.tiff", "1.tif"], ["2.tif"]))
+        scan = scan_of(".dat .png", ".dat", ".dat", damaged=(0,))
+        self.assertEqual((names(scan.files), names(scan.no_image), scan.other_kind), (["1.dat", "2.dat"], ["0.dat"], ()))
+
     def test_how_the_list_writes_it(self) -> None:
         self.assertEqual(started_text(START, 2026), "12 Jun 10:15")
         self.assertEqual(started_text(START, 2027), "12 Jun 2026 10:15")
@@ -288,6 +316,21 @@ class SeriesTests(unittest.TestCase):
             ("x 5,5", "x 6", "x 10,25"), ("run 1.1", "run 1.2", "run 1.9", "run 1.10", "run 1.11", "run 2.1"),
             ("v 58.09", "v 58.1", "v 58.9"), ("Co-1", "Co-2", "Co-10"), ("Co -1", "Co -2", "Co -10"),
             ("SV -10 V", "SV -0.5 V", "SV 0 V", "SV 2 V"), ("-2", "-1", "0", "+1"),
+            # A value with a unit, or after "=", is a decimal number beside 700.9, too.
+            ("Fe 700.10 eV", "Fe 700.25 eV", "Fe 700.5 eV", "Fe 700.9 eV", "Fe 701.15 eV", "Fe 701.4 eV"),
+            ("700,10eV_a", "700,5eV_a", "700,9eV_a"), ("E=700.10", "E=700.25", "E=700.9"), ("5.10K", "5.2K", "5.9K"),
+            # A run that counts is none, whatever letters come after it.
+            *(
+                tuple(f"{before}1.{number}{after}" for number in (1, 2, 5, 9, 10, 11, 12))
+                for before, after in (
+                    ("run ", " K-edge"), ("run ", " K"), ("scan_", "_V_L3"), ("scan ", " T5K"), ("s", " Vg=2V"), ("s", " Ts = 5"),
+                    ("Fe_", "_K2"), ("run ", " T-phase"), ("run ", " ML edge"), ("run ", " Vac"), ("run ", " mm-a"), ("run ", "_Mn"),
+                )
+            ),
+            *(
+                tuple(f"{before}1.{number}{after}" for number in (*range(1, 7), *range(8, 13)))  # one is missing
+                for before, after in (("run=", ""), ("run ", " nm"), ("run ", "K"))
+            ),
         ):
             self.assertEqual(self.order(*reversed(names)), list(names))
             # So are they joined into a stack, too, whatever else the names hold.
@@ -423,8 +466,22 @@ class OtherNamesTests(OtherNamesCase):
     def test_energies_are_not_missing(self) -> None:
         for name in ("a/hn=700.tif", "a/hn=702.tif", "a/hn=704.tif", "b/hn=1.tif", "b/hn=1.5.tif", "b/hn=2.tif", "b/hn=4.tif"):
             self.save(name)
+        for energy in (700, 701, 702, 705, 720):
+            self.save(f"c/Fe {energy} eV.tif")
+            self.save(f"d/Fe{energy}.tif")
         found = self.read_with(folders=True)
-        self.assertEqual((found["a"].missing, found["b"].missing), ([], []))
+        self.assertEqual((found["a"].missing, found["b"].missing, found["c"].missing), ([], [], []))
+        self.assertEqual(found["d"].missing, [])  # (not one by one)
+
+    def test_what_counts_in_the_names_of_a_series(self) -> None:
+        for number, name in enumerate(("Co_{:03} K-edge", "img_{:03}_V_L3", "s_{:03}_T5K", "frame={:03}", "{}_nm_x")):
+            for image in (1, 2, 4, 5, 6):
+                self.save(f"{number}/{name.format(image)}.tif")
+        for energy in (690, *range(700, 706), 720):
+            self.save(f"energies/Fe {energy}.tif")
+        found = self.read_with(folders=True)
+        self.assertEqual([found[str(number)].missing for number in range(5)], 5 * [[3]])
+        self.assertEqual(found["energies"].missing, [])
 
     def test_a_folder_of_other_files_is_none(self) -> None:
         """Files that have only the folder in common are looked at one by one."""
@@ -633,6 +690,34 @@ class FindingTests(FolderCase):
             path.unlink()
         with self.assertRaisesRegex(Unreachable, "Its files are no longer there"):
             scan_now(scan)
+
+    def test_files_that_went_since_the_list_was_read(self) -> None:
+        """They were not missed; and others of the same name got the note."""
+        files = scan_files(self.root / "a", "0390", 4)
+        scan = self.look()["0390"]
+        self.assertEqual(scan_now(scan).gone, ())
+        files[1].unlink()
+        self.assertEqual([file.name for file in scan_now(scan).gone], [files[1].name])
+        for path in files:
+            path.unlink(missing_ok=True)
+        scan_files(self.root / "a", "0390", 4, start=START + timedelta(hours=1))
+        with self.assertRaisesRegex(Unreachable, "other files now"):
+            scan_now(scan)
+        self.assertEqual(scan_now(self.look(everything=True)["0390"]).gone, ())
+
+    def test_a_long_gap_in_the_numbers(self) -> None:
+        """From twice as many numbers as files on, nothing was told."""
+
+        def missing(numbers, name="20260612_101530-20260610-0390-{:06}.dat") -> list:
+            [scan] = scans_of("/f", "", [ImageFile(name.format(n), 1, 0.0, scan_name(name.format(n))) for n in numbers])
+            return scan.missing
+
+        for numbers, said in (
+            ((0, 1, 2, 9, 10, 11), ["3 to 8"]), ((0, 1, 2, 10, 11, 12), ["3 to 9"]), ((0, 1, 2, 20, 21, 22), ["3 to 19"]),
+            ((0, 1, 2, 900_000, 900_001), ["3 to 899999"]), ((0, 1, 4, 5, 7), [2, 3, 6]), (range(9), []),
+            ((1, 11, 20, 32), []),
+        ):
+            self.assertEqual(missing(numbers), said, numbers)
 
     def test_a_scan_that_has_grown_since_is_running(self) -> None:
         scan_files(self.root, "0390", 5)
@@ -1975,6 +2060,87 @@ class NotesTests(NotesCase):
         self.assertTrue(other.write())
         self.assertEqual(self.texts(self.open()), {"0390": "good", "overview.dat": "theirs"})
 
+    def together(self, one: Notes, other: Notes) -> None:
+        """Both write; ``one`` has read the file before the other has written,
+        and puts its own there after it."""
+        real, done = os.replace, []
+
+        def replace_(source, target) -> None:
+            if Path(target).parent == Path(os.path.realpath(self.root)) and not done:
+                done.append(True)
+                self.assertTrue(other.write())
+            real(source, target)
+
+        with patch("os.replace", replace_):
+            self.assertTrue(one.write())
+        self.assertEqual(done, [True])
+
+    def test_two_notes_on_one_scan_at_the_same_moment(self) -> None:
+        """The later file took the place of the other: it was held for a change
+        that somebody had made on purpose, and one note was gone."""
+        for number, (before, star, more) in enumerate((("", 0, 0), ("original", 0, 0), ("original", 1, 0), ("original", 0, 1))):
+            with self.subTest(before=before, star=star, more=more):
+                self.file.unlink(missing_ok=True)
+                one, other = (
+                    Notes(str(self.root), LocalNotes(self.root.parent / f"{who}{number}" / NOTES_NAME)) for who in ("one", "other")
+                )
+                if before:
+                    self.type("0390", before, notes=one)
+                other.read()
+                self.type("0390", "drift", notes=one, write=False)
+                self.type("0390", "charging", notes=other, write=False)
+                if star:
+                    one.mark([(self.found["0390"], "", "drift")], True)
+                self.together(one, other)
+                rest = {"0391": "next"} if more else {}
+                if more:
+                    self.type("0391", "next", notes=one)
+                other.read()  # a look that comes early changes nothing
+                self.assertEqual(self.texts(self.elsewhere()), {"0390": "drift", **rest})
+                self.assertTrue(other.was_just_written())
+                self.assertTrue(other.look_again())
+                self.assertEqual(self.texts(self.elsewhere()), {"0390": "drift; charging", **rest})
+                self.assertEqual([note.text for note in other.kept_both], ["drift; charging"])
+                for notes in (one, other, one, other):
+                    self.assertTrue(notes.look_again())
+                self.assertEqual(self.texts(self.elsewhere()), {"0390": "drift; charging", **rest})
+
+    def test_three_notes_on_one_scan_at_the_same_moment(self) -> None:
+        one, two, three = (Notes(str(self.root), LocalNotes(self.root.parent / who / NOTES_NAME)) for who in "abc")
+        for notes, text in ((one, "A"), (two, "B"), (three, "C")):
+            self.type("0390", text, notes=notes, write=False)
+        other = type("Both", (), {"write": lambda _self: self.together(two, three) or True})()
+        self.together(one, other)
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "A"})
+        for notes in (two, three, one):
+            self.assertTrue(notes.look_again())
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "A; B; C"})
+
+    def test_what_is_changed_later_is_meant_so(self) -> None:
+        """Also by a computer whose clock is behind: its file is older."""
+        other = self.elsewhere()
+        for text, now in (("drfit, blurred", "drift, blurred"), ("use for paper", "not for paper"), ("bad", "")):
+            with self.subTest(text):
+                self.type("0390", text)
+                other.read()
+                self.type("0390", now, notes=other)
+                before = os.stat(self.file).st_mtime - 300
+                os.utime(self.file, (before, before))
+                self.notes.read()
+                with patch("pyathina.scans.monotonic", lambda: time.monotonic() + 2 * Notes.AGAIN_S):
+                    self.assertFalse(self.notes.was_just_written())
+                    if now:
+                        self.assertTrue(self.notes.look_again())
+                self.assertEqual(self.texts(self.elsewhere()), {"0390": now} if now else {})
+                self.file.unlink()
+                self.notes, other = self.elsewhere(), self.elsewhere()
+
+    def test_a_file_in_the_cloud_is_not_read_again(self) -> None:
+        self.type("0390", "drift")
+        with patch("pyathina.scans.cloud_files.is_online_only", lambda _path: True), patch.object(self.notes, "read") as read:
+            self.assertTrue(self.notes.look_again())
+        read.assert_not_called()
+
     def test_a_folder_that_cannot_be_written(self) -> None:
         self.type("0390", "good", write=False)
         with patch("pyathina.scans.rewrite", side_effect=PermissionError(errno.EACCES, "Permission denied")):
@@ -2798,6 +2964,33 @@ class MoreNotesTests(NotesCase):
         self.assertEqual((self.notes.put_back, self.notes.waiting), ([], {}))
         self.assertEqual([note.path for note in self.local.of(str(self.root))], ["overview 1.dat"])
 
+    def test_a_column_of_a_like_name(self) -> None:
+        """"Notes 2" before "Notes" was taken for it, and written over."""
+        self.type("0390", "original")
+        whole = lines(self.file.read_bytes())
+        for title in ("Notes 2", "Notes (β)", "ScanID 2", "Path_2"):
+            for at in (0, len(whole[0])):
+                with self.subTest(title=title, at=at):
+                    out = io.StringIO(newline="")
+                    csv.writer(out).writerows(
+                        [*line[:at], title if number == 0 else "my own", *line[at:]] for number, line in enumerate(whole)
+                    )
+                    self.file.write_bytes(out.getvalue().encode("utf-8-sig"))
+                    notes = self.elsewhere()
+                    self.assertEqual(self.texts(notes), {"0390": "original"})
+                    self.type("0390", "revised", notes=notes)
+                    [titles, line] = lines(self.file.read_bytes())
+                    self.assertEqual((line[titles.index("Notes")], line[titles.index(title)]), ("revised", "my own"))
+        mark = "\ufeff".encode()
+        for titles in (
+            "session,scan id,PATH,Started,Files, notes ,Marked", "Session,ScanID 1,Path,Started,Files,Notes 2,Marked",
+            "Session,ScanID,Path,Started,Files,1 Notes,Marked",
+            *(f"{mark.decode(codec)}Session,Scan-ID,Path,Started,Files,Notes,Marked" for codec in ("cp1252", "cp1251", "cp1250")),
+        ):
+            table = NotesTable(f"{titles}\r\n20260610,390,a,,,good,\r\n".encode())
+            self.assertEqual([(note.session, note.scan_id, note.text) for note in table.notes()], [("20260610", "390", "good")])
+            self.assertEqual(table.titles[:7], titles.split(","))
+
     def test_a_line_in_other_letters(self) -> None:
         """A script has added one: the µ and ° of the others stay what they are."""
         self.type("0390", "10 µm, 45°")
@@ -2813,6 +3006,26 @@ class MoreNotesTests(NotesCase):
         self.file.write_bytes(self.file.read_bytes() + greek)
         self.type("0391", "5 µm, blurred")
         self.assertIn(greek, self.file.read_bytes())
+
+    def test_two_kinds_of_letters_in_the_file(self) -> None:
+        """Only athina reads such a file right: it has to say so."""
+        plain = "Session,ScanID,Path,Notes\r\n20260610,0390,#0 XAS LH/raw,2 µm\r\n20260610,0391,#1 XAS LV/raw,3 µm\r\n"
+        for raw, text, mixed in (
+            (plain.encode("cp1252"), "4 µm", False), (plain.encode("cp1252"), "Δ = 4 µm", True),
+            (plain.encode("utf-8-sig"), "Δ = 4 µm", False), (plain.encode(), "Δ = 4 µm", False),
+            (plain.encode("utf-16"), "Δ = 4 µm", False), (plain.replace("µ", "u").encode(), "Δ = 4 µm", False),
+        ):
+            with self.subTest(text=text, raw=raw[:5]):
+                self.file.write_bytes(raw)
+                notes = self.elsewhere()
+                self.assertFalse(notes.is_mixed or notes.marks.is_mixed)
+                for more in ("", " again"):  # (now the file has the mark of UTF-8)
+                    self.type("0391", text + more, notes=notes)
+                    self.assertEqual(notes.is_mixed, mixed)
+                notes.read()
+                self.assertEqual((notes.is_mixed, self.elsewhere().is_mixed), (mixed, mixed))
+                self.type("0390", "sharp", notes=notes)  # the last line in the old letters
+                self.assertFalse(notes.is_mixed or notes.marks.is_mixed)
 
     def test_the_letters_of_another_language(self) -> None:
         """Excel saves a plain CSV file in those of its computer. Whatever they

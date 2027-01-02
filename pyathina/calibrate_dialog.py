@@ -87,8 +87,10 @@ class Calibration:
 
 
 def signed(value: float, digits: int = 3) -> str:
-    """A shift with its sign, a real minus: −0.32, +0.05."""
-    text = f"{abs(value):.{digits}f}".rstrip("0").rstrip(".") or "0"
+    """A shift with its sign, a real minus: −0.32, +0.05. Two figures of one
+    too small for ``digits`` decimals (0.0004 read 0, and was added)."""
+    small = 0.0 < abs(value) < 10.0 ** (1 - digits)
+    text = f"{abs(value):.2g}" if small else f"{abs(value):.{digits}f}".rstrip("0").rstrip(".") or "0"
     if text == "0":
         return "0"
     return ("−" if value < 0 else "+") + text
@@ -108,16 +110,21 @@ class CalibrateDialog(QDialog):
         no_line: str = NO_FIT_LINE,
         fermi_where: str = "in the fit range",
         apply_choices: tuple[str, ...] | None = None,
+        levels: list[tuple[str, str] | None] | None = None,
         parent=None,
     ) -> None:
         """``lines``: (name, position, error) of the lines to choose from
         (of the fit, or found in a curve: ``line_label`` and ``no_line``
         say which); ``apply_choices``: the only choices of Apply to (all
-        when None)."""
+        when None); ``levels``: the element and core level of each line, when
+        its name alone does not tell them (the "Fe 2p" of a doublet)."""
         super().__init__(parent)
         self.setWindowTitle("Calibrate energy")
         self.setMinimumWidth(460)
         self._lines = [(str(name), float(position)) for name, position, _error in lines]
+        found = levels if levels is not None else [parse_line(name) for name, _position in self._lines]
+        # "Fe 2p3/2", or "" for a line of no known level.
+        self._levels = [f"{pair[0]} {pair[1]}" if pair is not None else "" for pair in found]
         self._axis = axis
         self._fermi_source = fermi
         self._fermi: ec.FermiEdge | None = None
@@ -140,13 +147,10 @@ class CalibrateDialog(QDialog):
         self._references: list[tuple[str, float | None, str]] = []
         if axis == "binding":
             seen: set[str] = set()
-            pairs = [parse_line(name) for name, _position in self._lines]
-            pairs += list(ec.REFERENCE_LINES)
-            for pair in pairs:
-                if pair is None:
+            for label in (*self._levels, *(f"{pair[0]} {pair[1]}" for pair in ec.REFERENCE_LINES)):
+                if not label:
                     continue
-                label = f"{pair[0]} {pair[1]}"
-                energy = ec.reference_energy(*pair)
+                energy = ec.reference_energy(*label.split())
                 if energy is not None and label not in seen:
                     seen.add(label)
                     self._references.append((label, energy, "line"))
@@ -263,13 +267,8 @@ class CalibrateDialog(QDialog):
     # ----------------------------------------------------------- choices
     def _first_reference(self) -> int:
         """A line of the fit first, else the reference used last time."""
-        own = {
-            f"{pair[0]} {pair[1]}"
-            for pair in (parse_line(name) for name, _position in self._lines)
-            if pair is not None
-        }
         for index, (label, _energy, _kind) in enumerate(self._references):
-            if label in own:
+            if label in self._levels:
                 return index
         last = str(app_settings().value(SETTINGS_PREFIX + "reference", ""))
         labels = [label for label, _energy, _kind in self._references]
@@ -308,8 +307,11 @@ class CalibrateDialog(QDialog):
                     self.cmb_line.addItem(f"Fermi edge: {self._fermi_error}", None)
                 self.cmb_line.setEnabled(False)
             else:
+                places = {position for _name, position in self._lines}
+                # As many decimals as tell the lines apart.
+                digits = next((n for n in range(2, 9) if len({f"{at:.{n}f}" for at in places}) == len(places)), 9)
                 for name, position in self._lines:
-                    self.cmb_line.addItem(f"{name} (fitted at {position:.2f} eV)", position)
+                    self.cmb_line.addItem(f"{name} (fitted at {position:.{digits}f} eV)", position)
                 if not self._lines:
                     self.cmb_line.addItem(self._no_line, None)
                 self.cmb_line.setEnabled(bool(self._lines))
@@ -351,11 +353,7 @@ class CalibrateDialog(QDialog):
             self.resize(self.width(), max(self.height(), self.heightForWidth(self.width())))
 
     def _matching_line(self, reference: str) -> int | None:
-        for index, (name, _position) in enumerate(self._lines):
-            pair = parse_line(name)
-            if pair is not None and f"{pair[0]} {pair[1]}" == reference:
-                return index
-        return None
+        return self._levels.index(reference) if reference in self._levels else None
 
     def _line_changed(self) -> None:
         if self._kind() != "line" and self._references[self.cmb_reference.currentIndex()][1] is None:

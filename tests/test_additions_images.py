@@ -429,7 +429,7 @@ class CommandTests(_Buttons):
         window = self.window
         for source, action, line in (
             (two, window.calculate_selected_xmcd, "result = XMCD(stack[0], stack[1], leave_out=2.5)"),
-            (six, window.calculate_split_stack_xmcd, "result = XMCD(Average(stack[:half]), Average(stack[half:]), leave_out=2.5)"),
+            (six, window.calculate_split_stack_xmcd, 'result = XMCD(stack[:half].astype(float).mean("z", skipna=False), stack[half:].astype(float).mean("z", skipna=False), leave_out=2.5)'),
             (six, window.calculate_random_sample_xmcd, None),
             (six, window.calculate_xmcd_combinations, None),
         ):

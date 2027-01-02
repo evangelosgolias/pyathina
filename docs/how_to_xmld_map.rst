@@ -296,9 +296,10 @@ The maps
      - K2 in degrees, above −90° up to 90°. θ and θ + 180° are the same
        polarization, so −89° and 89° are only 2° apart.
    * - ``_xmld_amplitude``
-     - K1, how strongly the signal depends on the light's angle.
+     - K1, how strongly the signal depends on the light's angle, in the unit of
+       the stack's values (none after a division by the reference region).
    * - ``_xmld_offset``
-     - K0, the mean signal.
+     - K0, the mean signal, in the same unit.
    * - ``_xmld_chisq``
      - The sum of the squared differences between the points and the wave.
    * - ``_xmld_success``

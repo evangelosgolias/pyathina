@@ -187,17 +187,20 @@ class SliceViewerMixin:
         if "cut_attrs" in data:  # the plane's vertical axis
             metadata["result"]["z_axis_attrs"] = dict(data["cut_attrs"])
         name = f"{item.name}_{data['suffix']}"
+        value_attrs = without_place(shared_value_attrs([item.stack])[0])
         if data["kind"] == "plane profile":
-            stack = _plane_stack(data, name, item.stack, metadata)
+            stack = _plane_stack(data, name, item.stack, metadata, value_attrs)
             saved = self._save_analysis_stack(stack, kind="plane profile")
         else:
-            profile = profile_data_array(data["dimension"], data["positions"], data["values"], data["attrs"], metadata)
+            profile = profile_data_array(
+                data["dimension"], data["positions"], data["values"], data["attrs"], metadata, value_attrs
+            )
             saved = self._save_line_analysis(profile, name=name, kind=data["kind"])
         self.statusBar().showMessage(f"Saved {saved.name}.")
         window.readout.setText(f"Saved {saved.name}.")
 
 
-def _plane_stack(data: dict, name: str, source: ImageStack, metadata: dict) -> ImageStack:
+def _plane_stack(data: dict, name: str, source: ImageStack, metadata: dict, value_attrs: dict) -> ImageStack:
     """The plane under a line: one image, the line's positions along x and
     the view's cut axis along y. Complex values stay complex."""
     plane = np.asarray(data["values"])
@@ -210,7 +213,7 @@ def _plane_stack(data: dict, name: str, source: ImageStack, metadata: dict) -> I
             "y": xr.DataArray(np.asarray(data["cut_coords"], dtype=np.float64), dims=("y",), attrs=dict(data["cut_attrs"])),
             "x": xr.DataArray(np.asarray(data["positions"], dtype=np.float64), dims=("x",), attrs=dict(data["attrs"])),
         },
-        attrs={**without_place(shared_value_attrs([source])[0]), "analysis_type": "plane_profile", ANALYSIS_METADATA_KEY: metadata},
+        attrs={**value_attrs, "analysis_type": "plane_profile", ANALYSIS_METADATA_KEY: metadata},
         name="signal",
     )
     return ImageStack.from_xarray(data_array, name=name, source_path=source.source_path)

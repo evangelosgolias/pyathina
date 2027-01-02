@@ -95,6 +95,47 @@ class MomentMapTests(unittest.TestCase):
             [[3.0, 5.0], [13.0, 15.0]],
         )
 
+    def test_an_infinite_pixel_is_left_out_of_its_bin(self) -> None:
+        # (w1 divided by an I₀ of 0: the whole bin, and the spectrum of a whole region, had no value there.)
+        w1, w2 = (stack.repeat(2, axis=1) for stack in stacks([{}, {"scale": 2.0}] * 2))
+        truth = mm.pixel_moments(X, w1, w2, self.settings, split=self.split, binning=2)
+        index = int(np.argmin(np.abs(X - 708.0)))
+        for side in (0, 1):
+            for value in (np.nan, np.inf, -np.inf):
+                pair = [w1.copy(), w2.copy()]
+                pair[side][index, 0, 0] = value
+                maps = mm.pixel_moments(X, *pair, self.settings, split=self.split, binning=2)
+                with self.subTest(side=side, value=value):
+                    self.assertEqual((maps.unpaired, int(maps.kept.sum()), maps.changing), (1, 2, 1))
+                    self.assertEqual(maps.spin[0, 1], truth.spin[0, 1])
+                    means = mm.paired_means([(X, np.ones(X.size))] * 2, pair)
+                    self.assertEqual(means[2], 1)
+                    self.assertTrue(np.all(np.isfinite(means[:2])))
+        self.assertEqual(truth.changing, 0)
+        self.assertEqual(mm.maps_record(maps, self.settings, {})["pixels_of_changing_camera_pixels"], 1)
+        np.testing.assert_array_equal(mm.bin_stack(np.array([[[1.0, np.inf], [3.0, 2.0]]]), 2), [[[2.0]]])
+
+    def test_an_energy_twice_but_for_rounding_is_refused(self) -> None:
+        w1, w2 = stacks([{}] * 2)
+        x = np.append(X, X[40] + 2e-13)
+        with self.assertRaisesRegex(ValueError, "twice"):
+            mm.pixel_moments(x, np.append(w1, w1[40:41], axis=0), np.append(w2, w2[40:41], axis=0), self.settings,
+                             split=self.split)
+
+    def test_bins_that_change_their_camera_pixels(self) -> None:
+        stack = np.ones((6, 4, 9), dtype=np.float32)
+        stack[:, 0, 0] = np.nan  # never there: the same pixels at all energies
+        stack[2, :2, 2:4] = np.nan  # no value in the whole bin: that energy is left out
+        stack[3] = np.nan
+        stack[4, 3, 5], stack[5, 0, 6] = np.inf, np.nan
+        expected = np.zeros((2, 4), dtype=bool)
+        expected[1, 2] = expected[0, 3] = True
+        np.testing.assert_array_equal(mm.changing_bins(stack, 2, range(6)), expected)
+        expected[0, 3] = False
+        np.testing.assert_array_equal(mm.changing_bins(stack, 2, range(5)), expected)
+        self.assertFalse(mm.changing_bins(stack, 1, range(6)).any())
+        self.assertFalse(mm.changing_bins(np.ones((2, 4, 4), dtype=int), 2, range(2)).any())
+
     def test_w2_on_other_energies_is_interpolated(self) -> None:
         w1, w2 = stacks([{}, {"noise": 0.003, "seed": 4}])
         x2 = X + 0.5 * (X[1] - X[0])  # half a step later

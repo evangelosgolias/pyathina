@@ -132,6 +132,37 @@ class SpectralPCATests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fit_spectral_pca(ImageStack(np.zeros((3, 2, 2))))
 
+    def test_a_difference_spectrum_of_zero_mean_is_left_out_in_any_order(self):
+        # 0.1 + 0.2 - 0.1 - 0.2 is 1e-17 in this order: divided by it, the
+        # first eigenvalue was 2e33.
+        for second in ([1.0, 1.0, 1.0, 1.0], [0.1, 0.2, -0.1, -np.nextafter(0.2, 1.0)]):
+            pixels = np.array([[0.1, 0.2, -0.1, -0.2], second, [1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]])
+            for order in ([0, 1, 2, 3], [0, 2, 1, 3]):
+                with self.subTest(second=second, order=order):
+                    result = fit_spectral_pca(
+                        ImageStack(pixels[:, order].T.reshape(4, 2, 2)), preprocessing="mean"
+                    )
+                    kept = second[0] == 1.0
+                    self.assertEqual(result.valid.tolist(), [False, kept, True, True])
+                    self.assertAlmostEqual(result.eigenvalues[0], 12.0 if kept else 8.0)
+        # A small mean of large values is one, of counts too.
+        data = np.array([[30000.0, 5.0], [-30000.0, 6.0], [1e-6, 7.0]]).reshape(3, 1, 2)
+        self.assertTrue(fit_spectral_pca(ImageStack(data), preprocessing="mean").valid.all())
+
+    def test_clusters_over_a_high_background(self):
+        # The offset common to all scores took the difference away: wrong
+        # labels at 1e9 and above, and distances that were not 0.
+        for baseline in (0.0, 1e6, 1e9, 1e12):
+            for top_half in (False, True):
+                with self.subTest(baseline=baseline, top_half=top_half):
+                    data = np.full((2, 4, 4), baseline)
+                    data[:, :, 3] += 1.0
+                    mask = np.zeros((4, 4), bool)
+                    mask[:2 if top_half else 4] = True
+                    clusters = cluster_pca(fit_spectral_pca(ImageStack(data), fit_mask=mask), 1, 2)
+                    np.testing.assert_array_equal(clusters.labels, [[1, 1, 1, 2]] * 4)
+                    np.testing.assert_allclose(clusters.distances, 0.0, atol=1e-15 * max(baseline, 1.0))
+
     def test_a_cluster_of_one_pixel_has_no_standard_deviation(self):
         data = np.ones((3, 4, 4))
         data[0, :2], data[:, 3, 3] = 2.0, 50.0

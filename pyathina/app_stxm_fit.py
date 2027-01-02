@@ -236,6 +236,7 @@ class STXMFitMixin:
                 nonnegative=options["nonnegative"],
                 offset=options["offset"],
                 energy_range=options["energy_range"],
+                energies_chosen=options["energies_chosen"],
                 errors=options["errors"],
                 progress=lambda done, total: progress.changed.emit(int(done), int(total)),
                 # Another experiment opened: stop, nothing will be saved.
@@ -287,6 +288,9 @@ class STXMFitMixin:
                     f"; {fit.pixels_without_value} pixels have no value at an energy "
                     "fitted and are left empty"
                 )
+            for reference in fit.references:
+                if said := reference.missing_text(str(stack.axis_units("z") or "")):
+                    message += f"; {said.removesuffix('.')}"
             self.statusBar().showMessage(message + ".")
             if self.reference_fit_window is not None:
                 self.reference_fit_window.show_saved(message + ".")

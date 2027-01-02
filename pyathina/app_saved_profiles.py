@@ -506,8 +506,9 @@ class SavedProfilesMixin:
         )
 
     def _marks_off_note(self, source_id: str) -> str:
-        """For the status bar after a step that moved the pixels of an image:
-        the marks of its saved profiles that went off it."""
+        """For the status bar after a step that moved the pixels of an image,
+        or changed the steps of its axes unevenly: the marks of its saved
+        profiles that went off it."""
         attrs = self.experiment.get(source_id).metadata
         last = len(history_in(attrs))
         count = 0
@@ -517,7 +518,8 @@ class SavedProfilesMixin:
             count += bool(annotation.get("shown")) and moved.get("step") == last and not mark_has_place(annotation, attrs)
         if not count:
             return ""
-        return f"; its pixels moved, so the mark{'s' * (count > 1)} of {count} saved profile{'s' * (count > 1)} went off the image"
+        why = "its pixels moved" if history_in(attrs)[-1].get(PIXELS_MOVED_KEY) else "its steps changed unevenly"
+        return f"; {why}, so the mark{'s' * (count > 1)} of {count} saved profile{'s' * (count > 1)} went off the image"
 
     @staticmethod
     def _store_analysis_metadata(item: ExperimentItem, metadata: dict) -> None:
@@ -591,7 +593,8 @@ class SavedProfilesMixin:
         if visible and not mark_has_place(annotation, source_item.full_stack.data_array.attrs):
             self._sync_source_buttons(analysis_item.item_id, False)
             self.statusBar().showMessage(
-                f"The pixels of {source_item.name} moved since {analysis_item.name} was measured: "
+                f"The pixels of {source_item.name} moved, or its steps changed unevenly, since "
+                f"{analysis_item.name} was measured: "
                 "its mark has no place on the image."
             )
             return

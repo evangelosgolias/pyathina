@@ -197,6 +197,22 @@ class CompositeWindowTests(MainWindowTestCase):
         self.window.show_rgb_composite(self.ids if ids is None else ids)
         return self.window.rgb_composite_window
 
+    def test_the_computed_threshold_decides(self) -> None:
+        """Not its rounded text in the box, nor the end of the box: maps of
+        1e-12 beside one bright pixel, and of 1e16, lost a whole class."""
+        for size, bright in ((1.0, None), (1e16, None), (-1e16, None), (1e-12, 1.0), (1e-12, None), (1.2345678, None)):
+            with self.subTest(size=size, bright=bright):
+                values = np.tile(np.r_[np.ones(10), np.full(10, 3.0)], (20, 1)) * size
+                if bright is not None:
+                    values = values[:8, ::3].copy()
+                    values[0, 0] = bright
+                composite = self.open([self.window.add_stack_to_experiment(ImageStack(values[None], name="Fe"))])
+                composite.set_mode("classes")
+                composite.refresh()
+                level = otsu_threshold(values)
+                np.testing.assert_allclose(composite.threshold(0), level, rtol=1e-12)
+                self.assertEqual(np.count_nonzero(composite.class_codes()), np.count_nonzero(values >= level))
+
     def test_a_map_that_is_removed_leaves_the_composite(self) -> None:
         # It stayed in the image while Save class map went on without it: the
         # dataset saved was another than the one shown (2026-12-13).

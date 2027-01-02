@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 import xarray as xr
 
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, pixel_places
 from pyathina.slice_profiles import (
     area_curve,
     box_profile,
@@ -130,6 +130,122 @@ class LinePlaneTests(unittest.TestCase):
         np.testing.assert_allclose(plane[3], law(xs, ys, ENERGY[3]) * (1 - 3j))
 
 
+    def test_a_wide_line_over_missing_complex_pixels(self) -> None:
+        # The two parts were sampled apart: 3+nan·i and nan+4i made 3+4i.
+        nan = np.nan
+        for rows, expected in (
+            ([3 + 4j, complex(nan, nan), complex(nan, 0.0)], 3 + 4j),
+            ([complex(3.0, nan), complex(nan, 4.0), complex(nan, nan)], complex(nan, nan)),
+        ):
+            values = np.ones((7, 9, 12), dtype=complex)
+            values[:, 3:6, :] = np.array(rows)[None, :, None]
+            plane = line_plane(stack_of(values), "z", "x", "y", (KX[2], KY[4]), (KX[8], KY[4]), width=3)[2]
+            np.testing.assert_allclose(plane.real, expected.real)
+            np.testing.assert_allclose(plane.imag, expected.imag)
+
+
+def uneven_stack(x, y, layer, units=("µm", "µm", "")) -> ImageStack:
+    """Three equal layers on axes of any steps."""
+    return ImageStack.from_xarray(xr.DataArray(
+        np.broadcast_to(layer, (3, len(y), len(x))).copy(), dims=("z", "y", "x"),
+        coords={axis: (axis, values, {"units": unit}) for axis, values, unit in zip("xyz", (x, y, np.arange(3.0)), units)},
+    ), name="uneven")
+
+
+class UnevenLineTests(unittest.TestCase):
+    """A straight line on uneven steps bends in pixels: what is across it, and
+    its length, are those of each place, and points added on it change nothing."""
+
+    def test_points_added_on_a_straight_path_change_no_value(self) -> None:
+        x = np.arange(51.0)
+        for step in (1.0, 5.0, 10.0):
+            y = np.r_[np.arange(10.0), np.arange(10.0, 50.0, step), np.arange(50.0, 61.0)]
+            layer = np.zeros((y.size, x.size))
+            layer[y == 30 + step, 23] = 100.0
+            for fall in (False, True):
+                stack = uneven_stack(x, y[::-1] if fall else y, layer[::-1] if fall else layer)
+                for width in (1, 3):
+                    with self.subTest(step=step, fall=fall, width=width):
+                        values = []
+                        for between in ([], [(14.0, 18.0), (32.0, 42.0)]):
+                            points = [(5.0, 6.0), *between, (41.0, 54.0)]
+                            _, places, plane, _, _ = path_plane(stack, "z", "x", "y", points, width)
+                            at = np.argmin(np.abs(places - 30.0))
+                            self.assertAlmostEqual(places[at], 30.0)
+                            values.append(plane[0, at])
+                        # The one pixel beside the line, by its distance in pixels there.
+                        length = np.hypot(36.0, 48.0 / step)
+                        share = 0.0 if width == 1 else 100.0 * (1 - 48.0 / step / length) * (36.0 / length) / 3
+                        np.testing.assert_allclose(values, share, atol=1e-9)
+
+    def test_a_wide_line_on_steps_read_back_is_as_sharp_as_on_even_ones(self) -> None:
+        # Each sample went across its own step: the far pixels of a wide line
+        # were mixed, and the outline drawn ran back and forth.
+        x, start, end = np.arange(101.0), (20.0, 15.0), (80.0, 85.0)
+        along = np.array([60.0, 70.0]) / np.hypot(60.0, 70.0)
+        for jitter in (0.02, 0.05, 0.1):
+            y = x + np.random.default_rng(4).uniform(-jitter, jitter, x.size)
+            curves = []
+            for steps in (x, y):
+                from_edge = (x - 50.0) * along[0] + (steps[:, None] - 50.0) * along[1]
+                stack = uneven_stack(x, steps, 100.0 / (1.0 + np.exp(-from_edge / 0.7)))
+                _, places, plane, _ = line_plane(stack, "z", "x", "y", start, end, 41)
+                curves.append(np.interp(np.linspace(0.0, 1.0, 200), np.linspace(0.0, 1.0, places.size), plane[0]))
+                band = np.array(line_band(stack, "x", "y", start, end, 41)) @ along
+                sides = np.split(band, 2)
+                with self.subTest(jitter=jitter, even=steps is x):
+                    self.assertGreater(np.diff(sides[0]).min(), 0.0)
+                    self.assertLess(np.diff(sides[1]).max(), 0.0)
+            with self.subTest(jitter=jitter):
+                np.testing.assert_allclose(*curves, atol=2.5)
+
+    def test_the_outline_of_a_wide_line_does_not_fold_where_the_steps_change(self) -> None:
+        y = np.r_[np.arange(20.0), np.arange(20.0, 120.0, 5.0), np.arange(120.0, 140.0)]
+        for width in (1, 5, 21, 41):
+            band = np.array(line_band(uneven_stack(np.arange(60.0), y, np.zeros((60, 60))), "x", "y", (5.0, 5.0), (55.0, 135.0), width))
+            in_pixels = np.column_stack([band[:, 0], np.interp(band[:, 1], y, np.arange(60.0))])
+            side, other = np.split(in_pixels, 2)
+            for one in (side, other[::-1]):
+                steps = np.diff(one, axis=0)[2:-2]
+                with self.subTest(width=width):
+                    self.assertGreaterEqual(np.min(steps @ [1.0, 1.0]), -1e-9)
+
+    def test_the_length_goes_round_the_bend(self) -> None:
+        x = np.array([-2.0, -1.0, 0.0, 1.0, 6.0, 11.0])
+        stack = uneven_stack(x, 2.0 - x[::-1], np.zeros((6, 6)), units=("1/Å", "eV", ""))
+        for radius in (1.0, 0.3):
+            start, end, tail = (1 - radius, 1 - radius), (1 + radius, 1 + radius), (1 + radius, 1.5 + radius)
+            for points in ([start, end, tail], [start, (1.0, 1.0), end, tail]):
+                marks = path_plane(stack, "z", "x", "y", points)[4]
+                # Before the bend 1 pixel along x for 0.2 along y, then the other way round.
+                self.assertAlmostEqual(marks[-2], 2 * radius * np.hypot(1.0, 0.2))
+
+    def test_a_line_on_the_second_of_two_layers_at_one_energy(self) -> None:
+        z = np.array([700.0, 700.0, 701.0, 701.0, 702.0, 702.0])
+        signal = np.array([10.0, -10.0, 30.0, -30.0, 60.0, -60.0])
+        for order in (slice(None), slice(None, None, -1)):
+            values = np.broadcast_to(signal[:, None, None], (6, 5, 9)).copy()
+            stack = ImageStack.from_xarray(xr.DataArray(
+                values, dims=("z", "y", "x"), coords={"z": z[order], "y": np.arange(5.0), "x": np.arange(9.0)},
+            ), name="twice")
+            for layer, place in enumerate(pixel_places(stack.z_coords)):
+                plane = line_plane(stack, "y", "x", "z", (1.0, place), (7.0, place))[2]
+                np.testing.assert_allclose(plane, signal[layer])
+
+    def test_the_band_is_what_the_line_takes(self) -> None:
+        x = np.arange(21.0)
+        y = np.r_[np.arange(10.0), np.arange(10.0, 51.0, 4.0)]
+        corners = np.array(line_band(uneven_stack(x, y, np.zeros((21, 21))), "x", "y", (2.0, 2.0), (18.0, 42.0), 2))
+        # One pixel to each side at both ends, across the line as it runs there.
+        for end, step in (((2.0, 2.0), 1.0), ((18.0, 42.0), 4.0)):
+            (pair,) = [
+                (first - last) / (1.0, step) for first, last in zip(corners, np.roll(corners, 1, axis=0))
+                if np.allclose(0.5 * (first + last), end)
+            ]
+            self.assertAlmostEqual(np.hypot(*pair), 2.0)
+            self.assertAlmostEqual(np.dot(pair, (1.0, 2.5 / step)), 0.0)
+
+
 class AngleLineTests(unittest.TestCase):
     def test_width_and_slices_are_one_circular_mean(self) -> None:
         # Noisy angles round ±180°: a mean of each slice's mean angle is not
@@ -248,6 +364,16 @@ class AreaCurveTests(unittest.TestCase):
         # Cut across kx: the mean along kx of ky × energy areas.
         curve = area_curve(stack, "x", "y", "z", (KY[1], ENERGY[2], KY[2] - KY[1], ENERGY[3] - ENERGY[2]))
         np.testing.assert_allclose(curve, np.nanmean(values[2:4, 1:3, :], axis=(0, 1)))
+
+    def test_a_complex_area_is_the_same_turned_by_90_degrees(self) -> None:
+        # Summed in single precision along one side first, ±2048 left 0 of 1.
+        for dtype in (np.complex64, np.complex128, np.float32):
+            values = np.full((2, 256, 256), 2048.0, dtype=dtype)
+            values[:, :, 128:] = -2048.0
+            values[1, 10, 10] += 1.0
+            for turned in (values, values.transpose(0, 2, 1).copy()):
+                curve = area_curve(ImageStack(turned, name="wave"), "z", "x", "y", (-0.2, -0.2, 255.4, 255.4))
+                np.testing.assert_allclose(curve * 65536, [0.0, 1.0], atol=1e-6)
 
     def test_outside_the_data(self) -> None:
         curve = area_curve(band_map(), "z", "x", "y", (5.0, 5.0, 1.0, 1.0))

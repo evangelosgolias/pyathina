@@ -23,6 +23,8 @@ from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import chunks as chunk_ops
 from pyathina import complex_data, complex_dialogs, image_operations as ops
+from pyathina.analysis import area_statistic
+from pyathina.experiment import Experiment
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import CombineChunksDialog
@@ -36,6 +38,8 @@ from pyathina.processing import (
     apply_warp,
 )
 from pyathina.profile_sampling import sample_line_profile_from_points
+from pyathina.scripting import PyAthinaSession
+from pyathina.wave_console import WaveConsole
 from pyathina.xmcd import calculate_image_expression_stack, evaluate_image_expression
 from tests.main_window_case import MainWindowTestCase
 
@@ -166,6 +170,44 @@ class LinearOperationTests(unittest.TestCase):
             np.testing.assert_allclose(np.diff(profile), 0.5, atol=1e-6)
             tz = chunk_ops.tz_map(psi, mask, part=part).data[0] * 2 * np.pi / turn
             np.testing.assert_allclose(tz - tz[0, 0], true - true[0, 0], atol=1e-5)
+
+    def test_a_region_of_an_unwrapped_phase_is_that_of_the_extracted_one(self) -> None:
+        # Also with a chunk without its first layer, and an empty (zero) border.
+        true = np.deg2rad(100.0) * np.add.outer(np.arange(4), np.arange(3))
+        values = np.exp(1j * true)[..., None, None] * np.ones((8, 9))
+        values[1, 0] = complex(np.nan, np.nan)
+        values[:, :, :, 6:] = 0.0
+        values[2, 1, 3, 3] = complex(np.nan, np.nan)
+        mask = np.zeros((8, 9), dtype=bool)
+        mask[2:6, 2:6] = True
+        with_border = mask.copy()
+        with_border[2:6, 6:8] = True
+        for degrees, turn in ((False, 2 * np.pi), (True, 360.0)):
+            part = complex_data.ShownPart("phase", degrees=degrees, unwrap=True)
+            psi = ImageStack(values, name="psi")
+            alone = chunk_ops.tz_map(psi, mask, part=part).data[0] / turn
+            known = np.isfinite(alone)
+            self.assertEqual(np.argwhere(~known).tolist(), [[1, 0]])
+            np.testing.assert_allclose((alone - alone[0, 1])[known], ((true - true[0, 1]) / (2 * np.pi))[known], atol=1e-6)
+            extracted = part.stack(psi).data.astype(np.float64)
+            for region in (mask, with_border):
+                for statistic, of_pixels in (("mean", np.nanmean), ("sum", np.nansum)):
+                    pixels = extracted[:, :, region]
+                    found = chunk_ops.tz_map(psi, region, statistic, part=part).data[0]
+                    np.testing.assert_allclose(found[known], of_pixels(pixels[known], axis=1), rtol=1e-5)
+
+    def test_what_has_no_value_has_none_in_both_parts(self) -> None:
+        # The imaginary part was 0, and lowered a mean of it.
+        for dtype in (np.complex64, np.complex128):
+            values = np.full((2, 1, 1, 3), 3 + 8j, dtype)
+            values[1, 0, 0, 1] = values[:, 0, 0, 2] = complex(np.nan, np.nan)
+            for how, wanted in (("mean", [8.0, 8.0, np.nan]), ("sum", [16.0, np.nan, np.nan])):
+                reduced = chunk_ops.reduce_chunks(ImageStack(values, name="psi"), how)
+                self.assertEqual(reduced.data.dtype, dtype)
+                np.testing.assert_array_equal(complex_data.part_stack(reduced, "imaginary").data[0, 0], wanted)
+        # A region without a value, too.
+        nothing = area_statistic(np.full((2, 3), complex(np.nan, np.nan)))
+        self.assertTrue(np.isnan(nothing.real).all() and np.isnan(nothing.imag).all())
 
     def test_chunks_reduce_to_complex_means_and_t_profiles_take_a_part(self) -> None:
         values = _values(shape=(4, 2, 5, 6), seed=5)
@@ -368,6 +410,39 @@ class PhaseRampTests(unittest.TestCase):
                         self.assertAlmostEqual(fits[0]["a_rad_per_px"], slope_x * mean[0], places=9)
                         self.assertAlmostEqual(fits[0]["b_rad_per_px"], slope_y * mean[1], places=9)
 
+    def test_a_step_outside_the_fitted_area_does_not_bound_the_slope(self) -> None:
+        y = np.arange(9.0)
+        for gap in (1.0, 4.0, 8.0):
+            x = np.append(np.arange(12.0), 11.0 + gap)
+            phase = x[None, :] + 0.15 * y[:, None] + 0.3
+            for name, columns, rows, turned in (("x", x, y, False), ("falling", x[::-1], y, False), ("y", y, x, True)):
+                values = np.exp(1j * (phase.T if turned else phase[:, ::-1] if name == "falling" else phase))
+                inside = (slice(0, 12), slice(None)) if turned else (slice(None), slice(-12, None) if name == "falling" else slice(0, 12))
+                region = (0, 0, 9, 12) if turned else (1 if name == "falling" else 0, 0, 12, 9)
+                missing = np.full(values.shape, complex(np.nan, np.nan))
+                missing[inside] = values[inside]
+                for given, area in ((values, region), (missing, None)):
+                    with self.subTest(name, gap=gap, area=area):
+                        stack = ImageStack(given[None], name="z")
+                        stack = ImageStack.from_xarray(stack.data_array.assign_coords(x=columns, y=rows), name="z")
+                        result, _fits = complex_data.remove_phase_ramp_stack(stack, region=area)
+                        np.testing.assert_allclose(np.angle(result.data[0][inside]), 0.0, atol=1e-6)
+
+    def test_steps_that_cancel_give_no_ramp(self) -> None:
+        # Two rows go a quarter turn up at each step and two go down. An uneven
+        # axis gave the end of the slopes tried, which put 178° into a flat part.
+        for turn in (0.5 * np.pi, 0.5 * np.pi + 2e-10):
+            up = np.exp(1j * turn * np.arange(5))
+            values = np.stack([up, up, up.conj(), up.conj()])
+            for x in (np.arange(5.0), np.array([0.0, 1.0, 2.0, 3.0, 4.5])):
+                for given in (values, values.T):
+                    axes = {"x": x, "y": np.arange(4.0)} if given is values else {"x": np.arange(4.0), "y": x}
+                    stack = ImageStack(given[None].copy(), name="z")
+                    stack = ImageStack.from_xarray(stack.data_array.assign_coords(**axes), name="z")
+                    with self.subTest(turn=turn, x=x[-1], shape=given.shape), self.assertRaisesRegex(ValueError, "cancel"):
+                        complex_data.remove_phase_ramp_stack(stack)
+                    complex_data.remove_phase_ramp_stack(stack, region=(0, 0, 5, 2) if given is values else (0, 0, 2, 5))
+
     def test_stack_layers_are_fitted_one_by_one(self) -> None:
         rows, columns = np.indices((8, 9))
         layers = np.stack([
@@ -435,6 +510,80 @@ class CalculationTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "compares real values"):
             evaluate_image_expression("maximum(w1, w2)", values, real)
+
+    def test_a_masked_pixel_has_no_imaginary_part(self) -> None:
+        # nan is a real number: among complex ones its imaginary part was 0.
+        values, keep = np.full((1, 2, 4), 3.0 + 8.0j), np.ones((1, 2, 4))
+        keep[..., 1::2] = 0.0
+        half = np.array(values)  # only the real part is missing: kept as it is
+        half[0, 0, 0] = complex(np.nan, 8.0)
+        for formula in ("imag(where(w2 > 0.1, w1, nan))", "where(w2 > 0.1, imag(w1), nan)"):
+            with self.subTest(formula=formula):
+                found = evaluate_image_expression(formula, half, keep)
+                np.testing.assert_array_equal(found, np.where(keep > 0, 8.0, np.nan))
+        masked = evaluate_image_expression("where(w2 > 0.1, w1, where(w2 > 5, 1, nan))", values, keep)
+        for part, value in (("real", 3.0), ("imaginary", 8.0), ("magnitude", np.hypot(3.0, 8.0))):
+            np.testing.assert_array_equal(complex_data.component(masked, part), np.where(keep > 0, value, np.nan))
+        np.testing.assert_array_equal(  # a real image takes no harm
+            evaluate_image_expression("where(w2 > 0.1, w2, nan)", values, keep), np.where(keep > 0, 1.0, np.nan)
+        )
+
+    def test_a_pixel_masked_in_the_console_has_no_imaginary_part(self) -> None:
+        keep = np.ones((1, 4, 4))
+        keep[..., :2] = 0.0
+        for line in (
+            "psi[keep < 0.1] = np.nan", "psi[0, :, :2] = np.nan", "psi.loc[dict(x=[0, 1])] = np.nan",
+            "psi[keep < 0.1] = gap[keep < 0.1]", "psi = np.where(keep > 0.1, psi, np.nan)", "psi = np.where(keep < 0.1, gap, psi)",
+            "psi = np.select([keep > 0.1], [psi], np.nan)", "psi = psi.where(keep > 0.1)", "psi = psi.where(keep > 0.1, np.nan)",
+            "psi = psi.where(keep > 0.1, other=gap)",
+        ):
+            experiment = Experiment()
+            for name, values in (("psi", np.full(keep.shape, 3.0 + 8.0j)), ("keep", keep), ("gap", np.where(keep > 0, 1.0, np.nan))):
+                experiment.add_stack(ImageStack(values, name=name))
+            WaveConsole(PyAthinaSession(experiment), mode="python").push(line)
+            with self.subTest(line=line):
+                psi = experiment.items()[0].stack
+                np.testing.assert_array_equal(complex_data.component(psi.data, "imaginary"), np.where(keep > 0, 8.0, np.nan))
+        # Each keeps the number type NumPy gives it: single stays single.
+        psi = np.full((1, 3, 4), 3.0 + 8.0j, dtype=np.complex64)
+        keep, gap = np.tile([1.0, 0.0], (1, 3, 2)), np.tile(np.array([1.0, np.nan], dtype=np.float32), (1, 3, 2))
+        for call in (
+            "np.where(keep > 0, psi, np.nan)", "np.where(keep > 0, psi, 0)", "np.where(keep > 0, psi, 0.5)", "np.where(keep > 0, 1j, psi)",
+            "np.where(keep > 0, psi, gap)", "np.where(keep > 0, psi, keep)", "np.where(keep > 0, psi, np.float64(2))",
+            "np.select([keep > 0], [psi], np.nan)", "np.select([keep > 0], [psi])", "np.choose(keep.astype(int), [psi, gap])",
+            "np.insert(psi, 1, np.nan, axis=0)", "np.pad(psi, 1, constant_values=np.nan)",
+        ):
+            numpys = eval(call, {"np": np, "psi": psi, "keep": keep, "gap": gap})
+            experiment = Experiment()
+            for name, values in (("psi", psi), ("keep", keep), ("gap", gap)):
+                experiment.add_stack(ImageStack(values, name=name))
+            console = WaveConsole(PyAthinaSession(experiment), mode="python")
+            console.push(f"_r = {call}")
+            made = np.asarray(console.locals["_r"])
+            with self.subTest(call=call):
+                self.assertEqual(made.dtype, numpys.dtype)
+                np.testing.assert_array_equal(made.real, numpys.real)
+                np.testing.assert_array_equal(np.isnan(made.imag), np.isnan(numpys.real))
+        # One part that is known stays.
+        experiment = Experiment()
+        item = experiment.add_stack(ImageStack(np.full(keep.shape, 3.0 + 8.0j), name="psi"))
+        WaveConsole(PyAthinaSession(experiment), mode="python").push("psi[0, 0, 0] = complex(np.nan, 8)")
+        self.assertEqual(item.stack.data[0, 0, 0].imag, 8.0)
+
+    def test_a_value_divided_by_zero_has_no_phase(self) -> None:
+        by = np.array([[[2.0, 0.0, -2.0, np.nan]]])
+        for value in (3.0, -3.0, 3.0 + 4.0j, -4.0 + 3.0j):
+            with self.subTest(value=value):
+                expected = np.angle(np.array([[[value, np.nan, -value, np.nan]]]))
+                found = evaluate_image_expression("phase(w1/w2)", np.full(by.shape, value), by)
+                np.testing.assert_allclose(found, expected)
+                if np.iscomplexobj(value):
+                    ratio = evaluate_image_expression("w1/w2", np.full(by.shape, value), by)
+                    np.testing.assert_allclose(complex_data.component(ratio, "phase"), expected)
+                    with self.subTest("single"):
+                        single = complex_data.component(ratio.astype(np.complex64), "phase", degrees=True)
+                        self.assertEqual(single.dtype, np.float32)
+                        np.testing.assert_allclose(single, np.degrees(expected), rtol=1e-5)
 
 
 class ComplexToolWindowTests(MainWindowTestCase):

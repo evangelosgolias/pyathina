@@ -113,9 +113,20 @@ datasets rather than replacing their source. Principal Component Pursuit
 decomposes the input matrix into a low-rank background and sparse foreground
 using an inexact augmented Lagrange method. Metadata records the matrix
 construction, regularization, tolerance, iteration limit, convergence error,
-recovered rank, sparse fraction (the share of the foreground's values that are not 0,
-noise included), SVD solver, optional rank cap, smoothing, and
-single-image patch geometry.
+recovered rank, sparse fraction (the share of the saved foreground's values that are
+not 0, noise included), the SVD solver chosen (``svd_solver``) and the one that ran
+(``solver``), optional rank cap, smoothing, and for a single image the size and
+stride of the patches used.
+
+The run has converged when background and foreground add up to the data to the
+tolerance (``relative_error``) and the two no longer pull against each other
+(``balance_error``, below ``balance_tolerance``): the two criteria of Lin, Chen and Ma,
+`arXiv:1009.5055 <https://arxiv.org/abs/1009.5055>`_. When the background needs the whole
+maximum rank you set, the second one cannot be reached: the run ends when nothing
+changes any more. Empty pixels (NaN) count as not measured, and nothing is assumed for
+them. But a pixel that is measured in only one or two layers, at the border after a drift
+correction for example, goes largely into the foreground. Pixels empty in every layer, and empty layers, take no part (``matrix_shape`` is
+the size of the matrix without them).
 
 The experimental status means that the stored provenance is especially
 important: it lets users compare settings, reproduce promising decompositions,

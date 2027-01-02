@@ -19,9 +19,8 @@ import xarray as xr
 from pyathina import file_formats
 from pyathina.file_checks import is_file, is_folder
 from pyathina.formatting import composed, in_units, plain_digits, same_unit
-from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack, holds_each
+from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack, holds_each, same_places
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
-from pyathina.hdf5_parallel import unwritten_images
 from pyathina.hdf5_reading import (
     absolute_h5_path,
     decode_h5_value,
@@ -31,11 +30,12 @@ from pyathina.hdf5_reading import (
     h5_get,
     h5_is_list,
     h5_list,
-    h5_source_gone,
     h5_units,
+    h5_written,
     is_image_dataset,
+    is_numeric_dataset,
 )
-from pyathina.nexus_reading import Contents, Signal, athina_unit, is_energy, label_of, scaled, scaling
+from pyathina.nexus_reading import Contents, Signal, athina_unit, is_energy, label_of, scaling
 from pyathina.scan_patterns import name_order
 from pyathina.elmitec import (
     build_elmitec_axis_info,
@@ -102,69 +102,33 @@ def _complex_to_real(data: np.ndarray, component: str) -> np.ndarray:
 
 def _h5_images_there(ds: h5py.Dataset) -> tuple[int, str]:
     """How many entries of the first axis of an HDF5 dataset to load, and
-    what to say of the images that are not in the file. HDF5 fills them in,
-    mostly with zeros, without a word: images that were never written (left
-    out where they end the stack), and those of a virtual dataset whose
-    files are not there."""
-    if ds.ndim < 2 or not ds.size:
-        return int(ds.shape[0]), ""
+    what to say of the images that are not in the file, or only in part
+    (:func:`h5_written`): left out where they end the stack, unless a file they
+    are in is not there."""
+    count = int(ds.shape[0])
+    written = h5_written(ds) if ds.ndim >= 2 else None
+    if written is None:
+        return count, ""
     filled = "zeros" if not ds.fillvalue else f"filled with {ds.fillvalue}"
-    total = math.prod(ds.shape[:-2])
-    unwritten = unwritten_images(ds)
-    if unwritten is not None:
-        if ds.ndim == 2:
-            return int(ds.shape[0]), f"the image was never written ({filled})"
-        written = total - int(unwritten.sum())
-        note = f"{written} of {total} images are in the file (the others were never written)"
-        begun = np.flatnonzero(~unwritten.reshape(ds.shape[0], -1).all(axis=1))
+    empty = "without values" if ds.is_virtual else filled  # (the files it takes them from fill in their own)
+    never, in_part = written.never, written.some & written.gaps
+    notes = []
+    if ds.ndim == 2 and (never or in_part):
+        notes.append(f"{'the image' if never else 'a part of the image'} was never written ({empty})")
+    elif never.any():
+        notes.append(f"{never.size - int(never.sum())} of {never.size} images are in the file (the others were never written)")
+        begun = np.flatnonzero(~never.reshape(count, -1).all(axis=1))
         count = int(begun[-1]) + 1 if begun.size else 0
-        between = int(unwritten[:count].sum())
-        if between:
-            note += f"; {between} of the {unwritten[:count].size} loaded are {filled}"
-        return count, note
-    if ds.is_virtual:
-        missing, files = _h5_sources_missing(ds)
-        if files:
-            # (None, when a dataset that can grow ends before theirs.)
-            lacking = f"{int(missing.sum())} of {total} images are {filled}, whole or in part: "
-            return int(ds.shape[0]), f"{lacking if missing.any() else ''}{files_not_there(files)}"
-    return int(ds.shape[0]), ""
-
-
-def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
-    """Which images of a virtual dataset come, whole or in part, from files
-    that are not where it says, and the names of those files; an error when
-    none of its files is there."""
-    missing = np.zeros(ds.shape[:-2], dtype=bool)
-    gone: dict[tuple[str, str], list[str]] = {}
-    for source in ds.virtual_sources():
-        place = (source.file_name, source.dset_name)
-        if "%" in "".join(place):
-            gone[place] = []  # a pattern: HDF5 takes the files there are
-            continue
-        if place not in gone:
-            gone[place] = h5_source_gone(ds.file, *place)
-        if gone[place]:
-            space = source.vspace
-            if space.get_select_type() == h5py.h5s.SEL_HYPERSLABS and space.is_regular_hyperslab():
-                # Every 4th image, say, of a detector that writes four files.
-                # (In a dataset that can grow, without an end: such a
-                # selection has no bounds, and asking for them was an error.)
-                images = []
-                for size, start, *selected in zip(missing.shape, *space.get_regular_hyperslab()):
-                    # (Without an end is a count, or one block, of 2^64 - 1.)
-                    stride, count, block = (min(number, size) for number in selected)
-                    stride = max(stride, block)  # (of one block it is just 1)
-                    behind = np.arange(start, size) - start
-                    images.append(start + behind[(behind % stride < block) & (behind // stride < count)])
-            else:
-                low, high = space.get_select_bounds()
-                images = [np.arange(a, b + 1) for a, b in zip(low, high)][: missing.ndim]
-            missing[np.ix_(*images)] = True
-    files = [file for files in gone.values() for file in files]
-    if files and all(gone.values()):  # nothing but zeros, of 35 GB in one case
-        raise ValueError(files_not_there(files))
-    return missing, files
+        if between := int(never[:count].sum()):
+            notes.append(f"{between} of the {never[:count].size} loaded are {empty}")
+    if ds.ndim > 2 and in_part.any():
+        notes.append(f"{int(in_part.sum())} of the {never[:count].size} loaded are in part {empty}")
+    if written.files:
+        # (None, when a dataset that can grow ends before theirs.)
+        lacking = int(written.gone.sum())
+        of_all = f"{lacking} of {never.size} images are {filled}, whole or in part: " if lacking else ""
+        notes.append(f"{of_all}{files_not_there(written.files)}")
+    return count, "; ".join(notes)
 
 
 def _read_h5_image_data(
@@ -303,7 +267,8 @@ def _linspace_from_range(start: Any, stop: Any, size: int) -> np.ndarray | None:
 
 
 def _read_optional_h5_value(h5: h5py.File, path: str | None) -> Any:
-    """Read a dataset by absolute HDF5 path, returning None when unavailable.
+    """Read a dataset by absolute HDF5 path, returning None when unavailable;
+    numbers of it that were never written are NaN.
 
     This is intended for the user-editable axis-mapping helper below.
     """
@@ -311,7 +276,16 @@ def _read_optional_h5_value(h5: h5py.File, path: str | None) -> Any:
         return None
     try:
         node = h5_get(h5, path)
-        return decode_h5_value(node[()]) if isinstance(node, h5py.Dataset) else None
+        if not isinstance(node, h5py.Dataset):
+            return None
+        value = node[()]
+        written = h5_written(node, 0)
+        if written is not None:
+            if written.files or written.never.all():
+                return None
+            if is_numeric_dataset(node):
+                value = np.where(written.never, np.nan, value)
+        return decode_h5_value(value)
     except Exception:
         return None
 
@@ -360,7 +334,7 @@ def _h5_axis_info_from_import_profile(
                 # Numbered, and not called eV: the label and the units are
                 # those of the values.
                 axis_info[axis]["problem"] = (
-                    f"{path} not found" if value is None and not no_list
+                    f"{path} not found" if not isinstance(node, h5py.Dataset)
                     else f"{path} does not give {size} values"
                 )
                 continue
@@ -999,7 +973,9 @@ def _h5_stack(
         )
     count, note = _h5_images_there(ds)
     planned = int(ds.shape[0])
-    scale = None if signal is None or signal.is_curve else scaling(h5_get(contents.h5, signal.group), signal.field)
+    scale, unscaled = None, ""
+    if signal is not None and not signal.is_curve:
+        scale, unscaled = scaling(h5_get(contents.h5, signal.group), signal.field)
     data, component = _read_h5_image_data(ds, dtype, complex_component, count, scale)
     turned = False
     if signal is None or signal.is_curve:
@@ -1018,6 +994,10 @@ def _h5_stack(
         from pyathina.image_operations import rearrange_layers  # (it loads cv2)
 
         metadata = rearrange_layers(metadata, list(range(count)), n_images=planned)
+    if units := athina_unit(h5_units(ds)) if not unscaled and complex_component != "phase" else "":
+        metadata["units"] = units
+    if unscaled:
+        note = f"{note}{'; ' if note else ''}the values are not scaled: {unscaled}"
     if note:
         metadata[IMPORT_NOTE_KEY] = f"{path.name}: {note}"
     if count < planned:
@@ -1076,14 +1056,14 @@ def _nexus_images(
 def _h5_curve(contents: Contents, path: Path, signal: Signal) -> xr.DataArray:
     """A spectrum of an open NeXus file as a 1D dataset (dimension ``x``)."""
     ds, group = contents.dataset(signal), h5_get(contents.h5, signal.group)
-    values = scaled(group, signal.field, h5_list(ds, _loaded_dtype(ds.dtype, np.float64)))
+    values, there = h5_list(ds, _loaded_dtype(ds.dtype, np.float64))
+    scale, unscaled = scaling(group, signal.field)
+    values = values if scale is None else scale(values)
     [axis] = contents.axes(signal)
     x = axis.get("values", np.arange(values.size, dtype=np.float64))
-    unwritten = unwritten_images(ds, 0)  # HDF5 gives zeros for them
-    there = np.ones(x.size, dtype=bool) if unwritten is None else ~unwritten.ravel()
     if not there.any():
         raise ValueError("its values were never written")
-    units = athina_unit(h5_units(ds))
+    units = "" if unscaled else athina_unit(h5_units(ds))
     attrs = {
         **_h5_metadata(contents, signal.path, {"x": axis}),
         "source_filepath": str(path),
@@ -1096,6 +1076,8 @@ def _h5_curve(contents: Contents, path: Path, signal: Signal) -> xr.DataArray:
         notes.append(f"{np.count_nonzero(there)} of {x.size} points are in the file (the others were never written)")
     if not known[there].all():  # a scan that was stopped
         notes.append(f"{np.count_nonzero(known)} of {np.count_nonzero(there)} points have a place on the axis")
+    if unscaled:
+        notes.append(f"the values are not scaled: {unscaled}")
     if notes:
         attrs[IMPORT_NOTE_KEY] = f"{path.name}: {'; '.join(notes)}"
     about = {"long_name": axis.get("label", "point"), "units": axis.get("units", "index")}
@@ -1788,6 +1770,9 @@ def load_stack_from_picture(path: str | Path, dtype=np.float32) -> ImageStack:
     with Image.open(path) as picture:
         picture_format = str(picture.format or "").upper()
         source_mode = picture.mode
+        # First: getexif() reads a PNG's pixels too, and after an error there
+        # the rows missing in a damaged file came out as 0.
+        picture.load()
         try:
             orientation = int(picture.getexif().get(_EXIF_ORIENTATION_TAG, 1))
         except Exception:  # a broken EXIF block leaves the picture as stored
@@ -2331,11 +2316,8 @@ def load_ptycho_transmission_map(path: str | Path, dtype=np.float32) -> ImageSta
         ),
         "user_metadata": {},
     }
-    if scan.frames_unwritten:
-        metadata[IMPORT_NOTE_KEY] = (
-            f"{path.name}: {scan.counts.size - scan.frames_unwritten} of {scan.counts.size} "
-            "frames are in the file (the others were never written)"
-        )
+    if scan.left_out:
+        metadata[IMPORT_NOTE_KEY] = f"{path.name}: {scan.left_out}"
     data_array = _build_xarray_from_numpy(
         data,
         name="transmission",
@@ -2360,11 +2342,8 @@ def _validate_stack_axes(stacks: list[ImageStack]) -> None:
                 f"{stack.shape2d}."
             )
         for axis in ("x", "y"):
-            first_values = getattr(first, f"{axis}_coords")
-            values = getattr(stack, f"{axis}_coords")
             if (
-                first_values.shape != values.shape
-                or not np.allclose(first_values, values, rtol=1e-9, atol=1e-12)
+                not same_places(getattr(stack, f"{axis}_coords"), getattr(first, f"{axis}_coords"))
                 or not same_unit(first.axis_units(axis), stack.axis_units(axis))
             ):
                 raise ValueError(

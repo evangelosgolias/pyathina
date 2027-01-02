@@ -338,6 +338,83 @@ class ParticleAnalysisTests(unittest.TestCase):
         self.assertEqual(len(result.measurements), 60)
 
 
+class ShapeTests(unittest.TestCase):
+    """Shapes whose particles and sizes are known."""
+
+    def found(self, image, *, dx=1.0, dy=1.0, x=None, y=None, separate=False, **given):
+        rows, columns = image.shape
+        return analyze_particles(
+            image, x_coords=dx * np.arange(columns) if x is None else x, y_coords=dy * np.arange(rows) if y is None else y,
+            threshold_method="manual", manual_threshold=0.5, gaussian_sigma=0, watershed_enabled=separate,
+            fill_holes=False, **{"min_area": 1, **given},
+        )
+
+    def test_a_turned_image_has_the_same_perimeter(self) -> None:
+        """Pixels 1 % longer than wide gave a perimeter, pixels 1 % wider than
+        long none."""
+        image = np.zeros((20, 24))
+        image[5:13, 4:15] = 1
+        for step, known in ((1.0, True), (1.01005, True), (1.02, False)):
+            one = self.found(image, dx=step).measurements[0]
+            other = self.found(image.T, dy=step).measurements[0]
+            self.assertEqual(bool(np.isfinite(one["perimeter"])), known)
+            for key in ("area", "perimeter", "circularity", "eccentricity"):
+                np.testing.assert_allclose(one[key], other[key], rtol=1e-12, err_msg=f"{step} {key}")
+
+    def test_a_shape_with_a_flat_middle_stays_one_particle(self) -> None:
+        """A rod is as far from its border all along its middle: each end of
+        that line got a seed, and the watershed cut the rod."""
+        for height, width in ((2, 10), (6, 20), (9, 20), (10, 10)):
+            image = np.zeros((48, 48))
+            image[10:10 + height, 10:10 + width] = 1
+            for turned in (image, image.T):
+                result = self.found(turned, separate=True, peak_distance=5)
+                self.assertEqual(len(result.measurements), 1, (height, width))
+                np.testing.assert_array_equal(result.labels > 0, turned > 0)
+        y, x = np.mgrid[-48:49, -48:49]
+        pair = (((x - 8) ** 2 + y**2 <= 100) | ((x + 8) ** 2 + y**2 <= 100)).astype(float)
+        self.assertEqual(len(self.found(pair, separate=True, peak_distance=5).measurements), 2)
+
+    def test_a_rod_at_any_angle_stays_one_particle(self) -> None:
+        """Its middle line goes up and down with the pixels, and each of its
+        tops cut it: 3 to 15 particles."""
+        bent = np.cumsum(np.linspace(0.8, 1.2, 97))
+        rods = ((20, 6), (40, 5), (40, 7), (36, 12))
+        for dx, dy, axis, sizes in ((1.0, 1.0, None, rods), (1.0, 0.5, None, rods[::3]), (1.0, 1.0, bent, rods)):
+            x = dx * np.arange(97) if axis is None else axis
+            y = dy * np.arange(97)
+            for length, width in sizes:
+                for degrees in range(0, 180, 5):
+                    way = np.radians(degrees)
+                    across, down = x - x[48] - 0.3, (y - y[48] - 0.2)[:, None]
+                    along = np.abs(across * np.cos(way) + down * np.sin(way))
+                    aside = np.abs(down * np.cos(way) - across * np.sin(way))
+                    rod = ((along <= length / 2 * dy) & (aside <= width / 2 * dy)).astype(float)
+                    result = self.found(rod, x=x, y=y, separate=True, peak_distance=5)
+                    self.assertEqual(len(result.measurements), 1, (dx, dy, length, width, degrees))
+                    np.testing.assert_array_equal(result.labels > 0, rod > 0)
+
+    def test_discs_are_cut_where_there_is_a_neck(self) -> None:
+        """Where ImageJ 1.54p's Watershed cuts them too."""
+        y, x = np.mgrid[:120, :120]
+        for radius, first_cut in ((4, 6), (6, 8), (10, 10), (15, 12), (25, 16)):
+            for apart in range(radius // 2, 2 * radius + 3):
+                pair = ((x - 32) ** 2 + (y - 55) ** 2 <= radius**2) | ((x - 32 - apart) ** 2 + (y - 55) ** 2 <= radius**2)
+                count = len(self.found(pair.astype(float), separate=True, peak_distance=5).measurements)
+                self.assertEqual(count, 2 if apart >= first_cut else 1, (radius, apart))
+
+    def test_a_single_pixel_is_round_on_any_axis(self) -> None:
+        """Its eccentricity was 1 on an uneven axis, from rounding alone."""
+        image = np.zeros((20, 20))
+        image[5, 5] = 1
+        for step in (0.01, 1.3):
+            for first in (0.0, 1.0, 100.0):
+                x = step * (np.arange(20) + first)
+                x[-1] += step
+                row = self.found(image, x=x, y=x).measurements[0]
+                self.assertAlmostEqual(row["eccentricity"], 0.0, places=6)
+
+
 def _covered(item) -> tuple:
     """The area (x, y, width, height) an image item is drawn on."""
     rect = item.mapRectToParent(item.boundingRect())
@@ -391,6 +468,33 @@ class ParticleAnalysisWindowTests(unittest.TestCase):
         self.assertEqual(window.table.rowCount(), 5)
         window.save_particle_map()
         self.assertEqual(saved[0][2]["source_layer"], 0)
+
+    def test_the_chosen_particle_stays_chosen_in_a_sorted_table(self) -> None:
+        """The row stayed chosen, not the particle: after an export or a click
+        on the image another one was marked."""
+        image = np.zeros((64, 100))
+        for left, width in ((10, 12), (40, 6), (70, 18)):
+            image[10:20, left:left + width] = 100
+        window = ParticleAnalysisWindow("Fe", ImageStack(image[np.newaxis], name="Fe"))
+        self.addCleanup(window.close)
+        window.chk_watershed.setChecked(False)
+        window.update_analysis()
+        table, column = window.table, PARTICLE_COLUMNS.index("area_px")
+
+        def chosen() -> int:
+            label = int(table.item(table.selectedItems()[0].row(), 0).text())
+            np.testing.assert_array_equal(window.highlight_item.image[..., 3] > 0, window.result.labels == label)
+            return label
+
+        for order in (Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder):
+            table.sortItems(column, order)
+            for row in range(3):
+                table.selectRow(row)
+                label = chosen()
+                with mock.patch("pyathina.particle_analysis.save_csv", return_value=None) as saved:
+                    window.export_csv()
+                saved.assert_called_once()
+                self.assertEqual(chosen(), label)
 
     def test_export_csv_measures_the_dataset_as_it_is_now(self) -> None:
         # Processed since the window opened, the dataset had five particles:

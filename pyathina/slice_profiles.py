@@ -24,7 +24,7 @@ from copy import deepcopy
 import numpy as np
 import xarray as xr
 
-from pyathina import complex_data
+from pyathina import complex_data, models
 from pyathina.analysis import ANALYSIS_METADATA_KEY, area_mask, area_profile
 from pyathina.formatting import same_unit
 from pyathina.image_operations import angle_period, circular_block_mean, mean_direction
@@ -111,21 +111,13 @@ def line_plane(
     one the up axis' values. A slanted line has its length from ``start``:
     in the axes' unit when they have one; in pixels of the view when they do
     not (1/Å and eV), since such a length has no unit."""
-    geometry = view_geometry(stack, across, up)
-    pixel = lambda point: tuple(  # noqa: E731
-        geometry.coord_to_pixel_float_extrapolated(name, float(value)) for name, value in zip("xy", point)
-    )
-    samples = geometry.line_samples_px(start, end)
-    layers = cut_layers(stack, axis)
     period = angle_period(stack)
-    order = 0 if period is not None else 1
-    common = dict(width_px=int(width), interpolation_order=order, samples=samples, period=period)
-    if np.iscomplexobj(layers):
-        distance, real = line_slice_from_stack(layers.real, pixel(start), pixel(end), **common)
-        _distance, imaginary = line_slice_from_stack(layers.imag, pixel(start), pixel(end), **common)
-        plane = real + 1j * imaginary
-    else:
-        distance, plane = line_slice_from_stack(layers, pixel(start), pixel(end), **common)
+    distance, plane = line_slice_from_stack(
+        cut_layers(stack, axis),
+        **view_geometry(stack, across, up).line_on_pixels(start, end, width),
+        interpolation_order=0 if period is not None else 1,
+        period=period,
+    )
     count = distance.size
     (h0, u0), (h1, u1) = start, end
     if u0 == u1 and h0 != h1:
@@ -139,15 +131,15 @@ def line_plane(
     return "distance", np.asarray(distance, dtype=np.float64), plane, {"long_name": "distance", "units": "px"}
 
 
-def _distinct(points) -> list[tuple[float, float]]:
-    """The points of a path without a point repeated at once (a segment
+def distinct_points(points) -> list[int]:
+    """Which points of a path count: all but one repeated at once (a segment
     without length has nothing to sample)."""
-    result: list[tuple[float, float]] = []
-    for point in points:
-        point = (float(point[0]), float(point[1]))
-        if not result or point != result[-1]:
-            result.append(point)
-    return result
+    places = [(float(x), float(y)) for x, y in points]
+    return [i for i, place in enumerate(places) if i == 0 or place != places[i - 1]]
+
+
+def _distinct(points) -> list[tuple[float, float]]:
+    return [(float(points[i][0]), float(points[i][1])) for i in distinct_points(points)]
 
 
 def path_plane(
@@ -160,7 +152,7 @@ def path_plane(
 ) -> tuple[str, np.ndarray, np.ndarray, dict, list[float]]:
     """:func:`line_plane` along a path through ``points`` (across, up), its
     segments one after the other: (dimension, positions, plane, attrs of the
-    positions, the position of each point).
+    positions, the position of each of the :func:`distinct_points`).
 
     Two points are the line of :func:`line_plane`, with its positions. A
     path of more has the distance travelled from its first point: in the
@@ -226,18 +218,13 @@ def line_vectors(
     360°·θ/period; nearest pixels, those without a value left out). Their
     direction is the plane's angle; kept as vectors they average over
     slices into one circular mean of all the angles."""
-    geometry = view_geometry(stack, across, up)
-    first, last = (
-        tuple(geometry.coord_to_pixel_float_extrapolated(name, float(value)) for name, value in zip("xy", point))
-        for point in (start, end)
-    )
-    samples = geometry.line_samples_px(start, end)
+    line = view_geometry(stack, across, up).line_on_pixels(start, end, width)
     turn = 2.0 * np.pi / angle_period(stack)
     rows = []
     for layer in cut_layers(stack, axis):
         angles = turn * np.asarray(layer, dtype=np.float64)
         parts = [
-            line_profile_from_image(part, first, last, width_px=int(width), interpolation_order=0, samples=samples)[1]
+            line_profile_from_image(part, **line, interpolation_order=0)[1]
             for part in (np.cos(angles), np.sin(angles))
         ]
         rows.append(parts[0] + 1j * parts[1])
@@ -263,23 +250,8 @@ def line_band(
     width: int,
 ) -> list[tuple[float, float]]:
     """The corners (across, up) of what a line ``width`` pixels wide takes in
-    a view: half the width on each side, in the view's pixels (as
-    :func:`line_plane` samples it). A line without length: a square."""
-    geometry = view_geometry(stack, across, up)
-    first = np.array([geometry.coord_to_pixel_float_extrapolated(name, value) for name, value in zip("xy", start)])
-    last = np.array([geometry.coord_to_pixel_float_extrapolated(name, value) for name, value in zip("xy", end)])
-    half = 0.5 * max(1, int(width))
-    delta = last - first
-    length = float(np.hypot(*delta))
-    if length <= 1e-12:
-        corners = [first + (dx, dy) for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half))]
-    else:
-        offset = np.array([-delta[1], delta[0]]) / length * half
-        corners = [first + offset, last + offset, last - offset, first - offset]
-    return [
-        (geometry.pixel_to_coord_float("x", float(px)), geometry.pixel_to_coord_float("y", float(py)))
-        for px, py in corners
-    ]
+    a view (models.line_band)."""
+    return models.line_band(getattr(stack, f"{across}_coords"), getattr(stack, f"{up}_coords"), start, end, width)
 
 
 def slices_band(stack: ImageStack, axis: str, first: int, last: int) -> tuple[float, float]:
@@ -313,14 +285,17 @@ def axis_attrs(stack: ImageStack, axis: str) -> dict:
     return _axis_attrs(stack, axis)
 
 
-def profile_data_array(dimension: str, positions, values, position_attrs: dict, metadata: dict) -> xr.DataArray:
+def profile_data_array(
+    dimension: str, positions, values, position_attrs: dict, metadata: dict, value_attrs: dict | None = None
+) -> xr.DataArray:
     """A saved profile along ``dimension`` (the stack's axis, "x", "y" or
-    "z", or "distance" along a line), with its record."""
+    "z", or "distance" along a line), with its record. ``value_attrs``: what
+    the stack says of its values (their unit)."""
     values = np.asarray(values)
     return xr.DataArray(
         values.astype(complex_data.working_dtype(values.dtype)),
         dims=(dimension,),
         coords={dimension: xr.DataArray(np.asarray(positions, dtype=np.float64), dims=(dimension,), attrs=deepcopy(position_attrs))},
-        attrs={"analysis_type": str(metadata.get("analysis_type", "profile")), ANALYSIS_METADATA_KEY: deepcopy(metadata)},
+        attrs={**(value_attrs or {}), "analysis_type": str(metadata.get("analysis_type", "profile")), ANALYSIS_METADATA_KEY: deepcopy(metadata)},
         name="signal",
     )

@@ -50,11 +50,12 @@ from pyathina.analysis import (
     rectangular_roi_metadata,
 )
 from pyathina.color_wheel import lut_colors, wheel_values
-from pyathina.direction_maps import is_direction_map, maps_lie_alike
+from pyathina.direction_maps import calculation_of, is_direction_map, is_map_of, maps_lie_alike, partner_of
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.export_dialogs import save_csv
 from pyathina.image_operations import DEGREE_UNITS, IMAGE_OPERATIONS_METADATA_KEY, RADIAN_UNITS
 from pyathina.settings import app_settings
+from pyathina.stxm import layers_apart
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.plain_text import html_text, plain_label
@@ -169,23 +170,26 @@ def count_angles(
 def guess_angle_unit(values, units: str = "") -> str:
     """``"radians"`` or ``"degrees"`` for an angle map: from its units, else
     from its values (radians when they all lie within ±2π and spread over
-    more than half a radian)."""
+    more than half a radian). Those of a stack are read layer by layer, to the
+    first that no angle in radians has: a long one takes no time and memory."""
     text = str(units or "").strip().casefold()
     if text in {"rad", "radian", "radians"}:
         return "radians"
     if text in {"deg", "degree", "degrees", "°"}:
         return "degrees"
-    finite = np.asarray(values, dtype=np.float64)
-    finite = finite[np.isfinite(finite)]
-    if (
-        finite.size
-        # 2π stored as float32 is 6.2831855, above 2π in float64: a map of
-        # atan2 + π with one pixel at 2π was read as degrees.
-        and float(np.max(np.abs(finite))) <= 2.0 * np.pi * (1.0 + 1e-6)
-        and float(np.ptp(finite)) > 0.5
-    ):
-        return "radians"
-    return "degrees"
+    # 2π stored as float32 is 6.2831855, above 2π in float64: a map of
+    # atan2 + π with one pixel at 2π was read as degrees.
+    turn = 2.0 * np.pi * (1.0 + 1e-6)
+    values = np.asarray(values)
+    low, high = np.inf, -np.inf
+    for layer in values.reshape(-1, *values.shape[-2:]) if values.ndim > 2 and values.size else [values]:
+        finite = np.asarray(layer, dtype=np.float64)
+        finite = finite[np.isfinite(finite)]
+        if finite.size:
+            low, high = min(low, float(finite.min())), max(high, float(finite.max()))
+        if low < -turn or high > turn:
+            return "degrees"
+    return "radians" if high - low > 0.5 else "degrees"
 
 
 def one_degree(levels, units: str = "") -> float:
@@ -810,13 +814,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         pixel); the next map has the number again that was there before."""
         self._keep_only_where()
         item = self._item_for(self._only_chosen)
-        chosen = (
-            item is not None and item.stack is not None
-            and item.stack.data_array.attrs.get("quantity") == SIGNIFICANCE
-        )
+        chosen = item is not None and item.stack is not None and is_map_of(item.stack, SIGNIFICANCE)
         window = self.target
         self._own_significance = (
-            chosen and window is not None and bool(fit_of(item.stack)) and fit_of(item.stack) == fit_of(window.stack)
+            chosen and window is not None and calculation_of(item.stack) == calculation_of(window.stack)
         )
         with signals_blocked(self.spin_threshold):
             if chosen:
@@ -852,7 +853,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         values = np.asarray(item.stack.data)
         with np.errstate(invalid="ignore"):
             low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
-        span = float(high) - float(low)
+            if np.isinf(low) or np.isinf(high):  # an infinite value never counts
+                values = np.where(np.isfinite(values), values, np.nan)
+                low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
+        span = float(high) - float(low) or abs(float(high))
         if not np.isfinite(span) or span <= 0.0:
             return
         step = 10.0 ** np.floor(np.log10(span / 100.0))
@@ -955,23 +959,40 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         whole number of bins goes round (90° in bins of 20°: 22.5°)."""
         self.spin_bin.setValue(self.period / bins_round(self.period, self.spin_bin.value()))
 
-    def _significance_of(self, stack):
-        """The significance of the XMLD fit whose map ``stack`` is, or None."""
-        fit = fit_of(stack)
-        return next((
-            item for item in self._image_items()
-            if fit and fit_of(item.stack) == fit
-            and item.stack.data_array.attrs.get("quantity") == SIGNIFICANCE
-        ), None)
+    def _significance_for(self, item) -> tuple[object | None, str]:
+        """The significance that picks the pixels of ``item``, a map of an XMLD
+        fit, and "": the one chosen while it is of that fit, else the one that
+        belongs to ``item``; or None and why there is none."""
+        chosen = self._item_for(self._only_chosen)
+        fits = (
+            chosen is not None and chosen.stack is not None and chosen.stack.shape2d == item.stack.shape2d
+            and calculation_of(chosen.stack) == calculation_of(item.stack)
+        )
+        if fits and maps_lie_alike(item.stack, chosen.stack) is not False:
+            return chosen, ""
+        found, why = partner_of(item, SIGNIFICANCE, self._image_items())
+        return (chosen, "") if found is None and fits else (found, why)  # (that it lies turned is said)
+
+    def _takes_own_significance(self, item) -> bool:
+        """Whether ``item`` is counted by the significance of its own fit."""
+        return (
+            self._own_significance and item is not None and item.stack is not None
+            and item.item_id != self._only_chosen and bool(calculation_of(item.stack))
+        )
+
+    def _only_where_id(self) -> str | None:
+        """The dataset to choose for the image in front; None for none."""
+        target = self._target_item()
+        if not self._takes_own_significance(target):
+            return self._only_chosen
+        found = self._significance_for(target)[0]
+        return None if found is None else found.item_id
 
     def _fill_only_where(self) -> None:
         """The maps that can pick pixels: same size as the image, one layer
         or as many layers as it has."""
-        current = self._only_chosen
         window = self.target
-        if self._own_significance and window is not None:
-            own = self._significance_of(window.stack)
-            current = self._only_chosen = own.item_id if own is not None else current
+        current = self._only_where_id()
         candidates = []
         if window is not None and window.viewer.current_image is not None:
             shape = tuple(window.viewer.current_image.shape)
@@ -1002,8 +1023,11 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             self.cmb_only.addItem("All pixels", "")
             for item, name in zip(candidates, names):
                 self.cmb_only.addItem(name, item.item_id)
-            index = self.cmb_only.findData(current)
-            self.cmb_only.setCurrentIndex(max(0, index))
+            index = -1 if current is None else self.cmb_only.findData(current)
+            # Without the fit's own none is chosen (_only_where_item says why);
+            # without another map all pixels count (_only_where_note says so).
+            own = self._takes_own_significance(self._target_item())
+            self.cmb_only.setCurrentIndex(index if own else max(0, index))
         self._update_option_visibility()
 
     # -------------------------------------------------------------- counting
@@ -1042,36 +1066,62 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self.lbl_error.setVisible(bool(text))
 
     def _only_where_item(self, counted=None):
-        """The dataset whose values pick the pixels (None: all count);
-        ``counted``: the dataset of a series they are picked for."""
+        """The dataset whose values pick the pixels (None: all count) of the
+        map shown, or of ``counted``, a dataset of a series."""
         item_id = str(self.cmb_only.currentData() or "")
+        if self.cmb_only.currentIndex() < 0:
+            item_id = self._only_chosen
         if not item_id:
             return None
+        counted = self._target_item() if counted is None else counted
+        if self._takes_own_significance(counted):
+            item, why = self._significance_for(counted)
+            if item is None:
+                raise LookupError({
+                    "none": f"{counted.name} has no map of its significance: fit its stack again, "
+                            "or choose another map for Only where.",
+                    "size": f"The significance of {counted.name} has more or fewer pixels: crop or bin both "
+                            "alike, or choose another map for Only where.",
+                    "turned": f"The significance of {counted.name} lies turned against it: turn or flip both "
+                              "alike, or choose another map for Only where.",
+                    "several": f"{counted.name} has more than one map of its significance: choose one for Only where.",
+                }[why])
+            return item
         item = self._item_for(item_id)
         if item is None or item.stack is None:
             raise LookupError("The map for Only where is no longer in the experiment.")
-        if self._own_significance and counted is not None and fit_of(counted.stack) not in ("", fit_of(item.stack)):
-            item = self._significance_of(counted.stack)
-            if item is None:
-                raise LookupError(
-                    f"{counted.name} has no map of its significance: fit its stack again, "
-                    "or choose another map for Only where."
-                )
         return item
 
-    def _turned_note(self, stack, counted=None) -> str:
-        """That the map for Only where lies turned against ``stack``, whose
-        pixels it picks, by their histories; "" when it does not, or when
-        that is not known. (No refusal: an image turned outside athina, as
-        the user said in the fit's dialog, has a history that is wrong.)"""
+    def _only_where_note(self, stack, counted=None) -> str:
+        """That the map chosen for Only where cannot pick pixels of the image
+        in front, so that all count; or that it lies turned against ``stack``,
+        by their histories. "" when neither is so, or not known. (No refusal:
+        an image turned outside athina, as the user said in the fit's dialog,
+        has a history that is wrong.)"""
         item = self._only_where_item(counted)
-        if item is None or maps_lie_alike(stack, item.stack) is not False:
+        if item is None:
+            if not self._only_chosen or counted is not None:
+                return ""
+            chosen = self._item_for(self._only_chosen)
+            if chosen is None or chosen.stack is None:
+                return "The map for Only where is no longer in the experiment: all pixels count."
+            if chosen is self._target_item():
+                return f"{chosen.name} does not pick its own pixels: all count."
+            return f"{chosen.name} has other pixels or layers than this image: all pixels count."
+        if maps_lie_alike(stack, item.stack) is not False:
             return ""
         image = "this image" if counted is None else counted.name
         return (
             f"⚠ {item.name} lies turned against {image}, by their histories: "
             "Only where picks the wrong pixels. Turn or flip both alike."
         )
+
+    def _layers_note(self, stack, name: str, counted=None) -> str:
+        """That the map for Only where has its layers at other places than
+        ``stack``, or in units that do not pair them."""
+        item = self._only_where_item(counted)
+        apart = "" if item is None else layers_apart(stack, item.stack, (name, item.name))
+        return f"⚠ Only where: {apart}." if apart else ""
 
     def _pixel_mask(self, window, shape, layer: int, counted=None):
         """Which pixels count on one layer of the image (None: all), and a
@@ -1149,14 +1199,17 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         on_image = np.abs(np.mod(there + half, 2.0 * half) - half) <= 0.5 * histogram.bin_width + 1e-6
         return np.where(on_image[:, np.newaxis], colors(first), colors(histogram))
 
-    def _dataset_unit(self, item) -> str:
-        """The unit of ``item``'s angles: the one its units name, else the
-        window's. Units as the active map's are read as that map is, also
-        where Angles in was changed by hand."""
+    def _dataset_unit(self, item, image) -> str:
+        """The unit of ``item``'s angles (``image``: those counted): the one
+        its units name, else the window's. Units as the active map's are read
+        as that map is, also where Angles in was changed by hand. Beside a
+        phase, in the unit its window shows, a map without units is read by its values."""
         units, shown = (
             str(entry.stack.data_array.attrs.get("units", "") or "").strip().casefold()
             for entry in (item, self._target_item())
         )
+        if self.target.complex_view == "phase":
+            return guess_angle_unit(image, units)
         if units == shown or units not in DEGREE_UNITS | RADIAN_UNITS:
             return self.unit
         named = guess_angle_unit([], units)
@@ -1182,6 +1235,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self._timer.stop()
         self._show_error("")
         self._follow_directions()
+        if self.cmb_only.currentIndex() < 0 or (
+            self._own_significance and self.cmb_only.currentData() != self._only_where_id()
+        ):
+            self._fill_only_where()  # the map's own significance may be there by now, or be another
         labels = self._labels()
         window = self.target
         item = self._target_item()
@@ -1214,8 +1271,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             self._show_error(str(exc))
             return
         self.histogram = histogram
-        if note := self._turned_note(stack):  # else what is said of the labels stays
-            self._show_error(note)
+        if notes := list(filter(None, (self._only_where_note(stack), self._layers_note(stack, item.name)))):
+            self._show_error("\n".join(notes))  # else what is said of the labels stays
         where = " inside the ROI" if self.cmb_pixels.currentData() == "roi" else ""
         self.lbl_count.setText(f"{histogram.total:,} pixels counted{where}")
         self.canvas.draw(
@@ -1328,6 +1385,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
 
     def show_layer_series(self) -> None:
         """One rose per layer of the active image, on one scale."""
+        self._finish_refresh()  # a change made just before now: the unit, say
         window = self.target
         item = self._target_item()
         if window is None or item is None:
@@ -1366,6 +1424,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         """One rose per dataset selected in the Data Browser (the layers
         that their windows show), counted as the window counts, each in its
         own unit, on one scale."""
+        self._finish_refresh()
         window = self.target
         selected = [item for item in self._selected_items() if item.stack is not None]
         items = [item for item in selected if not item.is_4d]
@@ -1396,7 +1455,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 f"{MAX_SERIES_ROSES} roses.",
             )
             return
-        entries, turned = [], []
+        entries, turned, apart = [], [], []
         try:
             for item, name in zip(items, self._list_names(items)):
                 # In the window's rows and columns: the ROI and the Only
@@ -1404,17 +1463,21 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 # from high y to low was counted in other pixels.
                 layer = self._layer_shown(item)
                 image = np.asarray(item.stack.along(window.stack).data[layer])
-                unit = self._dataset_unit(item)
                 if complex_data.is_complex(image):
                     if not window.is_complex:  # it shows no part to take
                         raise LookupError(complex_data.REAL_ONLY_MESSAGE.format(name=item.name))
                     image, unit = self._part_shown(image, window), self.unit
+                else:
+                    unit = self._dataset_unit(item, image)
                 entries.append((name, self.count(image, window, layer, unit, item)))
-                turned.append(self._turned_note(item.stack, item))
+                turned.append(self._only_where_note(item.stack, item))
+                apart.append(self._layers_note(item.stack, name, item))
             shown = self.count(window.viewer.current_image, window, int(window.current_index))
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))
             return
+        if any(apart):
+            self._show_error("\n".join(filter(None, apart)))
         if any(turned):
             QMessageBox.information(self, "Angle histogram series", "\n\n".join(filter(None, turned)))
         self._open_series(

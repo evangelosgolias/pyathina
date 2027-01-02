@@ -12,7 +12,8 @@ import cv2
 import numpy as np
 from scipy.ndimage import label, map_coordinates, shift as nd_shift
 
-from pyathina.models import NO_DIRECTION, PIXEL_ROUNDING, free_memory
+from pyathina.complex_data import no_value, working_dtype
+from pyathina.models import NO_DIRECTION, PIXEL_ROUNDING, LineSamples, free_memory
 from pyathina.resampling import _GAP_WEIGHT, nearest_fill, resample_with_gaps
 from pyathina.shift_measurement import (
     SMALLEST_REGION,
@@ -1072,6 +1073,17 @@ def in_decimals(data: np.ndarray) -> np.ndarray:
     return data.astype(np.result_type(data.dtype, np.float32)) if data.dtype.kind in "iu" else data
 
 
+def _copied_by_whole_pixels(image: np.ndarray, shift_yx) -> np.ndarray:
+    """``image`` moved by whole pixels; what comes in at an edge is the pixel
+    there. Values are copied, never calculated: counts above 2^53 stay what
+    they are, and a pixel without a value is missing where it lands alone."""
+    places = [
+        np.clip(np.arange(size) - int(np.clip(by, -size, size)), 0, size - 1)
+        for size, by in zip(image.shape, shift_yx)
+    ]
+    return image[np.ix_(*places)]
+
+
 def apply_shift(
     image: np.ndarray,
     shift_yx: Tuple[float, float],
@@ -1083,7 +1095,13 @@ def apply_shift(
     without a value (NaN) stay a local gap: a cubic spline used to spread
     one NaN over the whole image, and a linear one to the pixels beside it
     even for a shift of whole pixels. Complex values: their real and
-    imaginary parts are moved (``cval`` fills the real part)."""
+    imaginary parts are moved (``cval`` fills the real part). Order 0 moves
+    by whole pixels (:func:`nearest_pixel_shift`), and those are copied
+    whatever the order."""
+    if mode == "nearest":
+        whole = nearest_pixel_shift(shift_yx)
+        if not int(order) or np.array_equal(whole, shift_yx):
+            return _copied_by_whole_pixels(np.asarray(image), whole)
     if np.iscomplexobj(image):
         values = np.asarray(image)
         real = apply_shift(values.real, shift_yx, order=order, mode=mode, cval=cval)
@@ -1517,6 +1535,10 @@ def apply_warp(
     matrix · position), interpolated linearly; with ``order`` 0 each pixel
     takes the value of the nearest one."""
     image_np = np.asarray(image)
+    if mode == "nearest" and only_moves(warp_matrix):
+        shift = _shift_from_transform(warp_matrix)
+        if np.array_equal(shift, np.round(shift)):
+            return _copied_by_whole_pixels(image_np, shift)
     if np.iscomplexobj(image_np):
         # The real and imaginary parts (OpenCV takes real images only).
         result = np.empty(image_np.shape, dtype=image_np.dtype)
@@ -1701,7 +1723,35 @@ def _shift_from_transform(transform: np.ndarray) -> np.ndarray:
     return np.array([-matrix[1, 2], -matrix[0, 2]], dtype=np.float64)
 
 
+def only_moves(transform: np.ndarray) -> bool:
+    """Whether a matrix of :func:`apply_warp` turns, scales and skews nothing."""
+    matrix = np.asarray(transform)
+    return np.array_equal(matrix[:2, :2], np.eye(2)) and (len(matrix) < 3 or np.array_equal(matrix[2], (0.0, 0.0, 1.0)))
+
+
 # ------------------------------------------------------------ whole pixels
+def nearest_pixel_shift(shift_yx) -> np.ndarray:
+    """The whole pixels that ``shift_yx`` moves an image by when each pixel
+    takes the value of the nearest one (order 0). Of two as near, the one
+    that scipy and OpenCV take."""
+    return np.ceil(np.asarray(shift_yx, dtype=np.float64) - 0.5) + 0.0
+
+
+def nearest_pixel_corrections(shifts_yx, transforms, layers: Optional[Sequence[bool]] = None) -> tuple[np.ndarray, np.ndarray]:
+    """The shifts and matrices that layers are really moved by when each pixel
+    takes the nearest one's value: whole pixels. They are what Apply saved has
+    to repeat; the parts of a pixel that did nothing here would add up with
+    those of the next correction. A layer that is turned, scaled or skewed
+    keeps its matrix, and so do those not of the ``layers`` (None: all are)."""
+    shifts = np.array(shifts_yx, dtype=np.float64).reshape(-1, 2)
+    matrices = np.array(transforms)
+    for index, matrix in enumerate(matrices):
+        if only_moves(matrix) and (layers is None or layers[index]):
+            shifts[index] = nearest_pixel_shift(shifts[index])
+            matrices[index] = translation_transform_from_shift(shifts[index])
+    return shifts, matrices
+
+
 def round_to_whole_pixels(shifts_yx) -> np.ndarray:
     """Shifts rounded to the nearest whole pixel, halves away from zero (as
     manual drift rounds): what drift correction's Whole pixels moves layers
@@ -1746,17 +1796,18 @@ def whole_pixel_alignment(
 
 def nearest_pixel_alignment(
     stack: np.ndarray,
+    shifts_yx,
     transforms,
     *,
     mode: str = "nearest",
     cval: float = 0.0,
 ) -> np.ndarray:
-    """``stack`` with each layer moved by its matrix, every pixel taking the
-    value of the nearest one: between the angles 179° and -179° lies 180°,
-    not the 0° that their numbers give."""
+    """``stack`` with each layer moved by its shift, or by its matrix where
+    that turns it, every pixel taking the value of the nearest one: between the
+    angles 179° and -179° lies 180°, not the 0° that their numbers give."""
     values = np.asarray(stack)
     aligned = np.empty_like(values)
-    for index, matrix in enumerate(transforms):
+    for index, matrix in enumerate(nearest_pixel_corrections(shifts_yx, transforms)[1]):
         aligned[index] = apply_warp(values[index], matrix, mode=mode, cval=cval, order=0)
     return aligned
 
@@ -2830,16 +2881,21 @@ def line_profile_from_image(
     end_xy: tuple[float, float],
     width_px: int = 1,
     interpolation_order: int = 1,
-    samples: tuple[np.ndarray, np.ndarray] | None = None,
+    samples: LineSamples | None = None,
     period: float | None = None,
+    falling: tuple[bool, bool] = (False, False),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Sample a line profile from an image, optionally averaged across a perpendicular width.
 
-    ``samples`` (x, y) says where along the line, in pixels, when that is not
-    evenly (an uneven axis, see ImageStack.line_samples_px). ``period`` is
-    that of a map of angles (image_operations.angle_period): its samples take
-    the nearest pixel's angle, as resampling it does, and the width their
-    circular mean, since 179° and -179° are 2° apart.
+    ``samples`` says where along the line, in pixels, when that is not evenly
+    (an uneven axis, see ImageStack.line_samples_px). ``period`` is that of a
+    map of angles (image_operations.angle_period): its samples take the
+    nearest pixel's angle, as resampling it does, and the width their circular
+    mean, since 179° and -179° are 2° apart. Halfway between two pixels that
+    is the one at the greater coordinate, so that an image stored from high to
+    low (``falling``: x, y) gives the same profile.
+
+    A complex pixel has a value when both its parts have one.
     """
     arr = np.asarray(image)
     if arr.ndim != 2:
@@ -2863,6 +2919,14 @@ def line_profile_from_image(
     ys = np.linspace(y0, y1, n_samples, dtype=np.float64)
 
     rows, cols = arr.shape
+    dtype = working_dtype(arr.dtype)
+    missing = no_value(dtype)
+    order = int(interpolation_order) if period is None else 0
+
+    def nearest(places, falls: bool):
+        """The pixels nearest to ``places``. (Up to rounding: a line drawn
+        from its other end took the other of two.)"""
+        return np.ceil(places - 0.5 - PIXEL_ROUNDING) if falls else np.floor(places + 0.5 + PIXEL_ROUNDING)
 
     def on_image(x, y):
         # The image covers its pixels, which reach half a pixel past the
@@ -2873,22 +2937,21 @@ def line_profile_from_image(
     if length <= 1e-12:
         distances = np.zeros(n_samples, dtype=np.float64)
         if on_image(x0, y0):
-            xi = min(max(int(np.floor(x0 + 0.5)), 0), cols - 1)
-            yi = min(max(int(np.floor(y0 + 0.5)), 0), rows - 1)
-            value = float(arr[yi, xi])
+            xi = min(max(int(nearest(x0, falling[0])), 0), cols - 1)
+            yi = min(max(int(nearest(y0, falling[1])), 0), rows - 1)
+            value = arr[yi, xi] if np.isfinite(arr[yi, xi]) else missing
         else:
-            value = np.nan
-        profile = np.full(n_samples, value, dtype=np.float64)
+            value = missing
+        profile = np.full(n_samples, value, dtype=dtype)
         return distances, profile
 
+    distances = np.linspace(0.0, length, n_samples, dtype=np.float64)
+    perp_x, perp_y = np.full(n_samples, -dy / length), np.full(n_samples, dx / length)
     if samples is not None:
-        xs, ys = samples
+        xs, ys, perp_x, perp_y, distances = samples
         n_samples = xs.size
 
-    perp_x = -dy / length
-    perp_y = dx / length
     offsets = np.linspace(-(width_px - 1) / 2.0, (width_px - 1) / 2.0, width_px, dtype=np.float64)
-    order = int(interpolation_order) if period is None else 0
 
     def around(places: np.ndarray, size: int) -> slice:
         """The rows or columns that samples at ``places`` read."""
@@ -2900,7 +2963,7 @@ def line_profile_from_image(
     # a pixel without a value, is no data and is left out of the mean across
     # the width. Zeros used to be averaged in, which lowered a band along an
     # edge and the ends of a line drawn to it.
-    total = np.zeros(n_samples, dtype=np.float64)
+    total = np.zeros(n_samples, dtype=dtype)
     count = np.zeros(n_samples, dtype=np.float64)
     lines = np.full((width_px, n_samples), np.nan) if period is not None and width_px > 1 else None
     # A piece of the line at a time, from the part of the image around it: to
@@ -2909,16 +2972,18 @@ def line_profile_from_image(
     piece = 256 if order <= 1 else n_samples
     for start in range(0, n_samples, piece):
         here = slice(start, start + piece)
-        x_coords = xs[here] + perp_x * offsets[:, None]
-        y_coords = ys[here] + perp_y * offsets[:, None]
+        x_coords = xs[here] + perp_x[here] * offsets[:, None]
+        y_coords = ys[here] + perp_y[here] * offsets[:, None]
         inside = on_image(x_coords, y_coords)
         if not inside.any():
             continue
+        if order == 0:
+            x_coords, y_coords = nearest(x_coords, falling[0]), nearest(y_coords, falling[1])
         if order <= 1:
             across, up = around(x_coords, cols), around(y_coords, rows)
         else:
             across, up = slice(0, cols), slice(0, rows)
-        part = np.asarray(arr[up, across], dtype=np.float64)
+        part = np.asarray(arr[up, across], dtype=dtype)
         places = [y_coords - up.start, x_coords - across.start]
         # Pixels without a value (NaN), replaced to interpolate: NaN at weight
         # 0 is NaN, so one made the samples on the pixels beside it empty too.
@@ -2934,12 +2999,9 @@ def line_profile_from_image(
             lines[:, here] = np.where(inside, values, np.nan)
 
     with np.errstate(invalid="ignore", divide="ignore"):
-        profile = np.where(count > 0, total / np.maximum(count, 1.0), np.nan)
+        profile = np.where(count > 0, total / np.maximum(count, 1.0), missing)
     if lines is not None:
         profile = _mean_angle(lines, period)
-    distances = np.linspace(0.0, length, n_samples, dtype=np.float64)
-    if samples is not None:
-        distances[1:] = np.cumsum(np.hypot(np.diff(xs), np.diff(ys)))
     return distances, profile
 
 
@@ -2949,11 +3011,12 @@ def line_slice_from_stack(
     end_xy: tuple[float, float],
     width_px: int = 1,
     interpolation_order: int = 1,
-    samples: tuple[np.ndarray, np.ndarray] | None = None,
+    samples: LineSamples | None = None,
     period: float | None = None,
+    falling: tuple[bool, bool] = (False, False),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return a z-slice image sampled along a line for every layer in the stack
-    (``samples`` and ``period`` as for line_profile_from_image).
+    (the arguments as for line_profile_from_image).
 
     Returns
     -------
@@ -2966,28 +3029,13 @@ def line_slice_from_stack(
     if arr.ndim != 3:
         raise ValueError("stack must have shape (n_images, ny, nx)")
 
-    distance_px, first_profile = line_profile_from_image(
-        arr[0],
-        start_xy,
-        end_xy,
-        width_px=width_px,
-        interpolation_order=interpolation_order,
-        samples=samples,
-        period=period,
+    how = dict(
+        width_px=width_px, interpolation_order=interpolation_order, samples=samples, period=period, falling=falling
     )
-
-    slice_image = np.empty((arr.shape[0], first_profile.size), dtype=np.float64)
+    distance_px, first_profile = line_profile_from_image(arr[0], start_xy, end_xy, **how)
+    slice_image = np.empty((arr.shape[0], first_profile.size), dtype=first_profile.dtype)
     slice_image[0] = first_profile
     for i in range(1, arr.shape[0]):
-        _, profile = line_profile_from_image(
-            arr[i],
-            start_xy,
-            end_xy,
-            width_px=width_px,
-            interpolation_order=interpolation_order,
-            samples=samples,
-            period=period,
-        )
-        slice_image[i] = profile
+        slice_image[i] = line_profile_from_image(arr[i], start_xy, end_xy, **how)[1]
 
     return distance_px, slice_image

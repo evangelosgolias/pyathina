@@ -250,6 +250,18 @@ class StandingStillTests(unittest.TestCase):
         np.testing.assert_allclose(places @ matrix[:2, :2].T + matrix[:2, 2], wanted, atol=0.4)
 
 
+class OntoAnotherImageTests(unittest.TestCase):
+    def test_images_that_are_0_in_most_pixels(self) -> None:
+        # Their middle value was divided by: the correction ended in an error of the program.
+        pattern = 2.0 * (gaussian_filter(np.random.default_rng(42).normal(size=(128, 128)), 4) > 0)
+        onto = apply_shift(pattern, (0.4, 1.4), order=1)
+        for above in (0.0, 1.0):
+            for image, reference, sign in ((pattern + above, onto, 1), (onto, pattern + above, -1)):
+                with self.subTest(above=above, sign=sign):
+                    done = drift.corrected(ImageStack(image[None]), reference=ImageStack(reference[None]))
+                    np.testing.assert_allclose(done.shifts, [[0.4 * sign, 1.4 * sign]], atol=0.05)
+
+
 class CountsTests(unittest.TestCase):
     def test_images_of_few_counts_keep_their_intensity(self) -> None:
         # Between two whole numbers the result was rounded to one of them.

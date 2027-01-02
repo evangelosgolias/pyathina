@@ -21,7 +21,6 @@ import numpy as np
 
 from pyathina.energy_calibration import energy_axis_kind
 from pyathina.formatting import no_unit
-from pyathina.hdf5_parallel import unwritten_images
 from pyathina.hdf5_reading import (
     decode_h5_value,
     h5_attribute,
@@ -101,8 +100,8 @@ class Contents:
     names as the default. ``others``: signals inside an instrument, a fit ….
     ``first_places``: where the arrays of the first lie (h5_place), whatever
     their path. ``images``: the paths of the other two- to four-dimensional
-    datasets. Each array once. ``names``: what a dataset of a signal is called,
-    by its path.
+    datasets. Each array once, or once for each of its calibrations.
+    ``names``: what a dataset of a signal is called, by its path.
     ``missing``: files that are linked and not there. ``left_out``: the signals
     athina has no dataset for, each (path, reason)."""
 
@@ -191,7 +190,7 @@ class Contents:
         shown += [path for path in self._plots.values() if self._outer(path)]
         shown.sort(key=lambda path: _natural_key(self._entries[path]))
         shown = list(dict.fromkeys(filter(None, [self._default(""), *shown])))
-        seen: set[tuple[str, int]] = set()
+        seen: dict[tuple[str, int], list[Signal]] = defaultdict(list)
 
         def signals_of(groups) -> list[Signal]:
             found = [signal for path in groups for signal in self._signals_in(path, seen)]
@@ -205,7 +204,7 @@ class Contents:
         first = [signal for signal in first if signal not in others]
         return (first, others) if first else (others, [])
 
-    def _signals_in(self, path: str, seen: set[tuple[str, int]]) -> list[Signal]:
+    def _signals_in(self, path: str, seen: dict[tuple[str, int], list[Signal]]) -> list[Signal]:
         group = h5_get(self.h5, path)
         main = self._signal_name(path, group)
         if main is None:
@@ -218,10 +217,12 @@ class Contents:
         found = []
         for name in dict.fromkeys(fields):
             dataset = h5_get(group, name)
-            if not is_numeric_dataset(dataset) or dataset.size < 2 or h5_place(dataset) in seen:
+            if not is_numeric_dataset(dataset) or dataset.size < 2:
                 continue
-            seen.add(h5_place(dataset))
-            signal = self._signal(path, name, dataset)
+            signal, same = self._signal(path, name, dataset), seen[h5_place(dataset)]
+            if any(self._says_no_more(signal, other) for other in same):
+                continue
+            same.append(signal)
             if len(signal.dimensions) > 4:
                 self.left_out.append((signal.path, f"it has {len(signal.dimensions)} dimensions"))
             elif signal.is_curve and len(_names_in(h5_attribute(group, "axes"))) > dataset.ndim:
@@ -229,6 +230,23 @@ class Contents:
             else:
                 found.append(signal)
         return found
+
+    def _says_no_more(self, signal: Signal, other: Signal) -> bool:
+        """Of two signals with one array, in two groups: whether the first says
+        nothing that the other does not. The same counts over the kinetic and
+        over the binding energy are two spectra."""
+        if signal.is_errors != other.is_errors or self._factors(signal) != self._factors(other):
+            return False
+        return len(signal.dimensions) > 4 or all(
+            "values" not in axis
+            or "values" in known and axis["units"] == known["units"]
+            and np.array_equal(axis["values"], known["values"], equal_nan=True)
+            for axis, known in zip(self.axes(signal), self.axes(other))
+        )
+
+    def _factors(self, signal: Signal) -> tuple[list[float], str]:
+        apply, unscaled = scaling(h5_get(self.h5, signal.group), signal.field)
+        return [] if apply is None else apply(np.array([0.0, 1.0])).tolist(), unscaled
 
     def _signal(self, path: str, name: str, dataset: h5py.Dataset) -> Signal:
         colors = (
@@ -422,6 +440,8 @@ class Contents:
         cannot be had. ``unsure``: why it could be another axis. Empty for a
         dimension the file has no axis of."""
         fields, unclear = self._placed_axes(signal)
+        group = h5_get(self.h5, signal.group)
+        apart = self._apart_from_errors(signal)
         unplaced = ", ".join(name for name in self._named_axes(signal) if name not in (".", *fields))
         without = {"problem": f"no clear place for {unplaced}"} if unplaced else {}
         axes = []
@@ -429,10 +449,36 @@ class Contents:
             if not fields[index]:
                 axes.append({"problem": unclear[index]} if index in unclear else dict(without))
                 continue
-            axes.append(self._axis(signal.group, fields[index], signal.shape[index]))
-            if index in unclear and "values" in axes[-1]:
-                axes[-1]["unsure"] = unclear[index]
+            size, why = signal.shape[index], unclear.get(index, "")
+            if index in apart and getattr(h5_get(group, fields[index]), "size", 0) != size:
+                # The longer of the two has all the points. By its own length the one
+                # behind took the energies of the points for the edges of bins.
+                size, said = apart[index]
+                why = why or said
+            axis = self._axis(signal.group, fields[index], size)
+            if "values" in axis:
+                axis["values"] = axis["values"][: signal.shape[index]]
+                if why:
+                    axis["unsure"] = why
+            axes.append(axis)
         return axes
+
+    def _apart_from_errors(self, signal: Signal) -> dict[int, tuple[int, str]]:
+        """Where a signal and its errors have not as many values, as of a scan that was
+        stopped between the two: by dimension the larger number, and what to say."""
+        group = h5_get(self.h5, signal.group)
+        main = signal.field.removesuffix("errors").removesuffix("_") or self._signal_name(signal.group, group)
+        errors = signal.field if signal.is_errors else f"{main}_errors"
+        if errors not in group and main == self._signal_name(signal.group, group):
+            errors = "errors"
+        shapes = [field.shape for name in (main, errors) if is_numeric_dataset(field := h5_get(group, name or ""))]
+        # (One error alone is that of all the values.)
+        if len(shapes) < 2 or len(shapes[0]) != len(shapes[1]) or np.prod(shapes[1]) == 1:
+            return {}
+        return {
+            index: (max(sizes), f"{main} has {sizes[0]} values and {errors} {sizes[1]}, both are taken from the first on")
+            for index, sizes in enumerate(zip(*shapes)) if sizes[0] != sizes[1]
+        }
 
     def _axis(self, path: str, name: str, size: int) -> dict[str, Any]:
         group = h5_get(self.h5, path)
@@ -445,14 +491,15 @@ class Contents:
         if field.size not in (size, size + 1) or not h5_is_list(field):
             return {"problem": f"{path} does not give {size} values"}
         try:
-            values = scaled(group, name, h5_list(field, np.float64))
-            unwritten = unwritten_images(field, 0)
+            values, there = h5_list(field, np.float64)
         except ValueError as exc:
             return {"problem": f"{path}: {exc}"}
-        if unwritten is not None:  # HDF5 gives zeros for them
-            if unwritten.all():
-                return {"problem": f"{path} was never written"}
-            values = np.where(unwritten.ravel(), np.nan, values)
+        if not there.any():
+            return {"problem": f"{path} was never written"}
+        scale, unscaled = scaling(group, name)
+        if unscaled:
+            return {"problem": f"{path}: {unscaled}"}
+        values = np.where(there, values if scale is None else scale(values), np.nan)
         if values.size == size + 1:  # the edges of the bins
             values = (values[:-1] + values[1:]) / 2
         units = athina_unit(h5_units(field))
@@ -516,18 +563,26 @@ class Contents:
             around.append(self._groups_inside(own, whole=True))
         for inside in around:
             if name == "Photon Energy":
-                beams = inside.get("NXbeam", [])
                 # Not the light that pumps; and the monochromator is not that of a laser beside it.
-                others = "pump|laser" if inside.get("NXmonochromator") else "pump"
-                beams = [beam for beam in beams if not re.search(others, beam.rsplit("/", 1)[-1].casefold())]
+                monos = [one for one in inside.get("NXmonochromator", []) if not _is_of("pump", self._names_around(one))]
+                others = "pump|laser" if monos else "pump"
+                beams = [beam for beam in inside.get("NXbeam", []) if not _is_of(others, self._names_around(beam))]
                 probe = [beam for beam in beams if beam.endswith("/beam_probe")]
                 yield [f"{beam}/incident_energy" for beam in probe or (beams if len(beams) == 1 else [])]
-                yield [f"{one}/energy" for one in inside.get("NXmonochromator", [])]
+                yield [f"{one}/energy" for one in monos]
             elif name == "Work Function":
                 yield [f"{one}/work_function" for kind in _ANALYSER_CLASSES for one in inside.get(kind, [])]
             else:
                 places = sorted(inside.get(f"NX{name}", []), key=lambda one: one.count("/"))
                 yield [f"{one}/name" for one in places if one.count("/") == places[0].count("/")]
+
+    def _names_around(self, path: str) -> list[str]:
+        """The name of a group and of those around it, up to its NXentry or NXsubentry."""
+        names = []
+        while path and self._classes.get(path) not in _ENTRY_CLASSES:
+            names.append(path.rsplit("/", 1)[-1].casefold())
+            path = _parent(path)
+        return names
 
     def _groups_inside(self, entry: str, whole: bool = False) -> dict[str, list[str]]:
         """The groups of an NXentry or NXsubentry by their class, those of the
@@ -562,8 +617,16 @@ class Contents:
             return None  # a number without its unit is no energy
         if energy and field.size > 1 and isinstance(h5_get(self.h5, f"{path}_weights"), h5py.Dataset):
             return None  # the lines of one source, not one energy for each layer
-        value = decode_h5_value(field[()].ravel() if field.ndim else field[()])
-        if isinstance(value, list) and len(value) == 1:
+        try:
+            values, there = h5_list(field, field.dtype)
+        except ValueError:
+            return None  # in a file that is not there
+        if not there.any():
+            return None
+        if energy and not there.all():
+            values = np.where(there, values, np.nan)
+        value = decode_h5_value(values)
+        if len(value) == 1:
             value = value[0]
         return {"path": path, "value": value, "units": units}
 
@@ -573,30 +636,37 @@ class Contents:
 
 
 # ------------------------------------------------------------ one field
-def scaling(group: h5py.Group, name: str) -> Callable[[np.ndarray], np.ndarray] | None:
+def scaling(group: h5py.Group, name: str) -> tuple[Callable[[np.ndarray], np.ndarray] | None, str]:
     """What makes the values of a field those of NXdata, with its NAME_offset
     and NAME_scaling_factor: (value + offset) * scaling_factor; None where it
     has neither. In double precision, whatever comes in: 100000001 -
-    100000000 was 0 in single."""
-    fields = (h5_get(group, f"{name}_{what}") for what in ("offset", "scaling_factor"))
-    offset, factor = (
-        float(np.ravel(field[()])[0]) if is_numeric_dataset(field) and field.size == 1 else None for field in fields
-    )
-    if offset is None and factor is None:
-        return None
+    100000000 was 0 in single. Then, when the file has no value for one of
+    them, why: the values cannot be had then."""
+    numbers = []
+    for what, neutral in (("offset", 0.0), ("scaling_factor", 1.0)):
+        field = h5_get(group, f"{name}_{what}")
+        if field is None and group.get(f"{name}_{what}", getlink=True) is not None:
+            return None, f"{name}_{what} is not there"
+        if not is_numeric_dataset(field) or field.size != 1:
+            numbers.append(neutral)
+            continue
+        try:
+            value, there = h5_list(field, np.float64)
+        except ValueError as exc:
+            return None, f"{name}_{what}: {exc}"
+        if not there.all():
+            return None, f"{name}_{what} was never written"
+        numbers.append(float(value[0]))
+    offset, factor = numbers
+    if (offset, factor) == (0.0, 1.0):
+        return None, ""
 
     def apply(values: np.ndarray) -> np.ndarray:
         values = np.asarray(values)
         values = values.astype(np.complex128 if values.dtype.kind == "c" else np.float64)
-        return (values + (offset or 0.0)) * (1.0 if factor is None else factor)
+        return (values + offset) * factor
 
-    return apply
-
-
-def scaled(group: h5py.Group, name: str, values: np.ndarray) -> np.ndarray:
-    """The values of a field as NXdata has them (:func:`scaling`)."""
-    apply = scaling(group, name)
-    return values if apply is None else apply(values)
+    return apply, ""
 
 
 def label_of(field: h5py.Dataset, name: str, units: str) -> str:
@@ -644,6 +714,13 @@ def _older_signals(group: h5py.Group) -> list[str]:
         if mark.isdecimal() and int(mark) > 1:
             numbers[name] = int(mark)
     return sorted(numbers, key=numbers.get)
+
+
+def _is_of(light: str, names: list[str]) -> bool:
+    """Whether a beam or a monochromator is that of a ``light`` ("pump|laser"): by its
+    own name, the first of ``names``, else by the nearest group around it that says."""
+    said = next((name for name in names if re.search(f"probe|{light}", name)), "")
+    return re.search(light, names[0]) is not None or bool(said) and "probe" not in said
 
 
 def _names_in(value: Any) -> list[str]:
@@ -705,12 +782,10 @@ def _runs_one_way(field: h5py.Dataset) -> bool | None:
     if not h5_is_list(field):
         return False
     try:
-        values, unwritten = h5_list(field, np.float64), unwritten_images(field, 0)
+        values, there = h5_list(field, np.float64)
     except (ValueError, OSError):
         return True
-    if unwritten is not None:
-        values = values[~unwritten.ravel()]
-    steps = np.diff(values[np.isfinite(values)])
+    steps = np.diff(values[there & np.isfinite(values)])
     if steps.size and not steps.any():
         return None
     return bool(np.all(steps > 0) or np.all(steps < 0))

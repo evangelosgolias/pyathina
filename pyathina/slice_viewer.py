@@ -61,7 +61,7 @@ from pyathina.image_operations import (
 )
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
-from pyathina.models import ImageStack, pixel_places, runs_one_way
+from pyathina.models import ImageStack, layers_counted, pixel_places
 from pyathina.number_boxes import being_typed
 from pyathina.settings import app_settings
 from pyathina.shortcut_cheatsheet import native_shortcut_text
@@ -71,6 +71,7 @@ from pyathina.slice_profiles import (
     averaged_range,
     axis_attrs,
     box_profile,
+    distinct_points,
     path_bands,
     path_plane,
     path_vectors,
@@ -170,7 +171,7 @@ def slice_stack(stack: ImageStack, axis: str, index: int, width: int = 1) -> Ima
             if not str(attrs.get("long_name", "") or "").strip():
                 attrs["long_name"] = axis_name(stack, old)
     if last > first:
-        return average_stack(part)
+        return average_stack(part, whole=stack)
     # Its own copy: part may look into the stack's values.
     result = part.data_array.copy(data=np.array(part.data))
     result.attrs = deepcopy(dict(part.data_array.attrs))
@@ -205,13 +206,12 @@ def counted_layers(stack: ImageStack) -> dict:
 def drawn_stack(stack: ImageStack) -> ImageStack:
     """``stack`` with the axes its views have. Layers whose z turns back (a
     field run up and down, energies in no order) or is one value count
-    there: such a z can be no axis of an image (models.runs_one_way). Its
+    there (models.layers_counted). Its
     first and last values bounded the views, with most layers beside values
     that are not theirs; of a loop that closes nothing was seen."""
-    z = stack.z_coords
-    if z.size < 2 or (runs_one_way(z) and z[0] != z[-1]):
+    if not layers_counted(stack.z_coords):
         return stack
-    numbers = xr.DataArray(np.arange(z.size, dtype=np.float64), dims=("z",), attrs={"units": "index", "long_name": "layer"})
+    numbers = xr.DataArray(np.arange(stack.n_images, dtype=np.float64), dims=("z",), attrs={"units": "index", "long_name": "layer"})
     return ImageStack.from_xarray(
         stack.data_array.assign_coords(z=numbers), name=stack.name, source_path=stack.source_path
     )
@@ -230,21 +230,26 @@ def axis_label(stack: ImageStack, axis: str) -> str:
 
 
 def _decimals(coords: np.ndarray) -> int:
-    """Decimals that tell one slice from the next."""
+    """Decimals that tell one slice from the next: a tenth of the smallest
+    step, below 0 before the decimal point. (Of steps that are not the
+    rounding of the numbers.)"""
     steps = np.abs(np.diff(coords))
-    steps = steps[np.isfinite(steps) & (steps > 0.0)]
+    largest = np.max(np.abs(coords[np.isfinite(coords)]), initial=0.0)
+    steps = steps[np.isfinite(steps) & (steps > 8.0 * np.spacing(largest))]
     if steps.size == 0:
         return 3
-    return int(np.clip(math.ceil(-math.log10(float(np.min(steps)))) + 1, 0, 9))
+    return math.ceil(-math.log10(float(np.min(steps)))) + 1
 
 
 def coordinate_text(coords: np.ndarray, index: int, unit: str = "") -> str:
     value = float(coords[int(index)])
     largest = float(np.max(np.abs(coords[np.isfinite(coords)]), initial=0.0))
+    decimals = _decimals(coords)
     if largest and not 1e-4 <= largest < 1e7:
-        text = compact_number(value, 6)
+        # As many digits as tell the slices apart (times of 1.7e9 s, 25 ms apart).
+        text = compact_number(value, max(6, math.floor(math.log10(largest)) + 1 + decimals))
     else:
-        text = f"{value:.{_decimals(coords)}f}"
+        text = f"{value:.{min(max(0, decimals), 9)}f}"  # (more show where two scans joined differ by rounding)
         if "." in text:
             text = text.rstrip("0").rstrip(".")
         text = "0" if text == "-0" else text
@@ -1637,12 +1642,12 @@ class SliceViewerWindow(QMainWindow):
         if not self.path_names or abs(len(points) - len(before)) != 1 or not before:
             return
         longer, shorter = (points, before) if len(points) > len(before) else (before, points)
-        # The place where the two lists part.
-        # (To the rounding of each axis: 1e-8 m can be the whole path, beside 700 eV.)
-        near = 1e-9 * np.max(np.abs(longer), axis=0)
-        at = next(
-            (i for i, place in enumerate(shorter) if np.any(np.abs(np.subtract(place, longer[i])) > near)), len(shorter)
-        )
+        # The point without which the longer list is the shorter one. (Each axis
+        # by its own span: 1e-8 m can be the whole path, beside 700 eV.)
+        span = np.ptp(longer, axis=0)
+        span[span == 0.0] = 1.0
+        off = [np.sum(np.abs(np.delete(longer, i, axis=0) - shorter) / span) for i in range(len(longer))]
+        at = len(off) - 1 - int(np.argmin(off[::-1]))
         names = list(self.path_names)
         if at <= len(names):
             if len(points) > len(before):
@@ -1693,17 +1698,25 @@ class SliceViewerWindow(QMainWindow):
 
     def line_result(self) -> tuple | None:
         """(cut, points, dimension, positions, plane, attrs, marks) of the
-        line or path, None without one (or with a path of no length)."""
+        line or path, None without one (or with a path of no length). Of two
+        points dragged onto each other, the first."""
         if self.line_roi is None:
             return None
         if self._line is None:
             cut = self.line_view.cut
             points = self.line_points()
+            points = [points[i] for i in distinct_points(points)]
             try:
                 self._line = (cut, points, *path_plane(self.stack, cut.axis, cut.across, cut.up, points, self.line_width()))
             except ValueError:  # every point at one place
                 return None
         return self._line
+
+    def _line_names(self) -> list[str]:
+        """The names of the points of :meth:`line_result`."""
+        points = self.line_points()
+        names = self.point_names(len(points))
+        return [names[i] for i in distinct_points(points)]
 
     def line_profile(self) -> tuple[np.ndarray, np.ndarray] | None:
         """Along the line, what its view shows: the mean of the plane's rows
@@ -1751,7 +1764,7 @@ class SliceViewerWindow(QMainWindow):
         )
         # The corners of a path on both graphs; named points label the axis.
         path = len(points) > 2 or bool(self.path_names)
-        self.panel.show_marks(marks if path else [], self.point_names(len(marks)) if self.path_names else [])
+        self.panel.show_marks(marks if path else [], self._line_names() if self.path_names else [])
 
     def area_result(self) -> tuple | None:
         """(cut, bounds, curve) of the area, None without one."""
@@ -1840,7 +1853,7 @@ class SliceViewerWindow(QMainWindow):
                 "start": list(points[0]), "end": list(points[-1]), "width_px": width,
                 "points": [list(point) for point in points],
                 "point_positions": [float(mark) for mark in marks],
-                **({"point_names": self.point_names(len(points))} if self.path_names else {}),
+                **({"point_names": self._line_names()} if self.path_names else {}),
             }
             if key == "plane":
                 return {

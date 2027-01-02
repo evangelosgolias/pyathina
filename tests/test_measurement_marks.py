@@ -103,6 +103,15 @@ class ValueTests(unittest.TestCase):
         self.assertEqual(mark_labels(mark, units)[0], "D = 5 µm")
         self.assertEqual(mark_labels({**mark, "space": "reciprocal"}, units)[0], "R = 0.2 µm⁻¹")
 
+    def test_distances_across_inverse_lengths(self) -> None:
+        # An FFT with 3 and 4 periods in 50 nm: 10 nm, in whatever units its axes are.
+        for unit, size in (("1/nm", 1.0), ("nm⁻¹", 1.0), ("nm^-1", 1.0), ("1/µm", 1000.0), ("1/Å", 0.1)):
+            units = mark_units("1/nm", unit)
+            mark = {"kind": "distance", "points": [[0.0, 0.0], [0.06, 0.08 * size]], "space": "reciprocal"}
+            self.assertEqual(mark_labels(mark, units)[0], "R = 10 nm", unit)
+        for pair in (("1/nm", "nm"), ("1/nm", "1/eV"), ("1/nm", "")):
+            self.assertIsNone(mark_units(*pair).y_factor, pair)
+
     def test_no_distance_and_no_angle_across_angles_and_energies(self) -> None:
         units = mark_units("deg", "eV")
         points = [[0.0, 90.0], [3.0, 94.0], [3.0, 90.0]]
@@ -368,6 +377,38 @@ class MarkWindowTests(MainWindowTestCase):
 
     def attrs(self):
         return self.window.experiment.get(self.item_id).stack.data_array.attrs
+
+    def test_a_calibration_that_comes_to_the_factor_one_stays(self) -> None:
+        # Of 5 µm set to 2.5: on half the scale its factor is 1, which was
+        # taken for none, and the next change of scale made it 10.
+        self.window.start_active_measurement("distance")
+        first, second, _corner = self.display.viewer.measurement_targets
+        first.setPos(1.0, 2.0)
+        second.setPos(4.0, 6.0)
+        self.display.save_measurement_mark("distance")
+        self.display.set_measurement_scale(2.5)
+        self.display.save_measurement_mark("distance")
+        for end, plain in ((5.0, 2.5), (20.0, 10.0)):
+            dialog = MagicMock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {"x": (0.0, end), "y": (0.0, end), "z": (0.0, 1.0)}, dict.fromkeys("xyz", ""), {"x": "um", "y": "um", "z": ""},
+            )
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
+                self.window.set_item_scaling(self.item_id)
+            raw, calibrated = self.attrs()[MEASUREMENT_METADATA_KEY]
+            self.assertAlmostEqual(raw["values"]["scaled_distance"], plain)
+            self.assertAlmostEqual(calibrated["values"]["scaled_distance"], 2.5)
+            self.assertEqual(calibrated["label"], "D = 2.5")  # (in no unit that is known)
+            self.assertAlmostEqual(self.display.measurement_values()["scaled_distance"], 2.5)
+        # Set to what the axes give: that takes the calibration off.
+        self.display.set_measurement_scale(10.0)
+        self.assertNotEqual(self.display.save_measurement_mark("distance")["label"], "D = 10")
+
+    def test_a_mark_of_an_older_file_is_calibrated_by_its_factor(self) -> None:
+        for factor, calibrated in ((1.0, False), (2.0, True)):
+            old = {key: value for key, value in saved_mark(scale_factor=factor).items() if key != "calibrated"}
+            self.assertIs(mark_to_drawing(old)["calibrated"], calibrated)
 
     def test_set_scale_takes_a_distance_of_nanometres_in_metres(self) -> None:
         # Its field had 8 decimals: 5 nm on axes in m came up as 1e-8, and

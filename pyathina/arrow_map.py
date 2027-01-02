@@ -51,7 +51,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.models import NO_DIRECTION
+from pyathina.models import NO_DIRECTION, _coord_edges, pixel_places
 from pyathina.number_boxes import being_typed
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_label_role
@@ -158,6 +158,10 @@ class BlockField:
     block: int
     left_out: tuple[int, int] = (0, 0)  # pixels at the right and bottom
     offset: tuple[int, int] = (0, 0)  # where the grid starts: px at the left and top
+    # Where the blocks' arrows are drawn: on their centres, but equal
+    # coordinates share their room, as the image draws them (pixel_places).
+    drawn_x: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    drawn_y: np.ndarray = field(default_factory=lambda: np.zeros(0))
     # Block borders (axis units, at pixel edges): columns + 1 and rows + 1.
     x_edges: np.ndarray = field(default_factory=lambda: np.zeros(0))
     y_edges: np.ndarray = field(default_factory=lambda: np.zeros(0))
@@ -190,20 +194,6 @@ def grid_origin(settings: ArrowMapSettings, shape) -> tuple[int, int]:
         min(max(int(settings.grid_x), 0), block - 1),
         min(max(int(settings.grid_y), 0), block - 1),
     )
-
-
-def _coordinates_at(values, positions) -> np.ndarray:
-    """Axis values at fractional pixel positions; outside the first and
-    last pixel by the step there (a pixel's edges lie half a step out)."""
-    values = np.asarray(values, dtype=np.float64)
-    positions = np.asarray(positions, dtype=np.float64)
-    result = np.interp(positions, np.arange(values.size), values)
-    if values.size >= 2:
-        low = positions < 0
-        result[low] = values[0] + positions[low] * (values[1] - values[0])
-        high = positions > values.size - 1
-        result[high] = values[-1] + (positions[high] - (values.size - 1)) * (values[-1] - values[-2])
-    return result
 
 
 def block_field(
@@ -271,32 +261,33 @@ def block_field(
     angle = np.where(angle <= -period / 2.0, angle + period, angle)
     x_values = np.arange(nx, dtype=np.float64) if x_coords is None else np.asarray(x_coords, dtype=np.float64)
     y_values = np.arange(ny, dtype=np.float64) if y_coords is None else np.asarray(y_coords, dtype=np.float64)
-    # Centres and borders as pixel positions (a border is a pixel edge).
+    # Centres as pixel positions (of an even block: between two pixels).
     centres_x = offset_x + np.arange(columns) * block + (block - 1) / 2.0
     centres_y = offset_y + np.arange(rows) * block + (block - 1) / 2.0
-    edges_x = offset_x + np.arange(columns + 1) * block - 0.5
-    edges_y = offset_y + np.arange(rows + 1) * block - 0.5
+    pixels_x, pixels_y = np.arange(nx), np.arange(ny)
     return BlockField(
         angle=angle,
         uniformity=np.clip(uniformity, 0.0, 1.0),
         weight=mean_weight,
         count=count.astype(np.int64),
-        x=_coordinates_at(x_values, centres_x),
-        y=_coordinates_at(y_values, centres_y),
+        x=np.interp(centres_x, pixels_x, x_values),
+        y=np.interp(centres_y, pixels_y, y_values),
+        drawn_x=np.interp(centres_x, pixels_x, pixel_places(x_values)),
+        drawn_y=np.interp(centres_y, pixels_y, pixel_places(y_values)),
         period=period,
         block=block,
         left_out=(nx - offset_x - columns * block, ny - offset_y - rows * block),
         offset=(offset_x, offset_y),
-        x_edges=_coordinates_at(x_values, edges_x),
-        y_edges=_coordinates_at(y_values, edges_y),
+        x_edges=_coord_edges(x_values)[offset_x::block][:columns + 1],
+        y_edges=_coord_edges(y_values)[offset_y::block][:rows + 1],
     )
 
 
 def pixel_size(x_coords, y_coords) -> float:
-    """The smaller pixel step of the two axes (axis units)."""
+    """The smaller pixel step of the two axes (axis units), as drawn."""
     steps = []
     for values in (x_coords, y_coords):
-        values = np.asarray(values, dtype=np.float64)
+        values = pixel_places(values)
         if values.size >= 2:
             step = float(np.median(np.abs(np.diff(values))))
             if np.isfinite(step) and step > 0:
@@ -385,8 +376,8 @@ def arrows_of(
     else:
         colour_index, palette = np.zeros(angle.size, dtype=np.int64), [QColor(settings.colour)]
     return Arrows(
-        x=blocks.x[columns],
-        y=blocks.y[rows],
+        x=blocks.drawn_x[columns],
+        y=blocks.drawn_y[rows],
         ux=ux,
         uy=uy,
         length=full * np.clip(factor, 0.0, 1.0),

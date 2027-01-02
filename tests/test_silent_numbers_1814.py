@@ -468,7 +468,7 @@ class Files(FolderCase):
         ):
             with self.subTest(text=text):
                 path.write_text(text, encoding="utf-8")
-                energies, values = stxm_fit.read_reference_file(path, missing=True)
+                energies, values = stxm_fit.read_reference_file(path)
                 self.assertEqual(energies.tolist(), [280.0, 285.0, 290.0, 300.0])
                 np.testing.assert_array_equal(values, [100.0, np.nan, np.nan, 90.0])
         # Nothing is missing here.
@@ -476,11 +476,10 @@ class Files(FolderCase):
                      "E,I0,\n280.5,100,\n285.5,-90,\n", "E;I0;\n280,5;100;\n285,5;-90;\n", "E\tI0\n280,5\t100\t\n285,5\t-90\t\n"):
             with self.subTest(text=text):
                 path.write_text(text, encoding="utf-8")
-                for missing in (False, True):
-                    energies, values = stxm_fit.read_reference_file(path, missing=missing)
-                    self.assertEqual((energies.tolist(), values.tolist()), ([280.5, 285.5], [100.0, -90.0]))
+                energies, values = stxm_fit.read_reference_file(path)
+                self.assertEqual((energies.tolist(), values.tolist()), ([280.5, 285.5], [100.0, -90.0]))
         path.write_text("280,100,\n285,90,\n", encoding="utf-8")
-        self.assertEqual(stxm_fit.read_reference_file(path, missing=True)[1].tolist(), [100.0, 90.0])
+        self.assertEqual(stxm_fit.read_reference_file(path)[1].tolist(), [100.0, 90.0])
 
 
 if __name__ == "__main__":

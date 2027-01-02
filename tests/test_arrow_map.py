@@ -137,6 +137,20 @@ class BlockFieldTests(unittest.TestCase):
         self.assertAlmostEqual(pixel_size(np.arange(5) * 0.02, np.arange(4) * 0.01), 0.01)
 
 
+class PlacesTests(unittest.TestCase):
+    def test_arrows_lie_on_their_pixels_where_coordinates_repeat(self) -> None:
+        """The image draws such a row pixel by pixel; the arrows and the grid
+        took the coordinates, and lay on each other."""
+        for x, block, drawn, edges in (
+            ([0, 0, 2, 2], 1, [-0.5, 0.5, 1.5, 2.5], [-1, 0, 1, 2, 3]),
+            ([0, 1, 2, 3], 2, [0.5, 2.5], [-0.5, 1.5, 3.5]),
+            ([3, 2, 1, 0], 2, [2.5, 0.5], [3.5, 1.5, -0.5]),
+        ):
+            field = block_field(np.zeros((4, 4)), period=180, block=block, x_coords=x)
+            np.testing.assert_allclose(arrows_of(field, ArrowMapSettings(block=block), pixel=1.0).x[: len(drawn)], drawn)
+            np.testing.assert_allclose(field.x_edges, edges)
+
+
 class ArrowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -262,6 +276,18 @@ class ArrowMapWindowTests(MainWindowTestCase):
             )
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_angles_in_milliradians(self) -> None:
+        # They were read as degrees, or as radians where they are small.
+        for angles in (self.phase_values, 1e-3 * self.phase_values):
+            for unit in ("mrad", "milliradians", "deg"):
+                size = 1.0 if unit == "deg" else 1000.0 * np.pi / 180.0
+                stack = ImageStack(angles[np.newaxis] * size, name="map")
+                stack.data_array.attrs["units"] = unit
+                item = self.window.experiment.get(self.window.add_stack_to_experiment(stack))
+                blocks = self.window._arrow_map_field(self.display, ArrowMapSettings(angle_item_id=item.item_id, period=360, block=4))
+                np.testing.assert_allclose(blocks.angle[0, [0, -1]], angles[0, [0, -1]], atol=1e-9)
+                self.assertEqual(self.window._arrow_map_unit_note(item, self.display), "")
 
     def open(self):
         self.window.processing.btn_arrow_map.click()

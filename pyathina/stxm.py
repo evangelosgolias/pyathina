@@ -35,6 +35,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.energy_calibration import unlike_energies
+from pyathina.formatting import no_unit
 from pyathina.models import SAME_ENERGY, ImageStack, ev_in, layers_turned_round, paired_by_values, unit_scale
 
 STXM_METADATA_KEY = "pyathina_stxm"
@@ -194,9 +195,13 @@ def energies_apart(energies, units: str, others, other_units: str, names, what: 
 def layers_apart(stack: ImageStack, other: ImageStack, names) -> str:
     """:func:`energies_apart` of the layers of two stacks as
     ImageStack.along(layers=True) puts them together. (Binding and kinetic
-    energies are other numbers in one scan: those do not tell.)"""
+    energies are other numbers in one scan: those do not tell.) Or that their
+    units do not go together, mT and T, so that the numbers alone pair them."""
     if unlike_energies(stack.axis_label("z"), other.axis_label("z")) is not None:
         return ""
+    units = [one.axis_units("z").strip() for one in (stack, other)]
+    if stack.n_images == other.n_images > 1 and not any(map(no_unit, units)) and unit_scale(*units) is None:
+        return f"the layers are in {units[0]} in {names[0]} and in {units[1]} in {names[1]}, and are paired by their number"
     there = other.z_coords[other.layers_along(stack)]
     return energies_apart(stack.z_coords, stack.axis_units("z"), there, other.axis_units("z"), names)
 

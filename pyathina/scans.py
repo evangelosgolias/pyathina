@@ -200,8 +200,10 @@ class Scan:
     session: str = ""  # "20260610"
     scan_id: str = ""  # "0390"
     left_out: int = 0  # files of the same names of another kind (a PNG of each image)
+    other_kind: tuple[ImageFile, ...] = ()  # files of another kind, too, of which there is none of this one
     empty: tuple[ImageFile, ...] = ()  # files of it that hold nothing, or nothing yet
     no_image: tuple[ImageFile, ...] = ()  # and those that are something else, or damaged
+    gone: tuple[ImageFile, ...] = ()  # from scan_now(): those that were there in the list
     finished: bool | None = None  # None: it cannot be told yet
     rules: Rules = MAXPEEM  # by which its files were found
 
@@ -276,19 +278,24 @@ class Scan:
         return tuple(os.path.join(self.folder, file.name) for file in self.files)
 
     @cached_property
-    def missing(self) -> list[int]:
-        """The running numbers between the first and the last that no file has;
-        none where they do not count one by one."""
-        numbers = {file.said.number for file in (*self.files, *self.empty) if file.said is not None and file.said.number >= 0}
-        if not numbers or max(numbers) - min(numbers) >= 2 * len(numbers):
+    def missing(self) -> list[int | str]:
+        """The running numbers between the first and the last that no file has,
+        "3 to 9" where these are many; none where they do not count one by one.
+        The number of a series can be an energy: there a long gap says nothing."""
+        numbers = sorted({
+            file.said.number for file in (*self.files, *self.empty) if file.said is not None and file.said.number >= 0
+        })
+        steps = [later - one for one, later in zip(numbers, numbers[1:])]
+        if not steps or sum(steps) >= 2 * len(numbers) and (self.series or statistics.median(steps) > 1):
             return []
-        if self.series and (
-            any(not isinstance(number, int) for number in numbers)
-            or math.gcd(*(number - min(numbers) for number in numbers)) > 1
-        ):
+        if self.series and (any(not isinstance(number, int) for number in numbers) or math.gcd(*steps) > 1):
             return []  # energies perhaps, in steps of a half or of two
-        others = {file.said.number for file in self.no_image}
-        return sorted(set(range(min(numbers), max(numbers))) - numbers - others)
+        others = {file.said.number for file in (*self.no_image, *self.other_kind)}
+        there = sorted({*numbers, *(number for number in others if numbers[0] < number < numbers[-1])})
+        found = []
+        for one, later in zip(there, there[1:]):
+            found += range(one + 1, later) if later - one < 4 else [f"{one + 1} to {later - 1}"]
+        return found
 
 
 def number_of(digits: str) -> int | None:
@@ -307,15 +314,35 @@ def key_of(path: str, session: str, scan_id: str, is_text: bool = False) -> Key:
     return path, number_of(session), which
 
 
-def _of_one_kind(files: list[ImageFile]) -> tuple[list[ImageFile], int]:
-    """The images of a scan, and how many files were left out: beside each .dat
-    file there can be a picture of the same image, or a TIFF."""
-    kinds = Counter(os.path.splitext(file.name)[1].casefold() for file in files)
-    if len(kinds) < 2:
-        return files, 0
-    best = min(kinds, key=lambda kind: (kind != ".dat", kind in file_formats.PICTURE_SUFFIXES, -kinds[kind], kind))
-    kept = [file for file in files if os.path.splitext(file.name)[1].casefold() == best]
-    return kept, len(files) - len(kept)
+_FORMAT = {ending: one for one in reversed(file_formats.FORMATS) for ending in one.extensions}
+
+
+def _ending(file: ImageFile) -> str:
+    return os.path.splitext(file.name)[1].casefold()
+
+
+def _kind(file: ImageFile) -> str:
+    """.tif and .tiff are one kind of file."""
+    return _FORMAT[_ending(file)].name if _ending(file) in _FORMAT else _ending(file)
+
+
+def _of_one_kind(files: list[ImageFile]) -> list[ImageFile]:
+    """The images of a scan, each once: beside each .dat file there can be a
+    picture of the same image, or a TIFF."""
+    endings = Counter(map(_ending, files))
+    if len(endings) < 2:
+        return files
+    kinds = Counter(map(_kind, files))
+
+    def rank(file: ImageFile) -> tuple:
+        kind, ending = _kind(file), _ending(file)
+        return ending != ".dat", ending in file_formats.PICTURE_SUFFIXES, -kinds[kind], -endings[ending], ending
+
+    best = _kind(min(files, key=rank))
+    images: dict[str, ImageFile] = {}
+    for file in sorted((file for file in files if _kind(file) == best), key=rank):
+        images.setdefault(_stem(file.name), file)
+    return list(images.values())
 
 
 def scans_of(
@@ -336,21 +363,27 @@ def scans_of(
         else:
             found.append(Scan(folder, f"{relative}/{file.name}" if relative else file.name, (file,), rules=rules))
     for which, own in series.items():
-        kept, left_out = _of_one_kind([file for file in own if file.size])
+        full = [file for file in own if file.size]
+        kept = _of_one_kind(full)
         if not kept:
             continue
         kept = _in_order(kept)
-        kind = os.path.splitext(kept[0].name)[1].casefold()
+        kind, there = _kind(kept[0]), {_stem(file.name) for file in kept}
 
-        def of_its_kind(some: Iterable[ImageFile]) -> tuple[ImageFile, ...]:
+        def not_there(some: Iterable[ImageFile], of_its_kind: bool = True) -> tuple[ImageFile, ...]:
+            """Those of which no image is kept, in the order of time."""
             return tuple(sorted(
-                (file for file in some if os.path.splitext(file.name)[1].casefold() == kind), key=lambda file: file.order
+                (file for file in some if (_kind(file) == kind) == of_its_kind and _stem(file.name) not in there),
+                key=lambda file: file.order,
             ))
 
-        empty = of_its_kind(file for file in own if not file.size)
-        no_image, said = of_its_kind(others.get(which, ())), kept[0].said
+        empty = not_there(file for file in own if not file.size)
+        no_image, said = not_there(others.get(which, ())), kept[0].said
+        there.update(_stem(file.name) for file in (*empty, *no_image))
+        other_kind = not_there(full, of_its_kind=False)
         found.append(Scan(
-            folder, relative or ".", tuple(kept), said.session, said.scan_id, left_out, empty, no_image, rules=rules
+            folder, relative or ".", tuple(kept), said.session, said.scan_id, len(full) - len(kept) - len(other_kind),
+            other_kind, empty, no_image, rules=rules,
         ))
     return found
 
@@ -942,12 +975,15 @@ def scan_now(scan: Scan) -> Scan:
         if not cloud_files.is_online_only(path) and not holds_image(path):
             files.remove(file)
             others.append(file)
+    gone = tuple(file for file in scan.files if file.name not in names)
+    if files and len(gone) == len(scan.files):
+        raise Unreachable("It has other files now than in the list. Wait for the next look, then choose it again.")
     found = scans_of(scan.folder, "", files, others, scan.rules)
     if not found:
         raise Unreachable("Its files are empty." if files else "Its files are no longer there.")
     [now] = found
     grew = len(now.files) > len(scan.files) or now.size > scan.size
-    return replace(now, path=scan.path, finished=False if grew else scan.finished)
+    return replace(now, path=scan.path, finished=False if grew else scan.finished, gone=gone)
 
 
 def imported_files(scans: Iterable[Scan], sources: Iterable[Path]) -> dict[Key, int]:
@@ -1424,6 +1460,8 @@ class NotesTable:
         self.titles: list[str] = []
         self.lines: list[list[str]] = []
         text, self.written_in = _lines(raw, letters)
+        # Lines in UTF-8 and lines in other letters: no program but athina reads both.
+        self.is_mixed = self.written_in == "utf-8-sig" and any(part for _line, part in text)
         tried = ["\t", ";", ",", delimiter]
         if text and (said := re.fullmatch(r"sep=([^\r\n])[ \t]*[\r\n]*", text[0][0], re.IGNORECASE)):
             self.first_line, text, tried = f"sep={said[1]}", text[1:], [said[1]]
@@ -1441,7 +1479,9 @@ class NotesTable:
         # (that of the marks with the first one, see _put()).
         ours = self.columns if not there or self.columns != COLUMNS else ("Session", "ScanID", "Path", NOTES)
         self.titles += [column for column in ours if _title(column) not in there]
-        self._at = {_title(cell): at for at, cell in reversed(list(enumerate(self.titles)))}
+        # The first column of a name; but "Notes" itself before "Notes 2", wherever they are.
+        by_name = sorted(enumerate(self.titles), key=lambda one: (one[1].strip().casefold() == _title(one[1]), -one[0]))
+        self._at = {_title(cell): at for at, cell in by_name}
         self._of_key: dict[Key, list[list[str]]] = {}  # the lines of each scan, once line_of() has asked
         self._of_sign: dict[tuple, list[list[str]]] = {}  # the same, by _signs_elsewhere()
 
@@ -2001,6 +2041,8 @@ class Notes:
     The marks are kept in the same way, by ``marks``: notes that say "yes", in a
     column of their own."""
 
+    AGAIN_S = 2.0  # so long after writing the file is looked at once more
+
     def __init__(
         self, folder: str, local: LocalNotes, rules: Rules = MAXPEEM, *, delimiter: str = ",", letters: str = WESTERN,
     ) -> None:
@@ -2013,6 +2055,7 @@ class Notes:
         self._files: dict[Key, tuple[ImageFile, ...]] = {}  # of each scan of the list
         self._series: dict[str, str] = {}  # the folders with images in the list, and what series_in() says of each
         self.known: list[Note] = []  # what the file said when it was read last
+        self.is_mixed = False  # and whether it was in two kinds of letters
         self.waiting: dict[Key, Note] = {}
         self.nowhere: set[Key] = set()  # those of them that are not even on this computer
         self.problem = ""  # why the file cannot be written
@@ -2021,6 +2064,7 @@ class Notes:
         self.put_back: list[Note] = []  # that an old copy of the file had not; until it is told
         self.gone: list[Note] = []  # the same, but not put back again; until it is told
         self._in_file: dict[Key, Note] = {}  # written there from here
+        self._wrote: dict[Key, float] = {}  # when, by the clock of this computer, for look_again()
         self._typed: Key | None = None  # half a note is kept on this computer
         # Notes on images and folders that were renamed, by their old names, where
         # another one has that by now: which each is on.
@@ -2296,9 +2340,10 @@ class Notes:
                 self.kept_both.append(note)
         return ""
 
-    def read(self) -> None:
+    def read(self, *, again: bool = False) -> None:
         """What the folder's file says now. Where it cannot be read, what it
-        said before stays, and ``unreadable`` says why."""
+        said before stays, and ``unreadable`` says why. ``again``: see
+        :meth:`look_again`."""
         with self._file:
             try:
                 raw = self.path.read_bytes()
@@ -2312,12 +2357,18 @@ class Notes:
             self.unreadable = ""
             table = self._has_read(raw)
             if self.marks is not None:
+                if again:
+                    self._join(table)
                 self.marks._coming = self._taken_back(table)
                 self.marks._has_read(raw)
 
-    def _has_read(self, raw: bytes) -> NotesTable:
+    def _knows(self, raw: bytes) -> NotesTable:
         table = self._table(raw)
-        self.known = table.notes()
+        self.known, self.is_mixed = table.notes(), table.is_mixed
+        return table
+
+    def _has_read(self, raw: bytes) -> NotesTable:
+        table = self._knows(raw)
         with self._memory:
             self._take_up()
         lost = self._lost(table)  # (only read() and write() change what it looks at)
@@ -2333,6 +2384,34 @@ class Notes:
                     self._keep(replace(note, text=theirs.text, before=theirs.text, state=WAITING, earlier=earlier))
             time.sleep(0.001)  # with hundreds of them a note that is typed comes in between
         return table
+
+    def was_just_written(self) -> bool:
+        """Whether a note is so new in the file that look_again() is for later."""
+        wrote = list(self._wrote.values())  # (a thread can be writing)
+        return any(monotonic() - when < self.AGAIN_S / 2 for when in wrote)
+
+    def look_again(self) -> bool:
+        """Two athinas can write at the same moment: both have read the file, and
+        the later one puts its own in the place of the other's. Nothing prevents
+        that on every drive. So the file is read once more, AGAIN_S after writing:
+        when the line has other words so soon, nobody has read the note and
+        changed it, and both texts are kept. What comes later is meant so."""
+        if not cloud_files.is_online_only(self.path):
+            self.read(again=True)
+        return self.write()
+
+    def _join(self, table: NotesTable) -> None:
+        with self._memory:
+            self._wrote = {key: wrote for key, wrote in self._wrote.items() if monotonic() - wrote < 1.5 * self.AGAIN_S}
+            for key in self._wrote:
+                note = self._in_file.get(key)
+                if note is None or key in self.waiting:
+                    continue
+                line = table.line_of(note)
+                theirs = table.note(line).text if line is not None else ""
+                if theirs and merged(replace(note, before=""), theirs)[0] != theirs:
+                    del self._in_file[key]
+                    self._keep(replace(note, before="", state=WAITING, earlier=_earlier(*note.earlier, note.text)))
 
     def _of_an_older_athina(self, note: Note, table: NotesTable) -> Note | None:
         """The line of a note that is gone from the file, where athina 1.63 to
@@ -2665,11 +2744,11 @@ class Notes:
                     LOGGER.info("%s cannot be written", self.path, exc_info=True)
                     self.problem = self._why_not(error)
                     return False
-                self.known = self._table(raw).notes()
+                self._knows(raw)
                 if self.marks is not None:
                     # (A line that was taken back for its scan has the star in it,
                     # which is shown with it then, not only after the next look.)
-                    self.marks.known = self.marks._table(raw).notes()
+                    self.marks._knows(raw)
             self.problem = ""
             with self._memory:
                 self.kept_both += both
@@ -2680,6 +2759,7 @@ class Notes:
                 for note in notes:
                     self._in_file.pop(note.key, None)
                 for note in now.values():
+                    self._wrote[note.key] = monotonic()
                     if note.text:
                         self._in_file[note.key] = note
                     else:

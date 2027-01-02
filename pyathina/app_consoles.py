@@ -7,6 +7,7 @@ windows what a command changed. MainWindow takes these methods from
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -51,6 +52,7 @@ class ConsolesMixin:
         # again while the windows follow this change.
         change = self.script_session.axes_before.pop(item.item_id, None) if item is not None else None
         scales = self.script_session.scales_before.pop(item.item_id, None) if item is not None else None
+        steps = self.script_session.steps_before.pop(item.item_id, []) if item is not None else []
         if removed:
             # Killed from the console: close its windows.
             for window in self._stack_displays_for_item(item.item_id):
@@ -66,7 +68,7 @@ class ConsolesMixin:
             if item.item_id in self.script_session.renamed:
                 self.script_session.renamed.discard(item.item_id)
                 self._show_new_name(item)
-            self._script_image_to_new_axes(item, change, scales)
+            self._script_image_to_new_axes(item, change, scales, steps)
         self._refresh_browser(
             select_id=item.item_id if item is not None and not removed else None
         )
@@ -76,18 +78,21 @@ class ConsolesMixin:
                 else f"Console updated {item.name}{self._marks_off_note(item.item_id)}"
             )
 
-    def _script_image_to_new_axes(self, item: ExperimentItem, change: tuple | None, scales: int | None = None) -> None:
+    def _script_image_to_new_axes(self, item: ExperimentItem, change: tuple | None, scales: int | None = None, steps: Sequence = ()) -> None:
         """The console or a script changed ``item``: its windows show it.
-        When its x and y values changed on the same pixels (``change``, as
+        When its x, y or z values changed on the same pixels (``change``, as
         the session recorded it; SetScale; the
         session moved the image's own drawing), what the windows hold and
         its saved profiles' geometry move too, as after Data > Change Scaling…;
         with other rows or columns a window's own text, shapes and marks
         have no place any more. After Undo the profiles' geometry goes back
-        through all since ``scales`` (the session's scales_before) instead."""
+        through all since ``scales`` (the session's scales_before) instead;
+        ``steps``: the history of the image before it."""
         stack = item.full_stack
+        undone = [] if scales is None else self.experiment.scales_followed.get(item.item_id, [])[scales:]
         if scales is not None and stack is not None:
-            self._saved_geometry_back(item, self.experiment.scales_followed.get(item.item_id, [])[scales:])
+            self._saved_geometry_back(item, undone)
+            self._bent_marks_off(item, steps)
         windows = self._stack_displays_for_item(item.item_id)
         if windows and stack is not None:
             moves_undone(
@@ -102,21 +107,20 @@ class ConsolesMixin:
             if scales is not None:
                 self._own_drawings_back(item)
             return
-        old_xy, new_xy = change
-        if new_xy is None:
+        old_axes, new_axes = change
+        if new_axes is None:
             if scales is None:
                 self._keep_own_drawings(item)
             self._drawing_lost_its_place(item.item_id, None)
-            self._refresh_views_of_item(item)
+            if undone:
+                # A line gave it a scale and another size (Bin w, 2; SetScale …).
+                self._windows_to_new_axes(item, old_axes[:2], self._axes_back(old_axes[:2], undone))
+            else:
+                self._refresh_views_of_item(item)
         else:
             if scales is None:
-                self._rescale_saved_geometry(
-                    item.item_id,
-                    old_xy,
-                    new_xy,
-                    {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-                )
-            self._windows_to_new_axes(item, old_xy, new_xy)
+                self._rescale_saved_geometry(item.item_id, old_axes, new_axes, stack)
+            self._windows_to_new_axes(item, old_axes[:2], new_axes[:2])
         if scales is not None:
             self._own_drawings_back(item)
 

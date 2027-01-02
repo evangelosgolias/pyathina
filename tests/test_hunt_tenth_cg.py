@@ -17,6 +17,8 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import energy_calibration as ec, peak_fit as pf, xpsprofile
@@ -27,6 +29,7 @@ from pyathina.calibrate_dialog import Calibration
 from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY
 from pyathina.image_operations import (
     angle_period,
+    average_stack,
     bin_stack,
     crop_stack_to_roi,
     normalize_stack_by_image,
@@ -46,6 +49,7 @@ from pyathina.theme import widget_role
 from pyathina.xas_edges import EdgeSteps
 from pyathina.xmcd import InteractiveXMCDWindow
 from pyathina.xps_database import photoionization_cross_section, photoionization_curves, xps_element_map
+from tests.main_window_case import set_scaling
 from tests.qt_cleanup import dispose
 from tests.test_hunt_ninth_bc import ProfileWindowCase
 from tests.test_hunt_ninth_bh2 import OtherUnitsCase
@@ -189,6 +193,364 @@ class CalibrateAnXPSProfileTests(XPSCase):
         asked.assert_not_called()
         self.assertIn("no spectrum", xps.measurement_label.text())
         self.assertEqual(xps.spin_epp.value(), 0.0098)
+
+
+class NumbersTypedOrOfTheLayerTests(XPSCase):
+    """Each number of the energy scale is the one typed, or that of the layer
+    shown. Which of the two was guessed by comparing numbers: one typed that
+    another layer had recorded was lost at the next, and a layer without one
+    had that of the layer shown before."""
+
+    def _stack(self, name: str, *, z=None, label="", units="", **attrs):
+        item_id, display = self._image(np.broadcast_to(np.arange(41.0), (3, 21, 41)), name, z=z, attrs=attrs)
+        if label:
+            self.window.experiment.get(item_id).stack.data_array["z"].attrs.update(long_name=label, units=units)
+        self._draw_line(display, (5.0, 10.0), (35.0, 10.0))
+        self.window._set_active_window(item_id, display)
+        self.window.launch_xps_profile()
+        xps = self.window.xps_profile_windows[item_id]
+        display.viewer.show_xps_scale_markers((5.0, 10.0), (35.0, 10.0))
+        self.window.set_xps_scale_from_markers(xps)
+        return display, xps
+
+    def _type(self, spin, value: float) -> None:
+        spin.selectAll()
+        QTest.keyClicks(spin, str(value))
+        QTest.keyClick(spin, Qt.Key.Key_Tab)
+        self.assertAlmostEqual(spin.value(), value)
+
+    def _on_layers(self, display, spin, layers) -> list[float]:
+        values = []
+        for layer in layers:
+            display.slider.setValue(layer)
+            self.app.processEvents()
+            values.append(round(spin.value(), 9))
+        return values
+
+    def test_one_typed_stays_though_a_layer_has_the_same(self) -> None:
+        display, xps = self._stack("Fe", STV=100.0, hv=700.0, EPP={"value": [0.1, 0.2, 0.3]})
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (1, 2, 0)), [0.2, 0.3, 0.1])
+        self._type(xps.spin_epp, 0.2)
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (1, 2, 1, 0)), [0.2] * 4)
+        # Typed and then saved on the layer that has the same.
+        display.slider.setValue(1)
+        self.window.save_xps_profile_parameters(xps)
+        display.slider.setValue(2)
+        self.window.restore_xps_profile_parameters()
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (0, 1, 2)), [0.2] * 3)
+        # The layer's own again: every layer has its own again.
+        self._type(xps.spin_epp, 0.3)
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (0, 1, 2)), [0.1, 0.2, 0.3])
+
+    def test_a_layer_without_a_recorded_number(self) -> None:
+        nan = float("nan")
+        display, xps = self._stack(
+            "Fe", STV={"value": [100.0, nan, 102.0]}, hv={"value": [150.0, nan, 152.0]},
+            EPP={"value": [0.1, nan, 0.1]}, Wf={"value": [4.0, nan, 4.0]},
+        )
+        spins = (xps.spin_stv, xps.spin_hv, xps.spin_epp, xps.spin_wf)
+        for way in ((0, 1), (2, 1), (1, 0, 1)):  # what the others agree on holds for it too
+            self._on_layers(display, xps.spin_epp, way)
+            with self.subTest(way=way):
+                np.testing.assert_allclose([spin.value() for spin in spins], [0.0, 0.0, 0.1, 4.0], atol=1e-8)
+                np.testing.assert_allclose(xps._x[[0, -1]], [-1.5, 1.5], atol=1e-9)
+                self.assertIn(
+                    "Not recorded for layer 1: start voltage (0 eV is used).", xps.scale_status_label.text()
+                )
+        self._on_layers(display, xps.spin_epp, (0,))
+        self.assertNotIn("Not recorded", xps.scale_status_label.text())
+
+    def test_a_layer_whose_neighbours_have_different_numbers(self) -> None:
+        nan = float("nan")
+        display, xps = self._stack(
+            "Fe", STV={"value": [100.0, 101.0, 102.0]}, hv=150.0,
+            EPP={"value": [0.1, nan, 0.3]}, Wf={"value": [4.0, 4.5, nan]},
+        )
+        said = xps.scale_status_label
+        for way in ((0, 1), (2, 1), (1, 0, 1)):
+            self._on_layers(display, xps.spin_epp, way)
+            with self.subTest(way=way):
+                self.assertEqual((xps._x.size, xps.btn_save_profile.isEnabled()), (0, False))
+                self.assertIn("No energies for layer 1: no energy per pixel is recorded for it", said.text())
+        before = self._names()
+        self.window.save_xps_profile(xps)
+        self.assertEqual(self._names(), before)
+        self._on_layers(display, xps.spin_epp, (2,))  # in kinetic energies it needs no work function
+        np.testing.assert_allclose(xps._x[[0, -1]], [97.5, 106.5])
+        self.assertNotIn("No energies", said.text())
+        xps.cmb_energy_mode.setCurrentIndex(xps.cmb_energy_mode.findData("BE"))
+        self.assertEqual(xps._x.size, 0)
+        self.assertIn("No energies for layer 2: no work function is recorded for it", said.text())
+        self._type(xps.spin_wf, 5.0)
+        np.testing.assert_allclose(np.sort(xps._x)[[0, -1]], [38.5, 47.5])
+        self._on_layers(display, xps.spin_epp, (1,))
+        self._type(xps.spin_epp, 0.2)  # holds for all
+        np.testing.assert_allclose(np.sort(xps._x)[[0, -1]], [41.0, 47.0])
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (0, 1, 2)), [0.2] * 3)
+
+    def test_compare_with_such_a_layer(self) -> None:
+        nan = float("nan")
+        other, _display = self._image(
+            np.ones((3, 21, 41)), "Co", attrs={"STV": 100.0, "EPP": {"value": [0.1, nan, 0.3]}}
+        )
+        display, xps = self._stack("Fe", STV=100.0, EPP=0.1)
+        self._compare(xps, other)
+        sizes = []
+        for layer in (0, 2, 1):
+            self._on_layers(display, xps.spin_epp, (layer,))
+            sizes.append(xps._comparison_x.size)
+        self.assertEqual([size > 0 for size in sizes], [True, True, False])
+        self.assertIn("no energy per pixel is recorded for its layer 1", xps._compare_said)
+
+    def test_saved_numbers_where_a_layer_records_none(self) -> None:
+        nan = float("nan")
+        _display, xps = self._stack("Fe", STV=100.0)
+        self._type(xps.spin_epp, 0.2)
+        self._type(xps.spin_wf, 4.5)
+        self.window.save_xps_profile_parameters(xps)
+        for name, steps, read in (
+            ("none", None, [0.2, 0.2, 0.2]), ("differ", [0.1, nan, 0.3], [0.1, 0.2, 0.3]),
+            ("agree", [0.1, nan, 0.1], [0.1, 0.1, 0.1]),
+        ):
+            for shown in (0, 1):
+                display, xps = self._stack(name, STV=100.0, **({"EPP": {"value": steps}} if steps else {}))
+                display.slider.setValue(shown)
+                self.window.restore_xps_profile_parameters()
+                with self.subTest(name, shown=shown):
+                    self.assertEqual(self._on_layers(display, xps.spin_epp, (0, 1, 2, 1, 0)), [*read, read[1], read[0]])
+                    self.assertAlmostEqual(xps.spin_wf.value(), 4.5)
+
+    def test_saved_settings_ask_only_for_what_the_scale_uses(self) -> None:
+        _display, xps = self._stack("Fe", STV=100.0, EPP=0.1)
+        self.window.save_xps_profile_parameters(xps)
+        saved = self.window._saved_xps_parameters()
+        del saved["settings"]["photon_energy"], saved["settings"]["work_function"]
+        item, _display = self._image(np.ones((1, 21, 41)), "Co", attrs={"STV": 100.0, "EPP": 0.1, "hv": [[700.0, None]]})
+        item = self.window.experiment.get(item)
+        made, _note = self.window._xps_profile_from_saved_parameters(item, saved)
+        np.testing.assert_allclose(self.window.experiment.get(made).profile["distance"].values[[0, -1]], [98.5, 101.5])
+        saved["settings"]["mode"] = "BE"
+        with self.assertRaisesRegex(ValueError, "no photon energy, work function"):
+            self.window._xps_profile_from_saved_parameters(item, saved)
+
+    def test_pixels_of_another_size_in_place(self) -> None:
+        nan = float("nan")
+        display, xps = self._stack("Fe", STV=100.0, EPP={"value": [0.1, nan, 0.3]})
+        item = self.window.experiment.get(display.item_id)
+        display.slider.setValue(1)
+        self.window._replace_active_processed_stack(item, display, bin_stack(display.stack, (1, 2, 2), source_name="Fe"))
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (2, 0)), [0.6, 0.2])
+        self.assertEqual(xps.typed_energies, set())
+
+    def test_a_record_that_did_not_go_with_the_pixels(self) -> None:
+        display, xps = self._stack("Fe", STV=100.0, EPP={"value": [0.1, 0.1, 0.1]})
+        item, stack = self.window.experiment.get(display.item_id), display.stack
+        finer = stack.data_array.isel(x=np.repeat(np.arange(stack.data.shape[2]), 2))  # as NumPy's repeat does
+        finer = finer.assign_coords(x=np.linspace(stack.x_coords[0] - 0.25, stack.x_coords[-1] + 0.25, finer.sizes["x"]))
+        self.window._replace_active_processed_stack(item, display, ImageStack.from_xarray(finer, name="Fe"))
+        for value in self._on_layers(display, xps.spin_epp, (0, 1, 2, 1, 0)):
+            self.assertAlmostEqual(value, 0.05)
+
+    def test_an_image_that_lost_its_record(self) -> None:
+        display, xps = self._stack("Fe", STV=100.0, EPP=0.1, Wf=4.5)
+        item, bare = self.window.experiment.get(display.item_id), display.stack.data_array.copy()
+        del bare.attrs["EPP"], bare.attrs["Wf"]
+        self.window._replace_active_processed_stack(item, display, ImageStack.from_xarray(bare, name="Fe"))
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (0, 2)), [0.1, 0.1])
+        self.assertEqual(xps.spin_wf.value(), 4.5)
+        self.assertIn("energy per pixel (0.1 eV/px is used)", xps.scale_status_label.text())
+
+    def test_saved_default_numbers_on_pixels_of_another_size(self) -> None:
+        display, xps = self._stack("Fe", STV=100.0)
+        self.window.save_xps_profile_parameters(xps)
+        before = xps.spin_epp.value()
+        item = self.window.experiment.get(display.item_id)
+        self.window._replace_active_processed_stack(
+            item, display, bin_stack(display.stack, (1, 2, 2), source_name="Fe")
+        )
+        self.window.restore_xps_profile_parameters()
+        self.assertEqual(xps.spin_epp.value(), 2 * before)
+
+    def test_an_average_of_images_of_which_one_records_no_number(self) -> None:
+        nan = float("nan")
+        for epp, right in (
+            ([0.1, None, 0.1], 0.1), ([0.1, nan, 0.1], 0.1), ([0.1, 0.0, 0.1], 0.1),
+            ([0.1, 0.3, 0.1], 0.5 / 3), ([0.1, None, 0.3], None),
+        ):
+            for listed in (True, False):
+                with self.subTest(epp=epp, listed=listed):
+                    attrs = {"STV": 100.0, "EPP": list(epp) if listed else {"value": list(epp)}}
+                    stack = ImageStack(np.broadcast_to(np.arange(41.0), (3, 21, 41)).copy(), name="Fe")
+                    stack.data_array.attrs.update(attrs)
+                    for mean in (average_stack(stack), bin_stack(stack, (3, 1, 1), source_name="Fe")):
+                        names = xpsprofile.ENERGY_PER_PIXEL_METADATA_NAMES
+                        found = xpsprofile.RecordedNumbers(mean.data_array.attrs, 1)
+                        value = xpsprofile.metadata_number(mean.data_array.attrs, names)
+                        if right is None:
+                            self.assertIsNone(value)
+                            self.assertTrue(found.differ(names))
+                        else:
+                            self.assertAlmostEqual(value, right)
+
+    def test_a_recorded_0_is_not_recorded(self) -> None:
+        for values, names, right in (
+            ([700.0, 0.0, 700.0], ("hv",), None), ([700.0, 710.0, 720.0], ("hv",), 710.0),
+            ([4.5, 0.0, 4.5], ("Wf",), 4.5), ([-1.0, 0.0, 1.0], ("STV",), 0.0), ([0.0, 0.0, 3.0], ("STV",), 1.0),
+        ):
+            for listed in (True, False):
+                with self.subTest(values=values, names=names, listed=listed):
+                    stack = ImageStack(np.ones((3, 4, 5)), name="Fe")
+                    stack.data_array.attrs[names[0]] = list(values) if listed else {"value": list(values)}
+                    found = xpsprofile.metadata_number(average_stack(stack).data_array.attrs, names)
+                    self.assertEqual(found, right) if right is None else self.assertAlmostEqual(found, right)
+
+    def test_a_step_of_the_slider_looks_at_one_layer(self) -> None:
+        files = [{f"field {number}": {"value": float(number), "units": "V"} for number in range(5)}] * 3
+        display, xps = self._stack("Fe", STV={"value": [100.0, 101.0, 102.0]}, source_metadata=files)
+        with patch.object(xpsprofile, "numbers_of_layers") as looked:
+            self._on_layers(display, xps.spin_epp, (1, 2, 0))
+        looked.assert_not_called()
+        # Put into the metadata since, in place.
+        display.stack.data_array.attrs["EPP"] = 0.1
+        self.assertEqual(self._on_layers(display, xps.spin_epp, (1,)), [0.1])
+
+    def test_the_photon_energies_of_stitched_layers(self) -> None:
+        display, xps = self._stack(
+            "Fe", STV={"value": [100.0, 101.0, 102.0]}, hv={"value": [700.0, 710.0, float("nan")]}, EPP=0.1
+        )
+        photon = []
+        for layer in (0, 1, 2):
+            self._on_layers(display, xps.spin_hv, (layer,))
+            photon.append(self.window._layers_to_stitch(xps).record["photon_energies_eV"])
+        self.assertEqual(photon, [[700.0, 710.0, 0.0]] * 3)
+        self._on_layers(display, xps.spin_hv, (0,))
+        self._type(xps.spin_hv, 710.0)
+        for layer in (0, 1, 2):  # also on the layer that has the same
+            self._on_layers(display, xps.spin_hv, (layer,))
+            self.assertEqual(self.window._layers_to_stitch(xps).record["photon_energies_eV"], [710.0] * 3)
+
+    def _stitched(self, display, xps, layer: int):
+        self._on_layers(display, xps.spin_epp, (layer,))
+        return self.window._layers_to_stitch(xps)
+
+    def test_the_scale_of_each_stitched_layer(self) -> None:
+        # Columns 5 to 35 around the start voltage: 15 pixels to each side.
+        stv, hv, steps, work = [100.0, 101.0, 102.0], 120.0, [0.1, 0.2, 0.3], [4.0, 4.5, 5.0]
+        display, xps = self._stack("Fe", STV={"value": stv}, hv=hv, EPP={"value": steps}, Wf={"value": work})
+        for mode, ends in (
+            ("KE", [(v - 15.0 * e, v + 15.0 * e) for v, e in zip(stv, steps)]),
+            ("BE", [(hv - w - v - 15.0 * e, hv - w - v + 15.0 * e) for v, e, w in zip(stv, steps, work)]),
+        ):
+            xps.cmb_energy_mode.setCurrentIndex(xps.cmb_energy_mode.findData(mode))
+            for layer in (0, 1, 2):  # whichever is shown
+                source = self._stitched(display, xps, layer)
+                with self.subTest(mode=mode, shown=layer):
+                    np.testing.assert_allclose([(one.low, one.high) for one in source.windows], ends)
+                    self.assertEqual(source.record["energy_per_pixel_eV"], steps)
+                    self.assertEqual(source.record["work_function_eV"], work)
+                    # As the XPS profile of the layer shown has them.
+                    np.testing.assert_allclose(np.sort(xps._x)[[0, -1]], ends[layer])
+        self._on_layers(display, xps.spin_epp, (0,))
+        self._type(xps.spin_epp, 0.2)  # the layer 1 has the same
+        self._type(xps.spin_wf, 4.5)
+        for layer in (0, 1, 2):
+            record = self._stitched(display, xps, layer).record
+            self.assertEqual((record["energy_per_pixel_eV"], record["work_function_eV"]), (0.2, 4.5))
+
+    def test_stitched_layers_without_their_own_scale(self) -> None:
+        nan = float("nan")
+        stv = {"value": [100.0, 101.0, 102.0]}
+        display, xps = self._stack("Fe", STV=stv, EPP={"value": [0.1, nan, 0.3]})
+        for layer in (0, 1, 2):
+            with self.assertRaisesRegex(ValueError, "No energy per pixel is recorded for layer 1, and other layers"):
+                self._stitched(display, xps, layer)
+        self._type(xps.spin_epp, 0.2)
+        self.assertEqual(self._stitched(display, xps, 1).record["energy_per_pixel_eV"], 0.2)
+        for number, (attrs, one) in enumerate((
+            ({}, 0.00558659), ({"EPP": 0.1}, 0.1), ({"EPP": {"value": [0.1] * 3}}, 0.1),
+            ({"EPP": {"value": [0.1, nan, nan]}}, 0.1),
+        )):
+            display, xps = self._stack(f"Co{number}", STV=stv, **attrs)
+            source = self._stitched(display, xps, 2)
+            self.assertEqual((source.record["energy_per_pixel_eV"], source.notes), (one, []))
+        # Only binding energies need a work function and a photon energy.
+        display, xps = self._stack(
+            "Ni", STV=stv, EPP=0.1, hv={"value": [150.0, nan, 150.0]}, Wf={"value": [4.0, nan, 5.0]}
+        )
+        self.assertEqual(self._stitched(display, xps, 0).notes, [])
+        xps.cmb_energy_mode.setCurrentIndex(xps.cmb_energy_mode.findData("BE"))
+        with self.assertRaisesRegex(ValueError, "No work function is recorded for layer 1"):
+            self._stitched(display, xps, 0)
+        self._type(xps.spin_wf, 4.5)
+        source = self._stitched(display, xps, 0)
+        self.assertEqual(source.notes, ["Kinetic energies: no photon energy is recorded for layer 1."])
+
+    def test_a_photon_energy_axis_without_a_unit(self) -> None:
+        def energies(number, **stack) -> list[float]:
+            display, xps = self._stack(f"scan_{number}", z=[0.708, 0.709, 0.71], STV=100.0, EPP=0.1, **stack)
+            return self._on_layers(display, xps.spin_hv, (0, 1, 2))
+
+        right = [708.0, 709.0, 710.0]
+        recorded = {"value": [0.708, 0.709, 0.71], "units": "keV"}
+        self.assertEqual(energies(1, label="photon_energy", hv=recorded), right)
+        self.assertEqual(energies(2, label="photon_energy", units="keV", hv=recorded), right)
+        self.assertEqual(energies(3, label="photon_energy", units="keV"), right)
+        self.assertEqual(energies(4, label="photon_energy"), [0.708, 0.709, 0.71])  # nothing else says it
+        self.assertEqual(energies(5, label="photon_energy", hv={"value": [708.0, 709.0, 710.0]}), right)
+
+    def test_an_axis_without_a_unit_beside_other_numbers(self) -> None:
+        # One number of the whole file, and the axis corrected by 0.8 eV.
+        for number, (z, recorded) in enumerate((
+            ([700.0, 710.0, 720.0], 700.0), ([700.8, 710.8, 720.8], [700.0, 710.0, 720.0]),
+        )):
+            for name, which in (("Photon Energy", "spin_hv"), ("Start Voltage", "spin_stv")):
+                for units in ("", "eV"):
+                    display, xps = self._stack(
+                        f"{name}{number}{units}", z=z, label=name, units=units,
+                        **{name: {"value": recorded, "units": "eV"}}, EPP=0.1,
+                    )
+                    with self.subTest(name, recorded=recorded, units=units):
+                        self.assertEqual(self._on_layers(display, getattr(xps, which), (0, 1, 2)), z)
+
+    def test_a_start_voltage_of_0(self) -> None:
+        lines = [(1.1, 1000.0)]
+        for number, (own, others) in enumerate(((1.0, 0.0), (1.0, 0.01), (0.0, 1.0))):
+            first, display = self._spectrum(f"plus{number}", lines, start_voltage=own, columns=400)
+            second, _display = self._spectrum(f"minus{number}", lines, start_voltage=others, columns=400)
+            xps = self._xps(first, display, 0.01, columns=400)
+            self._compare(xps, second)
+            with self.subTest(own=own, others=others):
+                top = xps._comparison_x[np.nanargmax(xps._comparison_y)]
+                self.assertAlmostEqual(float(top), 1.1, 6)
+
+    def test_a_saved_width_on_more_pixels(self) -> None:
+        y = np.linspace(0.0, 200.0, 201)
+        rows = {201: np.where(np.abs(y - 100.0) > 50.0, 100.0, 10.0)}
+        rows[401] = np.interp(np.linspace(0.0, 200.0, 401), y, rows[201])
+        items = []
+        for count, values in rows.items():
+            data = np.broadcast_to(values[None, :, None], (1, count, 41))
+            stack = ImageStack(data.copy(), name=f"Fe{count}").with_linear_axis_ranges(
+                x_range=(0.0, 40.0), y_range=(0.0, 200.0)
+            )
+            stack.data_array.attrs.update(STV=100.0, EPP=0.1)
+            items.append(self.window.add_stack_to_experiment(stack))
+        self.window.display_experiment_item(items[0])
+        display = self.window.stack_display_windows[items[0]]
+        self._draw_line(display, (5.0, 100.0), (35.0, 100.0))
+        self.window._set_active_window(items[0], display)
+        self.window.launch_xps_profile()
+        xps = self.window.xps_profile_windows[items[0]]
+        display.viewer.show_xps_scale_markers((5.0, 100.0), (35.0, 100.0))
+        self.window.set_xps_scale_from_markers(xps)
+        xps.spin_profile_width.setValue(150)
+        self.window.save_xps_profile_parameters(xps)
+        self.window.display_experiment_item(items[1])
+        self.window.restore_xps_profile_parameters()
+        finer = self.window.xps_profile_windows[items[1]]
+        self.assertEqual((finer.spin_profile_width.value(), finer._profile_width), (300, 300))
+        # 150 µm wide on both: 98 or so rows of 10 among those of 100.
+        self.assertAlmostEqual(float(finer._y[10]), float(xps._y[10]), delta=0.5)
 
 
 class PixelsOfAnotherSizeTests(XPSCase):
@@ -406,6 +768,264 @@ class PixelsOfAnotherSizeTests(XPSCase):
                 self.window.restore_line_profile_parameters()
                 self.assertEqual(window.spin_profile_width.value(), width)
                 np.testing.assert_allclose(window._y, 1000.0)
+
+
+class TurnedImageTests(XPSCase):
+    """Low KE, High KE and the line of an open XPS profile stay at their x and
+    y when the image is turned or its pixels moved: the energies were wrong,
+    and no message said so."""
+
+    TURNED = "The image was turned or its pixels moved. Set Low KE, High KE and the line again"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.said = []
+        notify = self.window.notify
+        watched = patch.object(self.window, "notify", lambda text, *more: (self.said.append(text), notify(text, *more)))
+        watched.start()
+        self.addCleanup(watched.stop)
+
+    def _profile(self, name: str, steps=(1.0, 1.0)):
+        energies = np.broadcast_to(100.0 + 0.1 * (np.arange(41.0) - 20.0), (3, 41, 41))
+        item_id, display = self._image(energies, name, attrs={"STV": 100.0})
+        if steps != (1.0, 1.0):
+            self._console(f"SetScale/P x, 0, {steps[0]}, {name}; SetScale/P y, 0, {steps[1]}, {name}")
+        self._draw_line(display, (5.0 * steps[0], 10.0), (35.0 * steps[0], 10.0))
+        self.window._set_active_window(item_id, display)
+        self.window.launch_xps_profile()
+        xps = self.window.xps_profile_windows[item_id]
+        xps.spin_epp.setValue(0.1)
+        self._set_again(display, xps, (5.0 * steps[0], 10.0), (35.0 * steps[0], 10.0))
+        np.testing.assert_allclose(xps._x, xps._y)  # each value is its energy
+        self.said.clear()
+        return item_id, display, xps
+
+    def _set_again(self, display, xps, low, high) -> None:
+        display.viewer.show_xps_scale_markers(low, high)
+        xps.set_scale_markers_visible(True)
+        self.window.set_xps_scale_from_markers(xps)
+
+    def _rotate_axes(self, item_id: str) -> None:
+        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+        with patch("PyQt6.QtWidgets.QInputDialog.getItem", return_value=("YXZ  ", True)):
+            self.window.rotate_active_axes()
+
+    def _rotate(self, item_id: str, angle: float, flip: bool) -> None:
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window._overwrite_with_rotation(item_id, angle, flip)
+
+    def _python(self, command: str) -> None:
+        console = self.window._console_window()
+        console.set_mode("python")
+        console.input.setText(command)
+        console.execute_current()
+        self.app.processEvents()
+
+    def _tells(self, xps, turned: bool) -> None:
+        self.assertEqual(self.TURNED in xps.scale_status_label.text(), turned)
+        self.assertEqual(any(self.TURNED in text for text in self.said), turned)
+        self.said.clear()
+
+    def test_a_step_that_turns_or_moves_the_pixels_is_told(self) -> None:
+        for number, step in enumerate((
+            lambda item, name: self._rotate(item, 180.0, False),
+            lambda item, name: self._rotate(item, 0.0, True),
+            lambda item, name: self._rotate_axes(item),
+            lambda item, name: self._console(f"ImageTransform flipRows {name}"),
+            lambda item, name: self._python(f"{name} = RotateImage({name}, 180)"),
+            lambda item, name: self._python(f"{name} = Shift({name}, 0, 5)"),
+            lambda item, name: self._python(f"{name} = np.rot90({name}, 2, axes=(1, 2))"),
+            lambda item, name: self._python(f"{name} = RotateAxes({name}, 'YXZ')"),
+            lambda item, name: self._console(f'RotateAxes {name}, "YXZ"'),
+            lambda item, name: self._python(f"{name} = Warp({name}, [[1, 0, 5], [0, 1, 0]])"),
+        )):
+            with self.subTest(number):
+                name = f"Fe{number}"
+                item_id, display, xps = self._profile(name)
+                self.window.backup_experiment_item(item_id)
+                step(item_id, name)
+                self._tells(xps, True)
+                display = self.window.stack_display_windows[item_id]
+                display.slider.setValue(1)  # it stays
+                self.app.processEvents()
+                self.assertIn(self.TURNED, xps.scale_status_label.text())
+                self._set_again(display, xps, (35.0, 10.0), (5.0, 10.0))
+                self._tells(xps, False)
+                self.window.restore_experiment_backup(item_id)
+                self.app.processEvents()
+                self._tells(xps, True)
+
+    def test_turned_while_its_window_was_closed(self) -> None:
+        item_id, display, xps = self._profile("Fe")
+        xps.close()
+        self._console("ImageTransform flipRows Fe")
+        self.window._set_active_window(item_id, display)
+        self.window.launch_xps_profile()
+        self._tells(xps, True)
+        # One that never had a scale has nothing to set again.
+        other, display = self._image(np.ones((1, 9, 9)), "Co")
+        self._console("ImageTransform flipRows Co")
+        self.window._set_active_window(other, display)
+        self.window.launch_xps_profile()
+        self._tells(self.window.xps_profile_windows[other], False)
+
+    def test_undone_it_is_right_again(self) -> None:
+        _item, _display, xps = self._profile("Fe")
+        self._console("ImageTransform flipRows Fe")
+        self._tells(xps, True)
+        self._console("Undo")
+        self._tells(xps, False)
+        np.testing.assert_allclose(xps._x, xps._y)
+
+    def test_other_steps_are_not_told(self) -> None:
+        _item, _display, xps = self._profile("Fe")
+        for command in ("Bin Fe, 2", "Undo", "Crop Fe, 2, 2, 36, 36", "SetScale/I x, 3, 50, Fe", "Fe = Fe * 2", "Undo"):
+            with self.subTest(command):
+                self._console(command)
+                self._tells(xps, False)
+
+    def test_other_steps_on_falling_and_odd_axes_are_not_told(self) -> None:
+        # Bin leaves out a row at the start of a falling y; values interpolated
+        # at their own points differ by rounding, and are NaN beside one. All
+        # counted as moved.
+        item_id, _display, xps = self._profile("Fe")
+        self._console("SetScale/I x, 3, 50, Fe; SetScale/I y, 40, 0, Fe")
+        self._python("Fe[:, :3, :3] = np.nan")
+        self._python("Fe = Fe.interp(x=np.linspace(float(Fe.x[0]), float(Fe.x[-1]), 81))")
+        self.assertEqual(self.window.experiment.get(item_id).stack.shape2d, (41, 81))
+        self._tells(xps, False)
+        self._python("Fe = Bin(Fe, 2)")
+        self.assertEqual(self.window.experiment.get(item_id).stack.shape2d, (20, 40))
+        self._tells(xps, False)
+        np.testing.assert_allclose(xps._x, xps._y)
+
+    def test_axes_with_other_steps_exchanged(self) -> None:
+        # Its message gave the energy per pixel along the other axis as the new one.
+        item_id, _display, xps = self._profile("Fe", steps=(1.0, 0.5))
+        self._console("Crop Fe, 0, 0, 41, 31")
+        self._rotate_axes(item_id)
+        self.assertFalse([text for text in self.said if "another size" in text])
+        self.assertIn(f"{self.TURNED}, and type the energy per pixel.", xps.scale_status_label.text())
+        display = self.window.stack_display_windows[item_id]
+        self._draw_line(display, (10.0, 5.0), (10.0, 35.0))
+        self._set_again(display, xps, (10.0, 5.0), (10.0, 35.0))
+        self.assertNotIn(self.TURNED, xps.scale_status_label.text())
+        self.assertIn("Type the energy per pixel again.", xps.scale_status_label.text())
+        QTest.keyClick(xps.spin_epp, Qt.Key.Key_Return)  # the number it has, for once
+        self.assertNotIn("Type the energy per pixel", xps.scale_status_label.text())
+        xps.spin_epp.setValue(0.1)
+        np.testing.assert_allclose(xps._x, xps._y)
+
+    def test_a_quarter_turn_asks_for_a_typed_energy_per_pixel(self) -> None:
+        # Turned by Rotate Image the energies change along the other axis,
+        # whose pixels are not as long: 0.1 eV stood there without a word.
+        cases = {
+            "Fe": ((0.5, 1.0), lambda item: self._rotate(item, 90.0, False)),
+            "Co": ((0.5, 1.0), lambda item: self._python("Co = RotateImage(Co, 90)")),
+            # Binned before Low KE and High KE are set again.
+            "Ni": ((1.0, 1.0), lambda item: (self._rotate(item, 90.0, False), self._python("Ni = Bin(Ni, 1, 2)"))),
+        }
+        for name, (steps, turn) in cases.items():
+            with self.subTest(name):
+                item_id, _display, xps = self._profile(name, steps=steps)
+                turn(item_id)
+                self.assertIn(f"{self.TURNED}, and type the energy per pixel.", xps.scale_status_label.text())
+                display = self.window.stack_display_windows[item_id]
+                self._draw_line(display, (10.0, 15.0), (10.0, 25.0))
+                self._set_again(display, xps, (10.0, 15.0), (10.0, 25.0))
+                self.assertIn("Type the energy per pixel again.", xps.scale_status_label.text())
+                xps.spin_epp.setValue(0.2)
+                self.assertNotIn("Type the energy per pixel", xps.scale_status_label.text())
+                self.assertAlmostEqual(np.ptp(xps._x), np.ptp(xps._y), places=6)
+
+    def test_flips_and_shifts_do_not_ask_for_the_energy_per_pixel(self) -> None:
+        for number, command in enumerate(("ImageTransform flipRows {0}", "Reverse/P/DIM=1 {0}", "DeletePoints/M=0 0, 2, {0}")):
+            with self.subTest(command):
+                name = f"Fe{number}"
+                _item, _display, xps = self._profile(name, steps=(0.5, 1.0))
+                self._console(command.format(name))
+                self.assertIn(f"{self.TURNED}.", xps.scale_status_label.text())
+
+    def test_saved_parameters_of_before_it_was_turned(self) -> None:
+        item_id, display, xps = self._profile("Fe")
+        self.window.save_xps_profile_parameters(xps)
+        self.window.restore_xps_profile_parameters()
+        self.assertNotIn(self.TURNED, self.window.statusBar().currentMessage())
+        made, = self.window.xps_profiles_from_saved_settings([self._image(np.ones((1, 41, 41)), "Co")[0]])
+        self.assertNotIn("turned", self.window.statusBar().currentMessage())
+        self._rotate(item_id, 180.0, False)
+        self._set_again(display, xps, (35.0, 10.0), (5.0, 10.0))
+        self.assertNotIn(self.TURNED, xps.scale_status_label.text())
+        self.window._set_active_window(item_id, display)
+        self.window.restore_xps_profile_parameters()
+        self.assertIn(self.TURNED, self.window.statusBar().currentMessage())
+        self.assertIn(self.TURNED, xps.scale_status_label.text())
+
+    def test_binding_energies_on_axes_with_another_scale(self) -> None:
+        item_id, _display, xps = self._profile("Fe")
+        xps.spin_hv.setValue(120.0)
+        xps.cmb_energy_mode.setCurrentIndex(xps.cmb_energy_mode.findData("BE"))
+        before = xps._x.copy()
+        self._console('SetScale/P x, 2, 0.01, "um", Fe')
+        self.assertEqual(xps.cmb_energy_mode.currentData(), "BE")
+        np.testing.assert_allclose(xps._x, before)
+
+
+class AnotherScaleOfABinnedImageTests(XPSCase):
+    """Binned along y alone, an image has another energy per pixel along x and
+    y. With another scale it was worked out for Low KE and High KE at their old
+    x and y on the new axes: up to 1.9 eV off, without a word. The value of each
+    pixel is its energy."""
+
+    def _profile(self, name: str, *, layers: int, recorded: bool):
+        y, x = np.mgrid[:81, :81] - 40.0
+        across, up = np.array([10.0, 1.0]) / np.hypot(10.0, 1.0)
+        energies = 100.0 + 0.1 * (across * x + up * y) + np.arange(float(layers))[:, None, None]
+        attrs = {"STV": [100.0 + layer for layer in range(layers)], "hv": 200.0, **({"EPP": 0.1} if recorded else {})}
+        item_id, display = self._image(energies, name, attrs=attrs)
+        low, high = ((40.0 - 20.0 * across, 40.0 - 20.0 * up), (40.0 + 20.0 * across, 40.0 + 20.0 * up))
+        self._draw_line(display, low, high)
+        self.window._set_active_window(item_id, display)
+        self.window.launch_xps_profile()
+        xps = self.window.xps_profile_windows[item_id]
+        if not recorded:
+            xps.spin_epp.setValue(0.1)
+        display.viewer.show_xps_scale_markers(low, high)
+        xps.set_scale_markers_visible(True)
+        self.window.set_xps_scale_from_markers(xps)
+        return item_id, xps
+
+    def _right(self, item_id: str, xps) -> None:
+        self.app.processEvents()
+        display = self.window.stack_display_windows[item_id]
+        for layer in range(display.stack.n_images):
+            display.slider.setValue(layer)
+            self.app.processEvents()
+            np.testing.assert_allclose(xps._x, xps._y, atol=1e-3)
+            self.assertAlmostEqual(np.ptp(xps._x), 4.0, places=3)
+
+    def test_every_way_to_another_scale(self) -> None:
+        for name, layers, recorded in (("Fe", 1, True), ("Co", 3, True), ("Ni", 1, False)):
+            with self.subTest(name):
+                scale = f'SetScale/P x, 0, 0.01, "um", {name}; SetScale/P y, 0, 0.02, "um", {name}'
+                item_id, xps = self._profile(name, layers=layers, recorded=recorded)
+                self.window.backup_experiment_item(item_id)
+                set_scaling(self.window, self.window.experiment.get(item_id), (0.0, 5.0), (0.0, 30.0))
+                self._right(item_id, xps)
+                self._console(f"Bin {name}, 1, 2")
+                self._right(item_id, xps)
+                self._console(scale)
+                self._right(item_id, xps)
+                self._console("Undo")
+                self._right(item_id, xps)
+                set_scaling(self.window, self.window.experiment.get(item_id), (0.0, 80.0), (20.0, 0.0))
+                self._right(item_id, xps)
+                self.window.restore_experiment_backup(item_id)  # the scale and the size together
+                self._right(item_id, xps)
+                self._console(f"Bin {name}, 1, 2; {scale}")
+                self._right(item_id, xps)
+                self._console("Undo")
+                self._right(item_id, xps)
 
 
 class CompareWithItsOwnEnergiesTests(XPSCase):

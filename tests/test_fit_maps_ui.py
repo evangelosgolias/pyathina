@@ -258,6 +258,33 @@ class AppTests(MainWindowTestCase):
             time.sleep(0.01)
         self.fail("the maps were not saved")
 
+    def test_positions_for_an_axis_without_a_unit_are_in_ev(self) -> None:
+        # The fit takes its energies for eV, and so a stack in keV is converted (its numbers were taken as they are).
+        stack = xr.DataArray(
+            self.data, dims=("z", "y", "x"),
+            coords={"z": ("z", X / 1000.0, {"units": "keV", "long_name": "Binding energy"})},
+        )
+        item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(stack, name="in_kev"))
+        wave = xr.DataArray(
+            self.data[:, 0, 0], dims="energy", coords={"energy": ("energy", X, {"long_name": "Binding energy"})}
+        )
+        curve = self.window.experiment.add_profile(wave, name="Fe", kind="Igor wave")
+        self.window.display_experiment_item(curve.item_id)
+        self.window.open_peak_fit(self.window.saved_profile_windows[curve.item_id], "saved")
+        self.fit = self.window.peak_fit_windows[-1]
+        self.run_fit()
+        options = fm.FitMapOptions(positions=True, leave_out=0.0)
+        offered = self.window._fit_map_stacks(self.fit, self.fit.map_model())
+        self.assertIn(item_id, [stack.item_id for stack in offered])
+        [folder] = self.make_maps(FitMapsChoice(item_id, options, ("position",), "maps"))
+        saved = self.window.experiment.items(folder.folder_id)
+        self.assertEqual(len(saved), 2)
+        for item, position in zip(saved, (10.0, 14.0)):
+            attrs = item.stack.data_array.attrs
+            self.assertEqual(attrs["units"], "eV")
+            np.testing.assert_allclose(item.stack.data, position, atol=0.02)
+            self.assertEqual(attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]["energy_unit"], "eV")
+
     def test_not_before_a_fit(self) -> None:
         with patch.object(QMessageBox, "information") as information:
             self.fit.btn_fit_maps.click()

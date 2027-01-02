@@ -49,7 +49,7 @@ from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.graph_axis import look_axes
 from pyathina.graph_look import GraphLook
-from pyathina.models import ev_in, unit_scale
+from pyathina.models import ev_in, unit_scale, within
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
@@ -1081,7 +1081,7 @@ class SumRulesWindow(QMainWindow):
         if self.settings is None or not self.has_spectra():
             return False
         points = self.settings.steps.points()
-        return float(self._x[0]) <= points[0] and points[-1] <= float(self._x[-1])
+        return bool(np.all(within(np.array([points[0], points[-1]]), float(self._x[0]), float(self._x[-1]))))
 
     def _set_enabled(self, on: bool) -> None:
         for group in self._groups[1:]:
@@ -1762,7 +1762,7 @@ class SumRulesWindow(QMainWindow):
             )
         if self.stable is not None:
             parts.append(
-                f"post-edge point ± {_fmt(self.stable['shift'], 3)} {self._x_unit()}: "
+                f"post-edge point {self.stable['side']} {_fmt(self.stable['shift'], 3)} {self._x_unit()}: "
                 f"m<sub>orb</sub> ± {_fmt(self.stable['orbital'], 2)}, "
                 f"m<sub>spin</sub> ± {_fmt(self.stable['spin'], 2)}"
             )
@@ -1866,7 +1866,7 @@ class SumRulesWindow(QMainWindow):
             )
         if self.stable is not None:
             settings_rows.append(
-                [f"post-edge ± {_fmt(self.stable['shift'], 3)}: m_orb, m_spin_eff change",
+                [f"post-edge {self.stable['side']} {_fmt(self.stable['shift'], 3)}: m_orb, m_spin_eff change",
                  f"{_fmt(self.stable['orbital'], 3)}, {_fmt(self.stable['spin'], 3)}", "μB/atom"]
             )
         settings_rows += [["remark", text, ""] for text in self.remarks]

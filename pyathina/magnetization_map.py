@@ -330,7 +330,11 @@ def _fit(xmcd: np.ndarray, used: list[int], ways: np.ndarray, noise: np.ndarray)
         own_left, own_expected = around(left), around(expected)
         misfit = np.where(own_expected > 0, np.sqrt(own_left / own_expected), np.float32(np.nan))
         prior = FROM_THE_IMAGES * expected
-        own *= np.where(own_expected > 0, (own_left + prior) / (own_expected + prior), np.float32(1.0))
+        scale = np.where(own_expected > 0, (own_left + prior) / (own_expected + prior), np.float32(1.0))
+        # A pixel with three readings has no misfit itself. Those beside it can say that the noise
+        # is larger here than in the images as a whole, but not that it is smaller: their fourth
+        # reading may fit by chance, or be made of the other three.
+        own *= np.where(expected > 0, scale, np.maximum(scale, np.float32(1.0)))
     return waves, own, misfit
 
 
@@ -571,6 +575,15 @@ def _with_more_than_three(data: np.ndarray, used: list[int]) -> int:
     return int(np.count_nonzero(count > 3))
 
 
+def _sampled(size: int, most: int = 150_000) -> np.ndarray:
+    """At most ``most`` of ``size`` pixels: one of each run of as many, at a
+    place that changes from run to run (by the golden section). Every second
+    row and column would miss stripes that are one pixel wide."""
+    run = -(-size // most)
+    runs = np.arange(-(-size // run))
+    return np.minimum(runs * run + (runs * 0.6180339887498949 % 1.0 * run).astype(np.int64), size - 1)
+
+
 def magnetization_map(
     xmcd: ImageStack, settings: Settings, noise: Sequence[np.ndarray] | None = None,
 ) -> MagnetizationMap:
@@ -584,8 +597,8 @@ def magnetization_map(
     silent = np.isnan(tiles).all(axis=(1, 2))  # layers with too few pixels to read it take that of the others
     if silent.any() and not silent.all():
         tiles[silent] = np.median(tiles[~silent], axis=0)
-    step = max(1, int(np.ceil(np.sqrt(data[0].size / 150_000))))
-    some = np.stack([data[i][::step, ::step] for i in used]).astype(np.float64).reshape(len(used), -1)
+    at = _sampled(data[0].size)
+    some = np.stack([data[i].reshape(-1)[at] for i in used]).astype(np.float64)
     has = np.isfinite(some)
     # A layer without any value is as if it were not there: it is no direction, and nothing is compared with it.
     empty = [i for i, one in zip(used, has) if not one.any() and not np.isfinite(data[i]).any()]

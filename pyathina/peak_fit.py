@@ -109,7 +109,8 @@ BACKGROUND_PARAMETERS = {
     "edge_steps": (),
 }
 DATA_BACKGROUNDS = {"shirley_data": "shirley", "tougaard_data": "tougaard"}
-INTENSITIES = ("height", "offset", "slope")  # the parameters in the data's unit
+# What the model is a straight line in, with all else kept.
+LINEAR_PARAMETERS = ("height", "ratio", "offset", "slope", "shirley")
 # Okabe–Ito first: they stay apart for color-blind eyes.
 COMPONENT_COLORS = (
     "#e69f00", "#56b4e9", "#009e73", "#cc79a7",
@@ -499,23 +500,46 @@ class Evaluation:
     lines: list[tuple[str, str, np.ndarray, str, bool]]
 
 
-def evaluate(model: FitModel, x, data_background=None, *, curve=line_curve) -> Evaluation:
+def integral_energies(model: FitModel, x) -> np.ndarray:
+    """The energies over which the peaks are integrated for the model at ``x``:
+    ``x`` itself, and for a Shirley background that is fitted with the peaks
+    after them the ends of the fit range and those that a gap in ``x`` leaves
+    out, in the steps of the rest. (The peaks are known there. From the values
+    at ``x`` alone, a line in a gap had no area, and k came out seven times
+    too large.)"""
+    if model.background != "shirley":
+        return x
+    energies, _same = xe._sorted(x, x)
+    if energies.size < 2:
+        return x
+    ends = [energies[0], energies[-1]] if model.fit_range is None else model.fit_range
+    nodes = np.unique(np.r_[energies, [float(end) for end in ends]])
+    step = max(float(np.median(np.diff(energies))), float(np.ptp(nodes)) / 4000.0)
+    parts = np.rint(np.diff(nodes) / step)
+    wide = np.flatnonzero(parts > 1)
+    between = [np.linspace(nodes[at], nodes[at + 1], int(parts[at]) + 1)[1:-1] for at in wide]
+    return np.concatenate([x, np.setdiff1d(nodes, energies), *between])
+
+
+def evaluate(model: FitModel, x, data_background=None, *, curve=line_curve, at=None) -> Evaluation:
     """The model at ``x``: background, each line and the total (``curve``:
-    see :func:`component_lines`)."""
+    see :func:`component_lines`; ``at``: the :func:`integral_energies`, when
+    a fit has them already)."""
     x = np.asarray(x, dtype=np.float64)
+    at = integral_energies(model, x) if at is None else at
     lines = []
-    peaks = np.zeros(x.shape)
+    peaks = np.zeros(at.shape)
     steps = np.zeros(x.shape)
     for index, component in enumerate(model.components):
         color = component.color or COMPONENT_COLORS[index % len(COMPONENT_COLORS)]
-        for line_index, (label, line) in enumerate(component_lines(model, component, x, curve=curve)):
-            lines.append((label, color, line, component.uid, line_index == 1))
+        for line_index, (label, line) in enumerate(component_lines(model, component, at, curve=curve)):
+            lines.append((label, color, line[:x.size], component.uid, line_index == 1))
             if component.is_step:
-                steps = steps + line
+                steps = steps + line[:x.size]
             else:
                 peaks = peaks + line
-    background = background_curve(model, x, peaks, data_background)
-    return Evaluation(x, background + peaks + steps, background, lines)
+    background = background_curve(model, at, peaks, data_background)[:x.size]
+    return Evaluation(x, background + peaks[:x.size] + steps, background, lines)
 
 
 def background_curve(model: FitModel, x, peaks=None, data_background=None) -> np.ndarray:
@@ -573,25 +597,40 @@ def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, d
         integrate_to_high_x=not model.binding_energy,
         ev_per_unit=model.ev_per_unit,
     )
-    points = max(1, min(int(model.end_points), np.size(x)))
-    details["end_error"] = noise_sigma(np.asarray(y)[np.argsort(x, kind="stable")]) / math.sqrt(points)
+    energies, values = xe._sorted(x, y)  # as the background takes them
+    points = max(1, min(int(model.end_points), energies.size))
+    details["end_error"] = noise_sigma(values) / math.sqrt(points)
     if np.all(np.isfinite(x)) and np.all(np.isfinite(y)):
         details["moved_by_ends"] = moved_by_its_ends(x, y, background, details, ev_per_unit=model.ev_per_unit)
-        details["shares_of_error"] = [math.sqrt(points / np.sum(block)) for block in end_blocks(np.size(x), points)]
+        details["shares_of_error"] = [math.sqrt(points / np.sum(block)) for block in end_blocks(energies.size, points)]
     return np.asarray(background, dtype=np.float64), details
 
 
 def area_shares(x) -> np.ndarray:
-    """What each point adds to the area over ``x`` (the trapezoids)."""
-    gaps = np.abs(np.diff(np.asarray(x, dtype=np.float64)))
-    return 0.5 * (np.r_[gaps, 0.0] + np.r_[0.0, gaps])
+    """What each point adds to the area over ``x``, in any order of ``x``."""
+    order = np.argsort(x, kind="stable")
+    gaps = np.diff(np.asarray(x, dtype=np.float64)[order])
+    shares = np.empty(order.size)
+    shares[order] = 0.5 * (np.append(gaps, 0.0) + np.append(0.0, gaps))
+    return shares
+
+
+def area_response(x, jacobian, peaks) -> np.ndarray:
+    """How much the area of the peaks that a fit finds changes with the
+    background at each point of ``x``. ``jacobian``: what each free value
+    changes at ``x``; ``peaks``: which of them belong to a peak, not to a step.
+    (Through the curve of the peaks, not through their values: where the data
+    do not tell two of these apart, their sum is still known.)"""
+    return area_shares(x) @ jacobian[:, peaks] @ np.linalg.pinv(jacobian)[peaks]
 
 
 def area_uncertainty(details, felt, area) -> float:
     """The share of the ``area`` of the lines that is uncertain because the
     ends of a background from the data hang on noise (its ``details``, from
     :func:`data_background_details`). ``felt``: how much a change of the
-    background at each point changes the area that the fit finds."""
+    background at each point changes the area that the fit finds. (Both of the
+    peaks alone, over the same points. A step has no area: with the steps in
+    it, the area was so large that no peak on them was uncertain.)"""
     error = float(details["end_error"]) * math.hypot(*(
         share * float(felt @ moved) for share, moved in zip(details["shares_of_error"], details["moved_by_ends"])
     ))
@@ -654,10 +693,10 @@ class FitResult:
                 f"The areas are uncertain by {size} from the noise at the ends of the "
                 "background: choose Shirley, which is fitted with the peaks."
             )
-        ends = int(self.model.end_points)
-        if self.data_background is not None and ends > 3 and 2 * ends > self.points:
+        ends, held = int(self.model.end_points), xe._sorted(self.x, self.y)[0].size
+        if self.data_background is not None and ends > 3 and 2 * ends > held:
             said.append(
-                f"Edge average takes {ends} points at each end, and the fit range holds {self.points}: "
+                f"Edge average takes {ends} points at each end, and the fit range holds {held}: "
                 "the background runs through the lines."
             )
         # (Before the next line: a strong line on one point leaves no residual.)
@@ -762,12 +801,28 @@ def _bounds(
     if name == "asymmetry":
         return 0.0, 0.95
     if name == "splitting":
-        return -10.0 * span, 10.0 * span
+        # (As far as it starts, whatever the range: that around the partner
+        # alone can be narrow, and a right ΔE was cut to ten times its width.)
+        far = max(10.0 * span, abs(start) + 2.0 * span)
+        return -far, far
     if name == "ratio":
         return 0.0, 10.0
     if name == "shirley":
         return 0.0, np.inf
     return -np.inf, np.inf
+
+
+def _steps_of(model: FitModel, entries, unit: float, span: float) -> np.ndarray:
+    """What a change of each free value of ``entries`` is measured by: the
+    ``unit`` of the intensities, the width of the line that it moves, widens or
+    splits, ``span`` (the width of the fit range) for the background."""
+    steps = {
+        "height": unit, "offset": unit, "slope": unit / span, "shirley": 1.0 / span,
+        "asymmetry": 1.0, "ratio": 1.0,
+    }
+    return np.array([
+        steps[name] if name in steps else line_width(model, holder) or span for holder, name in entries
+    ])
 
 
 def _directions(jacobian) -> tuple:
@@ -779,7 +834,7 @@ def _directions(jacobian) -> tuple:
     if not felt.size:
         return size, felt, None, None, None, None
     left, values, directions = np.linalg.svd(jacobian[:, felt] / size[felt], full_matrices=False)
-    return size, felt, left, values, directions, values < 1e-6 * values[0]  # (J, from differences, is good to 1e-8)
+    return size, felt, left, values, directions, values < 1e-6 * values[0]  # (J, from differences, is good to 1e-7)
 
 
 def covariance_of(jacobian, variance: float) -> np.ndarray:
@@ -869,6 +924,7 @@ def fit_model(
     if work.fit_range is None:
         work.fit_range = (float(xs.min()), float(xs.max()))
     low, high = float(xs.min()), float(xs.max())
+    span = (high - low) or 1.0
     fixed_background, background_details = data_background_details(work, xs, ys)
     entries = _free_entries(work)
     for holder, name in entries:
@@ -876,26 +932,56 @@ def fit_model(
     for component in work.components:
         component.partner_error = None
     unit = fit_unit(ys)
-    units = np.array([unit if name in INTENSITIES else 1.0 for _holder, name in entries])
+    # The solver gets each free value as its distance from a place near it, in
+    # steps that count for it (:func:`_steps_of`). It stops at, and steps by,
+    # a share of the numbers themselves: with an offset of 1e10 it stopped far
+    # from the peak, and a position and a ΔE of other sizes looked independent.
+    centres = np.array([
+        float(getattr(holder, name).value) if name in ("position", "splitting")
+        else float(np.median(ys)) if name == "offset" else 0.0
+        for holder, name in entries
+    ])
 
-    def apply(values) -> None:
-        for (holder, name), number in zip(entries, values * units):
+    def apply(numbers) -> None:
+        for (holder, name), number in zip(entries, centres + numbers * units):
             getattr(holder, name).value = float(number)
 
     # Most steps of a fit change one value of one line: the others, slow to
     # calculate, are kept (a fit of three lines took half a minute).
+    at = integral_energies(work, xs)
+
     @lru_cache(maxsize=64)
     def metal_line(position, **values) -> np.ndarray:
-        return doniach_sunjic(xs, position, 1.0, **values)
+        return doniach_sunjic(at, position, 1.0, **values)
 
     def curve(shape, x, *, height, **values) -> np.ndarray:
         if shape == "doniach_sunjic":
             return height * metal_line(**values)
         return line_curve(shape, x, height=height, **values)
 
-    def residuals(values) -> np.ndarray:
-        apply(values)
-        return (evaluate(work, xs, fixed_background, curve=curve).total - ys) / unit
+    def residuals(numbers) -> np.ndarray:
+        apply(numbers)
+        return (evaluate(work, xs, fixed_background, curve=curve, at=at).total - ys) / unit
+
+    def derivatives(numbers, *, both_sides: bool = False) -> np.ndarray:
+        """How the residuals change with each free value, from a small step to
+        one side (good to 1e-6: on its way the solver needs no more) or to
+        ``both_sides`` (1e-7: what the errors are made of, where two values that
+        do the same to the curve must be alike)."""
+        here = residuals(numbers)
+        columns = []
+        for index, step in enumerate(_steps_of(work, entries, unit, span) / units):
+            linear = entries[index][1] in LINEAR_PARAMETERS
+            near, far, at_near = numbers.copy(), numbers.copy(), here
+            if both_sides and not linear:
+                near[index], far[index] = np.clip(numbers[index] + 1e-4 * step * np.array([-1, 1]), *limits[:, index])
+                at_near = residuals(near)
+            else:
+                step *= 1.0 if linear else 1e-6
+                far[index] += step if numbers[index] + step <= limits[1, index] else -step
+            columns.append((residuals(far) - at_near) / (far[index] - near[index]))
+        apply(numbers)  # as it was
+        return np.array(columns).T
 
     evaluations = 1
     uneven_errors = single = False
@@ -917,10 +1003,15 @@ def fit_model(
                 if name == "position":
                     bounds[index] = (start[index] - window, start[index] + window)
         start = np.clip(start, bounds[:, 0], bounds[:, 1])
+        for (holder, name), number in zip(entries, start):
+            getattr(holder, name).value = float(number)
+        units = _steps_of(work, entries, unit, span)
+        limits = (bounds.T - centres) / units
         result = least_squares(
             residuals,
-            start / units,
-            bounds=(bounds[:, 0] / units, bounds[:, 1] / units),
+            np.clip((start - centres) / units, *limits),
+            jac=derivatives,
+            bounds=limits,
             method="trf",
             x_scale="jac",
             max_nfev=int(max_evaluations),
@@ -931,17 +1022,28 @@ def fit_model(
         message = str(result.message)
         dof = max(xs.size - len(entries), 1)
         variance = 2.0 * float(result.cost) / dof
-        covariances = error_covariances(result.jac, result.fun, variance)
+        linear = all(name in LINEAR_PARAMETERS for _holder, name in entries)
+        jacobian = result.jac if linear else derivatives(result.x, both_sides=True)
+        covariances = [
+            each * np.outer(units, units) for each in error_covariances(jacobian, result.fun, variance)
+        ]
         uneven_errors = len(covariances) > 1
-        single = uneven_errors and on_single_points(result.jac)
+        single = uneven_errors and on_single_points(jacobian)
         if fixed_background is not None:
-            felt = area_shares(xs) @ result.jac @ np.linalg.pinv(result.jac)
-            curves = evaluate(work, xs, fixed_background).total - fixed_background
-            background_details["area_uncertainty"] = area_uncertainty(
-                background_details, felt, abs(float(area_shares(xs) @ curves))
+            # A value at its limit stays there: that of a step at height 0 took
+            # up a part of each change of the background.
+            moves = np.min(np.abs(limits - result.x), axis=0) > 1e-4
+            peaks = np.array([not (isinstance(holder, Component) and holder.is_step) for holder, _name in entries])
+            curve_of_peaks = sum(
+                line for component in work.components if not component.is_step
+                for _label, line in component_lines(work, component, xs)
             )
-        even = np.sqrt(np.diag(covariances[0])) * units
-        errors = np.sqrt(np.max([np.diag(each) for each in covariances], axis=0)) * units
+            area = abs(float(np.sum(area_shares(xs) * curve_of_peaks)))
+            background_details["area_uncertainty"] = area_uncertainty(
+                background_details, area_response(xs, jacobian[:, moves], peaks[moves]), area
+            )
+        even = np.sqrt(np.diag(covariances[0]))
+        errors = np.sqrt(np.max([np.diag(each) for each in covariances], axis=0))
         # Nor is one determined that could be anywhere between its bounds.
         for each in (even, errors):
             each[each > bounds[:, 1] - bounds[:, 0]] = np.nan
@@ -950,14 +1052,14 @@ def fit_model(
             grown = np.isfinite(plain) and not error <= plain  # (or past its bounds)
             getattr(holder, name).even_error = float(plain) if grown else None
         for component in work.components:
-            at = [
+            place = [
                 index for index, (holder, name) in enumerate(entries)
                 if holder is component and name in ("position", "splitting")
             ]
-            if component.doublet and at:  # the variance of position + splitting
+            if component.doublet and place:  # the variance of position + splitting
                 component.partner_error = (
-                    math.sqrt(max(0.0, *(float(each[np.ix_(at, at)].sum()) for each in covariances)))
-                    if np.all(np.isfinite(errors[at])) else math.nan
+                    math.sqrt(max(0.0, *(float(each[np.ix_(place, place)].sum()) for each in covariances)))
+                    if np.all(np.isfinite(errors[place])) else math.nan
                 )
     evaluation = evaluate(work, xs, fixed_background)
     remainder = ys - evaluation.total
@@ -1243,12 +1345,13 @@ def initialize_background(model: FitModel, x, y) -> None:
     elif model.background == "shirley":
         low_side, high_side = (left, right) if model.binding_energy else (right, left)
         model.offset.value = low_side
-        peaks = np.zeros(xs.shape)
+        at = integral_energies(model, xs)
+        peaks = np.zeros(at.shape)
         for component in model.components:
             if not component.is_step:
-                for _label, curve in component_lines(model, component, xs):
+                for _label, curve in component_lines(model, component, at):
                     peaks = peaks + curve
-        area = trapezoid(xs, peaks)
+        area = trapezoid(at, peaks)
         model.shirley.value = max(0.0, (high_side - low_side) / area) if area > 0 else 0.0
 
 

@@ -15,7 +15,7 @@ import numpy as np
 
 from pyathina.hdf5_reading import h5_get, h5_units
 from pyathina.io import choose_h5_dataset
-from pyathina.nexus_reading import Contents, scaled
+from pyathina.nexus_reading import Contents, scaling
 
 # Dataset names that usually hold each axis (lower case, compared to the
 # last path component).
@@ -71,8 +71,7 @@ def _left_empty(h5: h5py.File, path: str, size: int | None, axis: str) -> str:
 
 def _is_scaled(h5: h5py.File, path: str) -> bool:
     group, _slash, name = path.rpartition("/")
-    values = np.array([1.0, 2.0])
-    return not np.array_equal(scaled(h5_get(h5, group or "/"), name, values), values)
+    return scaling(h5_get(h5, group or "/"), name) != (None, "")
 
 
 def _last_name(dataset: h5py.Dataset) -> str:

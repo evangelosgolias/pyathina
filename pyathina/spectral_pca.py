@@ -192,8 +192,12 @@ def fit_spectral_pca(
                 "invalid_pixels": "excluded_entire_spectrum"}
     if preprocessing == "mean":
         means = matrix.mean(axis=1)
+        # A mean within the rounding errors of its sum is zero: 0.1 + 0.2 - 0.1
+        # - 0.2 left 1e-17 in one order of the layers, and divided by it the
+        # pixel was the whole first component.
+        rounding = indices.size * np.finfo(float).eps * np.abs(matrix).mean(axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):
-            matrix /= np.where(means != 0, means, np.nan)[:, None]
+            matrix /= np.where(np.abs(means) > rounding, means, np.nan)[:, None]
     elif preprocessing == "od":
         if i0 is not None and i0_mask is not None:
             raise ValueError("Choose either an I0 spectrum or an I0 region.")
@@ -325,7 +329,10 @@ def cluster_pca(result: SpectralPCAResult, count: int, clusters: int, *,
     except ImportError as exc:
         raise ValueError("Clustering requires scikit-learn; install it in this Python environment.") from exc
     _check_cancel(cancelled)
+    # From their mean: k-means compares squares, in which a common offset (a
+    # high background) took the difference of two spectra away.
     features = result.scores[:, first:count]
+    features = features - features[result.training].mean(axis=0)
     model = KMeans(n_clusters=int(clusters), n_init=10, random_state=int(seed))
     model.fit(features[result.training])
     _check_cancel(cancelled)

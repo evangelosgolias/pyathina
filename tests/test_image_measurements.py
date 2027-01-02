@@ -350,6 +350,28 @@ class FactorErrorTests(unittest.TestCase):
         self.assertGreater(error, 0.0)
         self.assertEqual(factors_and_errors(stack(values), stack(values), (0, 0, 50, 4)), [(1.0, 0.0)])
 
+    def test_missing_pixels_say_nothing_of_the_noise(self) -> None:
+        # Each reading fills 3 x 3 pixels. 512 missing columns on the left made
+        # the error three times smaller, the same on the right did not.
+        rng = np.random.default_rng(4)
+        readings = np.kron(rng.choice([65.0, 135.0], (32, 64)), np.ones((3, 3)))
+        empty = np.full((96, 512), np.nan)
+        errors = []
+        for values in (readings, np.hstack([empty, readings]), np.hstack([readings, empty])):
+            flat = np.full_like(values, 100.0)
+            [(_factor, error)] = factors_and_errors(stack(values), stack(flat), (0, 0, values.shape[1], 96))
+            errors.append(error)
+        np.testing.assert_allclose(errors, 0.35 / np.sqrt(32 * 64), rtol=0.05)
+        np.testing.assert_allclose(errors, errors[0], rtol=1e-9)
+
+    def test_one_pixel_says_nothing_of_the_error(self) -> None:
+        # Its factor fits exactly: the error was given as 0.
+        first, second = stack(np.full((6, 6), 80.0)), np.full((6, 6), np.nan)
+        second[2, 2] = 100.0
+        for region in ((2, 2, 1, 1), (1, 1, 3, 3)):
+            with self.subTest(region=region), self.assertRaisesRegex(ValueError, "Only one pixel of the region"):
+                factors_and_errors(first, stack(second), region)
+
 
 class ParticleNoiseTests(unittest.TestCase):
     axis = np.arange(256.0)

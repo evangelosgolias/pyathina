@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import NamedTuple, Tuple
 
 import numpy as np
 import xarray as xr
@@ -231,7 +231,7 @@ def unit_scale(units: str, wanted: str) -> float | None:
     one unit, 1000 from keV to eV, as :func:`ev_in` has them; None for
     other units."""
     units, wanted = str(units or "").strip(), str(wanted or "").strip()
-    if units == wanted:
+    if units == wanted or not (no_unit(units) or no_unit(wanted)) and same_unit(units, wanted):
         return 1.0
     given, asked = ev_in(units), ev_in(wanted)
     return None if given is None or asked is None else given / asked
@@ -431,26 +431,135 @@ def pixel_places(coords: np.ndarray) -> np.ndarray:
     return np.where(shared, 0.5 * (edges[:-1] + edges[1:]), coords)
 
 
-def place_in_pixels(coords: np.ndarray, value: float, extrapolate: bool = False) -> float:
-    """The place ``value`` of an axis, counted in pixels from the first one;
-    beyond the ends that of the last pixel, or with ``extrapolate`` as if the
-    steps went on. An axis of one pixel is as long as it is drawn
-    (_coord_edges): a line beside an image of one row was one in that row."""
-    coords = np.asarray(coords, dtype=np.float64)
-    value = float(value)
+def place_in_pixels(coords: np.ndarray, value, extrapolate: bool = False):
+    """The place ``value`` (or an array of them) of an axis, counted in pixels
+    from the first one; beyond the ends that of the last pixel, or with
+    ``extrapolate`` as if the steps went on. Pixels lie where they are drawn
+    (pixel_places): of two layers at one energy a line on the second read the
+    first. An axis of one pixel is as long as it is drawn (_coord_edges): a
+    line beside an image of one row was one in that row."""
+    coords = pixel_places(coords)
+    values = np.asarray(value, dtype=np.float64)
     if coords.size < 2:
-        return value - float(coords[0]) if extrapolate and coords.size else 0.0
+        pixels = values - coords[0] if extrapolate and coords.size else np.zeros(values.shape)
+        return float(pixels) if values.ndim == 0 else pixels
     falling = bool(coords[0] > coords[-1])
     rising = coords[::-1] if falling else coords
     last = coords.size - 1
-    pixel = float(np.interp(value, rising, np.arange(coords.size, dtype=np.float64)))
-    if extrapolate and value < rising[0]:
-        step = rising[1] - rising[0]
-        pixel = float((value - rising[0]) / step) if step > 0.0 else 0.0
-    elif extrapolate and value > rising[-1]:
-        step = rising[-1] - rising[-2]
-        pixel = last + (float((value - rising[-1]) / step) if step > 0.0 else 0.0)
-    return last - pixel if falling else pixel
+    pixels = np.interp(values, rising, np.arange(coords.size, dtype=np.float64))
+    if extrapolate:
+        for beyond, end, step, place in (
+            (values < rising[0], rising[0], rising[1] - rising[0], 0),
+            (values > rising[-1], rising[-1], rising[-1] - rising[-2], last),
+        ):
+            pixels = np.where(beyond, place + (values - end) / step if step > 0.0 else place, pixels)
+    if falling:
+        pixels = last - pixels
+    return float(pixels) if values.ndim == 0 else pixels
+
+
+def place_of_pixel(coords: np.ndarray, pixel):
+    """Where on an axis a place counted in pixels (or an array of them) lies,
+    beyond the ends as if the steps went on: place_in_pixels read backwards."""
+    coords = pixel_places(coords)
+    pixels = np.asarray(pixel, dtype=np.float64)
+    last = coords.size - 1
+    if last < 1:
+        places = np.full(pixels.shape, coords[0])
+    else:
+        places = np.interp(pixels, np.arange(coords.size, dtype=np.float64), coords)
+        places = np.where(pixels < 0, coords[0] + pixels * (coords[1] - coords[0]), places)
+        places = np.where(pixels > last, coords[-1] + (pixels - last) * (coords[-1] - coords[-2]), places)
+    return float(places) if pixels.ndim == 0 else places
+
+
+class LineSamples(NamedTuple):
+    """A straight line on an image with an uneven axis. Counted in pixels it
+    bends where the steps change, so each sample has its own direction: that of
+    the line over as many pixels as it is wide. (Of one step alone it is not:
+    times read back 5 % uneven blurred a wide line and folded its band.)"""
+
+    x: np.ndarray  # where the samples lie, in pixels
+    y: np.ndarray
+    across_x: np.ndarray  # one pixel across the line there
+    across_y: np.ndarray
+    distance: np.ndarray  # from the start along the line, in pixels
+
+
+def line_samples(x_coords, y_coords, start_xy, end_xy, width_px: int = 1) -> LineSamples | None:
+    """How a line ``width_px`` pixels wide is sampled on an image with an
+    uneven axis: evenly spaced in the axes' units, as line_distance_axis has
+    them, by the finest step. None on even axes, where samples evenly spaced
+    in pixels are that too."""
+    axes = pixel_places(x_coords), pixel_places(y_coords)
+    if not any(map(is_uneven, axes)):
+        return None
+    ends = tuple(zip(start_xy, end_xy))
+    step_x, step_y = (
+        np.min(steps, initial=np.inf, where=steps > 0.0) for steps in (np.abs(np.diff(coords)) for coords in axes)
+    )
+    (x0, x1), (y0, y1) = ends
+    pixels = float(np.hypot((x1 - x0) / step_x, (y1 - y0) / step_y))
+    # A few fast frames in a long scan would ask for millions.
+    count = int(min(max(np.ceil(pixels - PIXEL_ROUNDING), 1.0), 4095.0)) + 1
+
+    def pixels_at(parts) -> np.ndarray:
+        """The pixels (x, y) at these parts of the line, 0 to 1."""
+        return np.array([
+            place_in_pixels(coords, start + parts * (end - start), extrapolate=True) for coords, (start, end) in zip(axes, ends)
+        ])
+
+    # The distance goes round the bends, which lie between the samples too.
+    way = np.linspace(0.0, 1.0, count)
+    bends = [(coords - start) / (end - start) for coords, (start, end) in zip(axes, ends) if end != start]
+    stops = np.unique(np.concatenate([way, *bends]))
+    stops = stops[(stops >= 0.0) & (stops <= 1.0)]
+    gone = np.append(0.0, np.cumsum(np.hypot(*np.diff(pixels_at(stops)))))
+    distance = np.interp(way, stops, gone)
+    whole = gone[-1] or 1.0  # (a line without length)
+
+    def part_at(distances) -> np.ndarray:
+        """Where on the line these distances are, also before and after it."""
+        past = np.minimum(distances, 0.0) + np.maximum(distances - whole, 0.0)
+        return np.interp(distances, gone, stops) + past / whole
+
+    half = 0.5 * max(1, int(width_px))  # (over a width a bend of up to 76° folds no band)
+    along = pixels_at(part_at(distance + half)) - pixels_at(part_at(distance - half))
+    length = np.hypot(*along)
+    length[length == 0.0] = 1.0
+    return LineSamples(*pixels_at(way), -along[1] / length, along[0] / length, distance)
+
+
+def line_band(x_coords, y_coords, start_xy, end_xy, width_px: int) -> list[tuple[float, float]]:
+    """The corners of what a line ``width_px`` pixels wide takes of an image,
+    in the axes' units: half the width on each side, in pixels, as the line is
+    sampled. A line without length: a square."""
+    half = 0.5 * max(1, int(width_px))
+    first, last = (
+        np.array([place_in_pixels(coords, value, extrapolate=True) for coords, value in zip((x_coords, y_coords), point)])
+        for point in (start_xy, end_xy)
+    )
+    delta = last - first
+    length = float(np.hypot(*delta))
+    samples = line_samples(x_coords, y_coords, start_xy, end_xy, width_px)
+    if length <= 1e-12:
+        corners = first + half * np.array([(-1, -1), (1, -1), (1, 1), (-1, 1)])
+    elif samples is None:
+        offset = np.array([-delta[1], delta[0]]) / length * half
+        corners = np.array([first + offset, last + offset, last - offset, first - offset])
+    else:
+        middle, offset = np.column_stack(samples[:2]), half * np.column_stack(samples[2:4])
+        corners = np.concatenate([middle + offset, (middle - offset)[::-1]])
+    corners = np.column_stack([place_of_pixel(x_coords, corners[:, 0]), place_of_pixel(y_coords, corners[:, 1])])
+    if length > 1e-12 and samples is not None:
+        # Only where the edge turns: thousands of points were drawn.
+        steps = np.diff(corners, axis=0, append=corners[:1]) / np.ptp(corners, axis=0).clip(np.finfo(float).tiny)
+        before = np.roll(steps, 1, axis=0)
+        turns = np.abs(before[:, 0] * steps[:, 1] - before[:, 1] * steps[:, 0])
+        kept = turns > 1e-9 * np.hypot(*before.T) * np.hypot(*steps.T)
+        kept[[0, len(middle) - 1, len(middle), -1]] = True
+        corners = corners[kept]
+    return [(float(x), float(y)) for x, y in corners]
 
 
 def nearest_pixel(coords: np.ndarray, value: float) -> int:
@@ -483,6 +592,18 @@ def runs_one_way(coords: np.ndarray) -> bool:
     return bool(back <= 0.1 * (values[-1] - values[0]) / (values.size - 1))
 
 
+def layers_counted(z_coords: np.ndarray) -> bool:
+    """Whether the Slice viewer counts the layers: a z that turns back (a
+    field run up and down, energies in no order) or is one value can be no
+    axis of an image."""
+    return z_coords.size > 1 and not (runs_one_way(z_coords) and z_coords[0] != z_coords[-1])
+
+
+def layer_places(z_coords: np.ndarray) -> np.ndarray:
+    """Where the Slice viewer draws the layers of a stack."""
+    return pixel_places(np.arange(z_coords.size) if layers_counted(z_coords) else z_coords)
+
+
 def falls(coords: np.ndarray) -> bool:
     """Whether an axis is stored from high to low."""
     values = np.asarray(coords, dtype=np.float64)
@@ -511,6 +632,29 @@ def steps_differ(coords: np.ndarray) -> bool:
         return False
     off = np.max(np.abs(values - np.linspace(values[0], values[-1], values.size)))
     return bool(off > np.finfo(np.float32).eps * np.max(np.abs(values)))
+
+
+def same_places(own, others) -> bool:
+    """Whether two axes have the same values: to a millionth of each value (what
+    a text file or single precision keeps of it) or, beside 0, a thousandth of
+    the smallest step; but where both run one way never further apart than
+    a quarter of the mean step (images taken one after the other at one energy
+    have no steps, only what the reading adds).
+    (To a part of the values alone, 700.005 eV was 700 eV, five steps of a fine
+    scan, and pixels at 1 mm were the same backwards. A quarter of the smallest
+    step would be less than what single precision keeps of energies read back,
+    some of which are nearly alike.)"""
+    own, others = (np.asarray(values, dtype=np.float64) for values in (own, others))
+    if own.shape != others.shape:
+        return False
+    steps = np.abs(np.concatenate([np.diff(own), np.diff(others)]))
+    steps = steps[np.isfinite(steps) & (steps > 0.0)]
+    largest = float(np.max(np.abs(others[np.isfinite(others)]), initial=0.0))
+    near = max(1e-9 * largest, 1e-3 * float(np.min(steps)) if steps.size else 0.0)
+    same = np.isclose(own, others, rtol=1e-6, atol=near, equal_nan=True)
+    if steps.size and runs_one_way(own) and runs_one_way(others):
+        same &= ~(np.abs(own - others) > 0.25 * np.mean(steps))
+    return bool(np.all(same))
 
 
 def even_grid(coords: np.ndarray) -> np.ndarray:
@@ -955,6 +1099,14 @@ class ImageStack:
             values = np.asarray(result.data)
             if output is None:
                 template = result
+                if values.size > self.data[0].size:
+                    # The operation itself has seen that one chunk fits.
+                    size, memory = float(count) * values.nbytes, physical_memory()
+                    if memory is not None and size > memory / 2:
+                        raise ValueError(
+                            f"The result for all {count} chunks would take {size / 2**30:.3g} GB; this computer "
+                            f"has {memory / 2**30:.3g} GB. Work on one chunk at a time, or bin the images first."
+                        )
                 output = np.empty((count, *values.shape), dtype=values.dtype)
             elif values.shape != output.shape[1:]:
                 raise ValueError(
@@ -1147,31 +1299,22 @@ class ImageStack:
         )
 
     def line_samples_px(
-        self,
-        start_xy: tuple[float, float],
-        end_xy: tuple[float, float],
-    ) -> tuple[np.ndarray, np.ndarray] | None:
-        """The pixels (x, y) at which a line is sampled on an image with an
-        uneven axis: evenly spaced in the axes' units, as line_distance_axis
-        has them, by the finest step. None on even axes, where samples evenly
-        spaced in pixels are that too."""
-        if not (is_uneven(self.x_coords) or is_uneven(self.y_coords)):
-            return None
-        (x0, y0), (x1, y1) = start_xy, end_xy
-        step_x, step_y = (
-            np.min(steps, initial=np.inf, where=steps > 0.0)
-            for steps in (np.abs(np.diff(self.x_coords)), np.abs(np.diff(self.y_coords)))
-        )
-        pixels = float(np.hypot((x1 - x0) / step_x, (y1 - y0) / step_y))
-        # A few fast frames in a long scan would ask for millions.
-        count = int(min(max(np.ceil(pixels - PIXEL_ROUNDING), 1.0), 4095.0)) + 1
-        return tuple(
-            np.array([
-                self.coord_to_pixel_float_extrapolated(axis, value)
-                for value in np.linspace(start, end, count)
-            ])
-            for axis, start, end in (("x", x0, x1), ("y", y0, y1))
-        )
+        self, start_xy: tuple[float, float], end_xy: tuple[float, float], width_px: int = 1
+    ) -> LineSamples | None:
+        """How a line is sampled (line_samples): None on even axes."""
+        return line_samples(self.x_coords, self.y_coords, start_xy, end_xy, width_px)
+
+    def line_on_pixels(self, start_xy: tuple[float, float], end_xy: tuple[float, float], width_px: int) -> dict:
+        """A line as processing.line_profile_from_image takes it: its ends and
+        samples in pixels, its width, and which axes fall."""
+        start_px, end_px = self.physical_line_to_pixel(start_xy, end_xy)
+        return {
+            "start_xy": start_px,
+            "end_xy": end_px,
+            "width_px": int(width_px),
+            "samples": self.line_samples_px(start_xy, end_xy, width_px),
+            "falling": (falls(self.x_coords), falls(self.y_coords)),
+        }
 
     def line_distance_axis(
         self,
@@ -1197,23 +1340,7 @@ class ImageStack:
         return float(self.z_coords[int(index)])
 
     def pixel_to_coord_float(self, axis: str, pixel: float) -> float:
-        coords = np.asarray(getattr(self, f"{axis}_coords"), dtype=np.float64)
-        if coords.size == 0:
-            raise ValueError(f"Axis {axis!r} has no coordinates")
-        if coords.size == 1:
-            return float(coords[0])
-
-        idx = np.arange(coords.size, dtype=np.float64)
-        pixel = float(pixel)
-        if pixel <= idx[0]:
-            denom = idx[1] - idx[0]
-            slope = (coords[1] - coords[0]) / denom if abs(denom) > 0.0 else 0.0
-            return float(coords[0] + (pixel - idx[0]) * slope)
-        if pixel >= idx[-1]:
-            denom = idx[-1] - idx[-2]
-            slope = (coords[-1] - coords[-2]) / denom if abs(denom) > 0.0 else 0.0
-            return float(coords[-1] + (pixel - idx[-1]) * slope)
-        return float(np.interp(pixel, idx, coords))
+        return place_of_pixel(getattr(self, f"{axis}_coords"), pixel)
 
     def pixel_roi_to_physical(self, roi: tuple[int, int, int, int]) -> tuple[float, float, float, float]:
         x0, y0, w, h = (int(v) for v in roi)

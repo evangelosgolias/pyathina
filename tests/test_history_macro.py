@@ -754,15 +754,15 @@ class ButtonTests(_Buttons):
         window._show_warp(matrix)
         window._applied_warp = (matrix.copy(), None, None)
         window._warp_changed()
-        self.assert_does_the_same(
-            self.made_by(window.save_requested.emit), "w2 = Warp(w2, [[1.01, 0.02, -1.5], [-0.01, 0.99, 2.0]])", "result = XMCD(w1, w2, 1.21)"
-        )
+        made = self.assert_does_the_same(self.made_by(window.save_requested.emit), "result = XMCD(w1, w2, 1.21)")
+        self.assertIn("w2 = Warp(w2.astype(float), [[1.01, 0.02, ", made.text)  # with the shift in it: w2 is interpolated once
+        self.assertNotIn("Shift(", made.text)
         window.close()
 
     def test_xmcd_within_a_stack(self) -> None:
         for count, action, line in (
             (2, self.window._calculate_active_two_layer_xmcd, "result = XMCD(stack[0], stack[1])"),
-            (5, self.window.calculate_split_stack_xmcd, "result = XMCD(Average(stack[:half]), Average(stack[half:]))"),
+            (5, self.window.calculate_split_stack_xmcd, 'result = XMCD(stack[:half].astype(float).mean("z", skipna=False), stack[half:].astype(float).mean("z", skipna=False))'),
             (6, self.window.calculate_split_stack_xmcd, "half = (len(stack) + 1) // 2"),
         ):
             with self.subTest(count=count):
@@ -771,6 +771,27 @@ class ButtonTests(_Buttons):
                                  flattening_kind="multiplicative", apply_all_layers=True):
                     self.window.flatten_active_background()
                 self.assert_does_the_same(self.made_by(action), "stack = Flatten(stack, 21, divide=True)", line)
+
+    def test_split_stack_with_an_empty_layer_later(self) -> None:
+        # The macro of a good file, used for one where a whole layer is
+        # missing: Split Stack has no result there.
+        for count in (4, 5):
+            values = np.concatenate([frames(), frames(seed=3)])[:count].astype(np.float32)
+            self.load("good", values)
+            made, same, said = self.macro_of(self.made_by(self.window.calculate_split_stack_xmcd))
+            self.assertTrue(same, said)
+            for layer in (0, count - 1):
+                lacking = values.copy()
+                lacking[layer] = np.nan
+                with self.subTest(count=count, layer=layer):
+                    console = self.window._console_window().console
+                    names = {**names_for(console), **console.locals}
+                    exec(made.text, names)
+                    self.load(f"bad{count}{layer}", lacking)
+                    menu = self.made_by(self.window.calculate_split_stack_xmcd)
+                    again = names[made.name](str(self.folder / f"bad{count}{layer}.tif"))
+                    self.assertTrue(np.isnan(menu.stack.data).all())
+                    np.testing.assert_array_equal(np.squeeze(np.asarray(again)), menu.stack.data[0])
 
     def test_formulas(self) -> None:
         first, second = self.load("a", frames()[:2]), self.load("b", frames()[2:4] * 0.8)

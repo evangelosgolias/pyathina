@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 import xarray as xr
 
-from pyathina.k_conversion import K_PER_ROOT_EV, KSettings, convert, k_extent, kinetic_energy
+from pyathina.k_conversion import K_PER_ROOT_EV, KSettings, beyond_remark, convert, k_extent, kinetic_energy
 from pyathina.models import ImageStack
 
 ENERGY = np.linspace(40.0, 46.0, 7)  # layers
@@ -118,9 +118,10 @@ class TwoAxesTests(unittest.TestCase):
                     u1, u2 = forward(alpha[inside], beta[inside], geometry)
                     np.testing.assert_allclose(root * u1, k1[inside], atol=1e-9)
                     np.testing.assert_allclose(root * u2, k2[inside], atol=1e-9)
-            # The k axes reach as far as the highest energy takes the angles.
+            # The k axes reach as far as the highest energy takes the angles,
+            # normal emission (between two of the first ones) among them.
             root = K_PER_ROOT_EV * np.sqrt(ENERGY[-1])
-            a, b = np.meshgrid(np.radians(THETA - 0.5), np.radians(TILT + 1.0))
+            a, b = np.meshgrid(np.radians(np.append(THETA - 0.5, 0.0)), np.radians(TILT + 1.0))
             u1, u2 = forward(a, b, geometry)
             np.testing.assert_allclose(of_theta.x_coords[[0, -1]], root * np.array([u1.min(), u1.max()]))
             np.testing.assert_allclose(of_theta.y_coords[[0, -1]], root * np.array([u2.min(), u2.max()]))
@@ -167,6 +168,17 @@ class TwoAxesTests(unittest.TestCase):
         shifted = KSettings("z", "x", angle_zero=0.5)
         np.testing.assert_allclose(convert(in_rad, shifted).x_coords, convert(in_deg, shifted).x_coords)
         np.testing.assert_allclose(k_extent(in_rad, shifted)["angles_deg"], (-15.5, 14.5))
+
+    def test_an_energy_axis_in_megaelectronvolts(self) -> None:
+        # MeV was read as meV: an axis of k shorter by a factor of 31623.
+        settings = KSettings("z", "x")
+        energy = np.linspace(40.0, 60.0, 4)
+        wanted = convert(stack_of(np.ones((4, 2, 31)), x=np.linspace(-15.0, 15.0, 31), y=np.arange(2.0), z=energy), settings)
+        for unit, size in (("MeV", 1e6), ("meV", 1e-3), ("mev", 1e-3), ("keV", 1e3), ("KEV", 1e3), ("EV", 1.0), ("", 1.0)):
+            stack = stack_of(
+                np.ones((4, 2, 31)), x=np.linspace(-15.0, 15.0, 31), y=np.arange(2.0), z=energy / size, units=("deg", "", unit)
+            )
+            np.testing.assert_allclose(convert(stack, settings).x_coords, wanted.x_coords, err_msg=unit)
 
     def test_layers_of_k_drop_the_names_of_the_source_layers(self) -> None:
         tilt = np.linspace(-10.0, 10.0, 5)
@@ -249,6 +261,150 @@ class TwoAxesTests(unittest.TestCase):
                 convert(stack, settings)
         with self.assertRaises(ValueError):
             convert(stack_of(theta * (1 + 1j)), KSettings("z", "x"))
+
+    def test_k_reaches_normal_emission_between_the_angles_measured(self) -> None:
+        # The k of the formulas on a fine grid over what was measured, 0° in
+        # it, whether an angle was measured there or not. (Without one the
+        # second k ended too early, and the column at k = 0 was empty.)
+        energy = np.array([40.0, 60.0])
+        photon = np.linspace(60.0, 90.0, 4)
+
+        def units(alpha, beta, geometry):
+            if geometry == "tilt":
+                return np.sin(alpha) * np.ones_like(beta), np.cos(alpha) * np.sin(beta)
+            sinc = np.sinc(np.hypot(alpha, beta) / np.pi)
+            return alpha * sinc, beta * sinc
+
+        def fine(ends):
+            return np.radians(np.union1d(np.linspace(ends[0], ends[-1], 301), 0.0 if ends[0] < 0.0 < ends[-1] else ends[0]))
+
+        for first, second in (
+            (np.linspace(-15.0, 15.0, 4), np.linspace(5.0, 25.0, 5)), (np.linspace(-20.0, 7.0, 6), np.linspace(-11.0, 30.0, 4)),
+            (np.linspace(10.0, 35.0, 6), np.linspace(-9.0, 15.0, 4)), (np.linspace(-15.0, 15.0, 4), np.linspace(-15.0, -5.0, 3)),
+            (np.linspace(20.0, 50.0, 7), np.linspace(-45.0, -30.0, 3)),
+        ):
+            for geometry in ("tilt", "deflector"):
+                stack = stack_of(first + 2.0 * second[:, None] + np.zeros((2, 1, 1)), x=first, y=second, z=energy)
+                settings = KSettings("z", "x", second="angle", second_axis="y", geometry=geometry, points=101, second_points=61)
+                result = convert(stack, settings)
+                unit1, unit2 = units(fine(first)[None, :], fine(second)[:, None], geometry)
+                with self.subTest(geometry=geometry, first=first[[0, -1]], second=second[[0, -1]]):
+                    for k, unit in ((result.x_coords, unit1), (result.y_coords, unit2)):
+                        reach = K_PER_ROOT_EV * np.sqrt(energy)[:, None] * [unit.min(), unit.max()]
+                        np.testing.assert_allclose(k[[0, -1]], [reach.min(), reach.max()], rtol=1e-9)
+                    # What the dialog says before is what comes.
+                    self.assertEqual(k_extent(stack, settings)["k"], (result.x_coords[0], result.x_coords[-1]))
+                    if first[0] == -first[-1] and second[0] > 0.0:  # the largest k₂: at k₁ = 0 of the highest energy
+                        self.assertAlmostEqual(result.data[1, -1, 50], 2.0 * second[-1], places=6)
+            settings = KSettings("z", "x", "binding", work_function=4.5, second="photon", second_axis="y", inner_potential=12.0)
+            stack = stack_of(np.ones((2, 4, first.size)), x=first, y=photon, z=[0.0, 1.0], units=("deg", "eV", "eV"))
+            result = convert(stack, settings)
+            cosines = np.cos(fine(first)) ** 2
+            ends = K_PER_ROOT_EV * np.sqrt([54.5 * cosines.min() + 12.0, 85.5 * cosines.max() + 12.0])
+            np.testing.assert_allclose(result.y_coords[[0, -1]], ends, rtol=1e-9)
+            self.assertEqual(k_extent(stack, settings)["k"], (result.x_coords[0], result.x_coords[-1]))
+
+    def test_a_band_lies_where_the_formulas_put_it(self) -> None:
+        # A parabola E_B = 0.3 (k₁² + k₂²) measured without an angle at 0°,
+        # against itself at the k of the result.
+        def band(k1, k2, binding):
+            return np.exp(-(((binding - 0.3 * (k1**2 + k2**2)) / 0.4) ** 2))
+
+        first, second, binding = np.linspace(-15.0, 15.0, 100), np.linspace(12.0, -7.0, 80), np.array([0.0, 0.5])
+        alpha, beta, layers = np.radians(first), np.radians(second)[:, None], binding[:, None, None]
+        root = K_PER_ROOT_EV * np.sqrt(55.5 - layers)
+        sinc = np.sinc(np.hypot(alpha, beta) / np.pi)
+        photon = np.linspace(50.0, 90.0, 80)
+        e_kin = photon[:, None] - 4.5 - layers
+        for name, k1, k2 in (
+            ("tilt", root * np.sin(alpha), root * np.cos(alpha) * np.sin(beta)),
+            ("deflector", root * alpha * sinc, root * beta * sinc),
+            ("photon", K_PER_ROOT_EV * np.sqrt(e_kin) * np.sin(alpha), K_PER_ROOT_EV * np.sqrt(e_kin * np.cos(alpha) ** 2 + 12.0)),
+        ):
+            middle = 4.0 if name == "photon" else 0.0
+            stack = stack_of(
+                band(k1, k2 - middle, layers), x=first, y=photon if name == "photon" else second, z=binding,
+                units=("deg", "eV" if name == "photon" else "deg", "eV"),
+            )
+            result = convert(stack, KSettings(
+                "z", "x", "binding", 60.0, 4.5, second="photon" if name == "photon" else "angle", second_axis="y",
+                inner_potential=12.0, geometry="tilt" if name == "photon" else name,
+            ))
+            expected = band(result.x_coords, result.y_coords[:, None] - middle, layers)
+            inside = np.isfinite(result.data)
+            with self.subTest(name):
+                self.assertGreater(inside.mean(), 0.7)
+                np.testing.assert_allclose(result.data[inside], expected[inside], atol=2e-3)
+
+    def test_the_dialog_and_the_conversion_refuse_alike(self) -> None:
+        stack = stack_of(np.ones((7, 22, 31)))
+        wide = stack_of(np.ones((7, 21, 31)), x=np.linspace(65.0, 75.0, 31), y=np.linspace(65.0, 75.0, 21))
+        high = stack_of(np.ones((7, 21, 31)), y=np.linspace(71.0, 91.0, 21))
+        turning = stack_of(np.ones((7, 3, 31)), y=[0.0, 2.0, 1.0])
+        two = {"second": "angle", "second_axis": "y"}
+        for data, settings, words in (
+            (stack, KSettings("x", "x"), "an axis each"),
+            (stack, KSettings("z", "x", second="angle", second_axis="x"), "an axis each"),
+            (stack, KSettings("z", "x", second="photon", second_axis="y"), "kinetic energy does not say"),
+            (high, KSettings("z", "x", **two), "second axis"),
+            # Each below 90°, but √(α² + β²) is 92° and more: an empty map.
+            (wide, KSettings("z", "x", geometry="deflector", **two), "90° or more from normal emission everywhere"),
+            (turning, KSettings("z", "x", **two), "rise or fall"),
+            (stack, KSettings("z", "x", points=1), "One point cannot hold k"),
+            (stack, KSettings("z", "x", second_points=1, **two), "One point cannot hold k"),
+        ):
+            for ask in (convert, k_extent):
+                with self.subTest(words, ask=ask.__name__), self.assertRaisesRegex(ValueError, words):
+                    ask(data, settings)
+        self.assertTrue(np.isfinite(convert(wide, KSettings("z", "x", **two)).data).any())  # tilted it is right
+
+    def test_a_deflector_map_with_corners_beyond_90_degrees(self) -> None:
+        # What lies below 90° is converted; the corners have no k, whatever
+        # numbers the file holds there.
+        angles = np.linspace(-80.0, 80.0, 81)
+        alpha, beta = np.radians(angles), np.radians(angles)[:, None]
+        eta = np.hypot(alpha, beta)
+        sinc = np.sinc(eta / np.pi)
+        root = K_PER_ROOT_EV * np.sqrt(40.0)
+        values = np.where(eta < np.pi / 2.0, 3.0 + np.sin(root * alpha * sinc) + root * beta * sinc, 1e6)
+        stack = stack_of(values[None], x=angles, y=angles, z=[40.0])
+        settings = KSettings("z", "x", second="angle", second_axis="y", geometry="deflector")
+        result = convert(stack, settings)
+        k1, k2 = result.x_coords, result.y_coords[:, None]
+        inside = np.isfinite(result.data[0])
+        self.assertGreater(inside.mean(), 0.6)
+        np.testing.assert_allclose(result.data[0][inside], (3.0 + np.sin(k1) + k2 + 0.0 * inside)[inside], atol=0.02)
+        np.testing.assert_allclose(k1[[0, -1]], root * np.sin(np.radians([-80.0, 80.0])))
+        extent = k_extent(stack, settings)
+        self.assertEqual(extent["k"], (k1[0], k1[-1]))
+        self.assertAlmostEqual(extent["beyond"], (eta >= np.pi / 2.0).mean())
+        self.assertRegex(beyond_remark(extent), r"^10\.?\d* % of the directions are 90° or more")
+        self.assertEqual(beyond_remark(k_extent(stack, KSettings("z", "x", second="angle", second_axis="y"))), "")
+
+    def test_a_single_angle(self) -> None:
+        # At normal emission: one column, k = 0. (Two came, the same.)
+        values = np.arange(35.0).reshape(7, 5, 1)
+        at_zero = stack_of(values, x=[1.5], y=np.arange(5.0), units=("deg", "", "eV"))
+        settings = KSettings("z", "x", angle_zero=1.5)
+        result = convert(at_zero, settings)
+        np.testing.assert_array_equal(result.data, values)
+        np.testing.assert_array_equal(result.x_coords, [0.0])
+        np.testing.assert_array_equal(convert(at_zero, KSettings("z", "x", angle_zero=1.5, points=1)).data, values)
+        with self.assertRaisesRegex(ValueError, "at one k"):
+            convert(at_zero, KSettings("z", "x", angle_zero=1.5, points=9))
+        # An average of angles is 0° but for rounding, also in single precision.
+        for angle, zero in ((1.17e-16, 0.0), (0.1 * 3, 0.3), (float(np.float32(5.2)), 5.2)):
+            result = convert(stack_of(values, x=[angle], y=np.arange(5.0), units=("deg", "", "eV")), KSettings("z", "x", angle_zero=zero))
+            np.testing.assert_array_equal(result.data, values)
+            np.testing.assert_array_equal(result.x_coords, [0.0])
+        # Beside it, one energy: one k, found again. At several energies it
+        # is a k of its own at each, and nothing lies between them.
+        beside = stack_of(values[:1], x=[11.5], y=np.arange(5.0), z=[50.0], units=("deg", "", "eV"))
+        result = convert(beside, settings)
+        np.testing.assert_array_equal(result.data, values[:1])
+        np.testing.assert_allclose(result.x_coords, [K_PER_ROOT_EV * np.sqrt(50.0) * np.sin(np.radians(10.0))])
+        with self.assertRaisesRegex(ValueError, "single value"):
+            convert(at_zero, KSettings("z", "x"))
 
 
 if __name__ == "__main__":

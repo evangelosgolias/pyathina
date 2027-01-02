@@ -5,6 +5,7 @@ what is right by the axes, refused, or said."""
 from __future__ import annotations
 
 import os
+import re
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -22,6 +23,7 @@ from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog
 
 from pyathina import complex_data
+from pyathina.complex_dialogs import CombineComplexDialog
 from pyathina.experiment import Experiment
 from pyathina.image_operations import by_number_note, only_numbered_note
 from pyathina.models import ImageStack
@@ -98,6 +100,18 @@ class AxesTests(unittest.TestCase):
         ):
             self.assertEqual(by_number_note(one, other, ("a", "b")), "")
             self.assertEqual(calculate_xmcd_stack(one, other).data.shape, (20, 6, 8))
+
+    def test_layers_whose_units_do_not_go_together(self) -> None:
+        field = np.array([10.0, 20.0, 30.0, 40.0])
+        one = dataset(field, unit="mT", label="Field")
+        said = " Note: the layers are in mT in a and in T in b, and are paired by their number."
+        self.assertEqual(by_number_note(one, dataset(field[::-1] / 1000, unit="T", label="Field"), ("a", "b")), said)
+        for other in (
+            dataset(field[::-1], unit="mT", label="Field"), dataset(field, unit="", label="Field"),
+            dataset(field, unit="index", label="layer"), dataset(),
+        ):
+            self.assertEqual(by_number_note(one, other, ("a", "b")), "")
+        self.assertEqual(by_number_note(dataset(field, unit="deg"), dataset(field[::-1], unit="°"), ("a", "b")), "")
 
     def test_a_calculation_goes_on_and_says_it(self) -> None:
         # A formula may well be meant for other energies: one scan less another.
@@ -181,6 +195,33 @@ class WindowTests(MainWindowTestCase):
             self.said_after(window.make_stack_from_selected, scan(), dataset(ENERGIES / 1000, unit="keV")),
         )
 
+    def test_signals_in_other_units_are_said(self) -> None:
+        window = self.window
+
+        def signal(unit: str) -> ImageStack:
+            stack = dataset()
+            stack.data_array.attrs["units"] = unit
+            return stack
+
+        def combined(ids):
+            with patch.object(CombineComplexDialog, "mode", return_value=mode):
+                window.combine_selected_as_complex()
+
+        combined.__name__ = "make_complex"
+        told = re.compile(r"Note: the values are in nA in w\S* and in pA in w\S*, and are not converted\.$")
+        for mode in ("real_imaginary", "magnitude_phase"):
+            commands = [combined] if mode == "magnitude_phase" else [
+                combined, window.calculate_selected_xmcd, window.normalize_active_stack_by_stack, window.open_interactive_xmcd,
+            ]
+            for command in commands:
+                with self.subTest(command=command.__name__, mode=mode):
+                    wanted = self.assertRegex if mode == "real_imaginary" else self.assertNotRegex
+                    wanted(self.said_after(command, signal("nA"), signal("pA")), told)
+                    for units in (("nA", "nA"), ("nA", ""), ("", ""), ("nA", "a.u."), ("µm", "um")):
+                        self.assertNotIn("ote: ", self.said_after(command, *map(signal, units)))
+        # A formula may divide by a current: nothing to say.
+        self.assertNotIn("ote: ", self.said_after(window.calculate_selected_image_expression, signal("counts"), signal("nA")))
+
     def test_an_interactive_window_says_it_and_it_stays(self) -> None:
         # The window tells of itself once more as it comes to the front: that
         # wiped the sentence out at once.
@@ -215,6 +256,10 @@ class ConsoleTests(unittest.TestCase):
             ("one", dataset()), ("wide", dataset(pixel=0.2)),
         ):
             experiment.add_stack(stack, name=name)
+        for name, unit in (("nano", "nA"), ("pico", "pA")):
+            stack = dataset()
+            stack.data_array.attrs["units"] = unit
+            experiment.add_stack(stack, name=name)
         console = WaveConsole(PyAthinaSession(experiment))
         for line, wanted in (
             ("a = Normalise(plus, late)", "layer 7 is at 707 eV in plus and at 708 eV in late"),
@@ -223,6 +268,10 @@ class ConsoleTests(unittest.TestCase):
             ("a = XMCD(plus, late)", "layer 7 is at 707 eV in plus and at 708 eV in late"),
             ("a = Stitch([plus, late], [(0, 0), (4, 0)])", "Stitch: Note: layer 7 is at 707 eV"),
             ("a = XMCD(plus, kev)", ""),
+            ("a = XMCD(nano, pico)", "the values are in nA in nano and in pA in pico, and are not converted"),
+            ("a = Normalise(nano, pico)", "the values are in nA in nano and in pA in pico, and are not converted"),
+            ("a = XMCD(nano, one)", ""),
+            ('a = Formula("w1 / w2", nano, pico)', ""),
             ('a = Formula("w1 - w2", plus, late)', "layer 7 is at 707 eV"),
             ("a = MakeStack([plus, kev])", "MakeStack: its layers only numbered: the z axes are not all Energy (eV)."),
             ("a = MakeStack([plus, plus])", ""),

@@ -124,7 +124,8 @@ files, whatever the ending: ``.nxs``, ``.h5`` or ``.hdf5``.
   same entry. An energy without a unit is not used as one, and none is taken
   where two monochromators or analysers of an entry give different values, or
   where the file lists the lines of one source with their weights. The light
-  of a beam that pumps is never the photon energy.
+  of a beam that pumps, by its own name or that of a group around it, is never the
+  photon energy.
   Images taken at one energy, a file each, become a stack with numbered layers;
   the energy stays in its metadata.
 * **Files joined into one stack** (a scan of the :doc:`scan list <scan_list>`, **Load ID**) give one image or stack
@@ -152,6 +153,13 @@ files, whatever the ending: ``.nxs``, ``.h5`` or ``.hdf5``.
   ``NXdata`` group ``data``: ``data.attrs["axes"] = ["energy"]``.
 * Points at the end of a spectrum that were never written, because the scan was
   stopped, are left out and counted in the status bar.
+* Errors with more or fewer values than their signal, as when a scan was stopped between the
+  two, have the same axis from the first point on, and the status bar says so.
+* An offset or a scaling factor that the file names and has no value for is not
+  applied: the values stay as they are in the file, an axis is numbered, and the
+  status bar says so.
+* One array with two axes in the file, as counts over the kinetic and over the binding
+  energy, gives a dataset for each.
 * Single points of a map, and data of more than four dimensions, are not
   imported.
 * An :doc:`HDF5 import profile <basics/hdf5_profiles>` that is active decides
@@ -185,8 +193,10 @@ Imported image formats
    image. Datasets in other files that the file links to (a beamline's
    master file) open like its own, when they are where the links say; the
    status bar names files that are not. Images that were never written, in
-   the file of a scan that was stopped or still runs, are left out at the end
-   of a stack and counted in the status bar; between others they are zeros.
+   the file of a scan that was stopped or still runs, or in the files it takes
+   its images from, are left out at the end of a stack and counted in the status
+   bar; between others they are zeros. Images of which only a part was written
+   are loaded and counted too.
    An athina experiment opens in Browse Experiment, to drag its datasets
    from.
 
@@ -203,10 +213,13 @@ Imported image formats
    points' mean spacing, √(scanned area / number of points). Points at exactly
    the same position count as one, with their mean. Pixels outside
    the scanned area are NaN. Pixels at the detector type's largest value
-   (marked invalid) are left out of the counts. The layer is at the scan's
+   (marked invalid) are left out of the counts. A point is left out, and the status
+   bar says how many were and why, when its frame was not written whole or is in a file that
+   is not there, when no pixel of it is valid, or when it has no position. The layer is at the scan's
    energy (eV); the positions and counts of the points are kept in the
    metadata (``ptycho_point_x_um``, ``ptycho_point_y_um``,
-   ``ptycho_point_counts``). A dataset chosen by path still opens as
+   ``ptycho_point_counts``). When the file names other units (nm, keV, ms), they are
+   converted; for one that athina does not know, the status bar says how it was taken. A dataset chosen by path still opens as
    itself.
 
 ``.hdr``

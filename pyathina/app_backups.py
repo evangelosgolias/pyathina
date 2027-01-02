@@ -12,7 +12,7 @@ from functools import partial
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.analysis import moves_of, moves_undone
+from pyathina.analysis import history_in, moves_of, moves_undone
 from pyathina.app_sum_rules import on_other_axes
 from pyathina.experiment import (
     Experiment,
@@ -225,10 +225,9 @@ class BackupsMixin:
             # scale of now, and go back to the backup's, on the same pixels.
             moved = image_axes_change(before, source.full_stack)
             if moved is not None and moved[1] is not None:
-                stack = source.full_stack
                 self._rescale_saved_geometry(
-                    source.item_id, *moved, {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-                    stays=partial(on_other_axes, image=shown, restored=source.stack),
+                    source.item_id, *moved, source.full_stack,
+                    stays=partial(on_other_axes, image=shown, restored=source.stack), back=True,
                 )
         kept = self._backup_window_state.pop(backup.item_id, {})
         drawing_kept = getattr(self.experiment, "restored_drawing_kept", True)
@@ -258,18 +257,14 @@ class BackupsMixin:
                 layer = layers.get(self._display_key_for_window(window))
                 if layer is not None and layer < source.stack.n_images:
                     window.current_index = layer
+        if change is not None and scales is None:
+            self._rescale_saved_geometry(
+                source.item_id, *change, source.full_stack,
+                stays=partial(on_other_axes, image=shown, restored=source.stack), back=True,
+            )
+        self._bent_marks_off(source, history_in(before.data_array.attrs))
         if change is not None:
-            old_xy, new_xy = change
-            if scales is None:
-                stack = source.full_stack
-                self._rescale_saved_geometry(
-                    source.item_id,
-                    old_xy,
-                    new_xy,
-                    {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-                    stays=partial(on_other_axes, image=shown, restored=source.stack),
-                )
-            self._windows_to_new_axes(source, old_xy, new_xy)
+            self._windows_to_new_axes(source, *change)
             self._forget_drawing_undo(source.item_id)
         else:
             self._show_stack_in_windows(source)

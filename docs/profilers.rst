@@ -77,7 +77,9 @@ to the line. Width 1 samples the centre line; larger widths average parallel
 samples across the strip, 1 px apart. This can reduce noise but also mix
 adjacent features. Igor athina's line profile **Sampling** w and its iXPS
 **Width** w average 2w + 1 lines: they are Width 2w + 1 here. Its plane
-profile's **Width (px)** is the same as here.
+profile's **Width (px)** is the same as here. Where the steps of an axis are
+uneven, a slanted line bends when it is counted in pixels: the strip is
+perpendicular to it at each place, and is drawn so.
 It does not change the drawn curve's thickness. **Reverse** changes the direction
 of an ordinary spatial line profile.
 
@@ -145,9 +147,9 @@ energy. Set the **Low KE** and **High KE** crosshairs to define that direction.
 per pixel along it. With two lines a known energy apart, put the **Measure**
 cursors on them and press **Calibrate**: it sets **EPP**. Supply **hv** (photon
 energy) and **W_f** (work function) for binding energy, using
-``BE = hv - KE - W_f``. When the layers of an image have their own start voltage
-or photon energy recorded, or the z axis is a scan of one of them, **STV** and
-**hv** follow the layer shown; a value you type instead stays for every layer.
+``BE = hv - KE - W_f``. When the layers of an image have their own values
+recorded, or the z axis is a scan of the start voltage or the photon energy, the
+four follow the layer shown; a value you type instead stays for every layer.
 
 The calibration stays anchored to those markers when you move or redraw the
 sampling line. The XPS axis retains its Low-KE to High-KE convention rather than

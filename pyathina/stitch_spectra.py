@@ -39,6 +39,7 @@ import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+from scipy.special import chdtri
 
 MATCHES = {
     "factor": "Factor", "both": "Factor and offset", "offset": "Offset", "nothing": "Nothing",
@@ -53,6 +54,10 @@ MOST_POINTS = 20000
 # The noise is that of points up to this many, and this many eV, apart: further
 # as long as the variance grows by so much from one distance to the next.
 MOST_APART, WIDEST_APART, STILL_GROWS = 8, 0.1, 1.15
+# Energies are known to their rounding, in single precision or with few digits: a
+# limit that a point lies on counts it up to this share of a step beyond it. (Which
+# of two peaks at the limit was left out depended on where the energies began.)
+ROUNDING = 0.01
 # An overlap needs this many points of each window to be matched.
 FEWEST_POINTS = 8
 # Where fewer, or less than this part of them, have direct neighbours in both,
@@ -84,7 +89,10 @@ RIGHT_ALONE = {
     "offset": "right if all windows are equally bright. If so, match by Offset.",
 }
 # Differences in an overlap above this many times the noise: they do not agree.
-DISAGREE = 2.0
+# More for a few points, of which noise alone gives as much (Stitched.limit): this
+# often among all overlaps, of a noise that can be so many times what the scatter
+# from point to point tells (pixels of a camera that share it).
+DISAGREE, BY_CHANCE, NOISE_TOLD = 2.0, 0.001, 1.5
 # The detector's sensitivity needs this many windows, that overlap this much.
 SENSITIVITY_WINDOWS = 3
 SENSITIVITY_OVERLAP = 0.38
@@ -162,7 +170,7 @@ class Window:
 
     def without_ends(self, share: float) -> Window:
         """Without the points in ``share`` of its range at each end."""
-        margin = float(share) * (self.high - self.low)
+        margin = float(share) * (self.high - self.low) - ROUNDING * self.step
         keep = (self.energy >= self.low + margin) & (self.energy <= self.high - margin)
         keep |= share <= 0.0
         first, last = np.flatnonzero(keep)[[0, -1]] if keep.any() else (0, -1)
@@ -206,7 +214,7 @@ def noise_variance(energy: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, 
     least = (1e-5 * span) ** 2
     (found, levels), independent = _scatter(values, 1), 1
     for apart in range(2, MOST_APART + 1):
-        if apart * step > WIDEST_APART or values.size < 12 * apart:
+        if apart * step > WIDEST_APART + ROUNDING * step or values.size < 12 * apart:
             break
         wider, levels_there = _scatter(values, apart)
         # In most of the groups: those of a sharp line grow for another reason.
@@ -295,6 +303,7 @@ class Stitched:
     bends: np.ndarray | None = None  # of the detector's sensitivity, which the windows are divided by
     uneven: tuple[float, float] | None = None  # its lowest and highest, where it is not corrected and should be
     unsure: float | None = None  # the error of the corrected one, where it may be noise
+    lost: tuple[float, float, float] | None = None  # from, to and step of a part too fine for the result's step
 
     def matched(self, index: int) -> tuple[np.ndarray, np.ndarray]:
         window = self.windows[index]
@@ -306,8 +315,25 @@ class Stitched:
         """The windows moved to agree with one that may be shifted itself."""
         return [k for k in self.unanchored if self.shift_states[k] == "found"]
 
+    def told(self) -> list[Overlap]:
+        """The overlaps whose differences tell whether the windows agree: also those
+        too short to match by, but for windows that are not matched to each other."""
+        part = {index: number for number, some in enumerate(self.parts) for index in some}
+        return [
+            one for one in self.overlaps
+            if one.difference.size and (self.match == "nothing" or part[one.first] == part[one.second])
+        ]
+
     def worst(self) -> Overlap | None:
-        return max((one for one in self.overlaps if one.matched), key=lambda one: one.apart, default=None)
+        """The overlap that is the nearest to its limit, or the furthest above it."""
+        return max(self.told(), key=lambda one: one.apart / self.limit(one), default=None)
+
+    def limit(self, one: Overlap) -> float:
+        """Up to this many times the noise, the windows agree. The mean square of
+        a few differences is often far above 1 (χ²), one of many overlaps more
+        so, and neighbouring points that share their noise count as one."""
+        points = max(one.difference.size / one.together, 1.0)
+        return max(DISAGREE, NOISE_TOLD * math.sqrt(chdtri(points, BY_CHANCE / len(self.told())) / points))
 
 
 # ---------------------------------------------------------------- the matching
@@ -930,7 +956,8 @@ def stitch(
                 errors[name][i] = math.sqrt(max(float(vector @ covariance @ vector), 0.0) * grown + more**2)
 
     overlaps = [_overlap(chosen, factors, offsets, shifts, pair) for pair in _pairs(chosen, shifts)]
-    energy, values, interpolated = _joined(chosen, factors, offsets, shifts, join)
+    energy, step, lost = _grid(chosen, shifts)
+    values, interpolated = _joined(chosen, factors, offsets, shifts, join, energy, step)
     # (Two windows can end and begin at neighbouring energies: nothing is missing.)
     gaps = [
         (low, high) for low, high in _gaps(chosen, shifts)
@@ -939,7 +966,7 @@ def stitch(
     return Stitched(
         chosen, used, match, join, fixed_one, factors, offsets, shifts, errors["factor"], errors["offset"],
         errors["shift"], flat, states, sorted(unanchored), parts if match != "nothing" else _parts(count, pairs), kept,
-        gaps, overlaps, energy, values, interpolated, bends, uneven, unsure,
+        gaps, overlaps, energy, values, interpolated, bends, uneven, unsure, lost,
     )
 
 
@@ -1059,18 +1086,38 @@ def _gaps(windows, shifts) -> list[tuple[float, float]]:
     return gaps
 
 
-def _joined(windows, factors, offsets, shifts, join: str) -> tuple[np.ndarray, np.ndarray, float]:
-    """The matched windows on one even grid of energies: each interpolated once,
-    NaN where none measured."""
+def _grid(windows, shifts) -> tuple[np.ndarray, float, tuple[float, float, float] | None]:
+    """The even energies of the result, their step, and the part of a window
+    (from, to, its step) that is too fine for them, if there is one."""
     low = min(window.low + shift for window, shift in zip(windows, shifts))
     high = max(window.high + shift for window, shift in zip(windows, shifts))
     finest, most = min(window.finest for window in windows), 4 * sum(window.energy.size for window in windows)
     step = min(finest, *(window.step for window in windows))
     if (high - low) / step > most:
         step = finest
+    lost = None
     if (high - low) / step > max(most, MOST_POINTS):
         step = min(float(np.median(np.diff(window.energy))) for window in windows)
-    energy = low + step * np.arange(int((high - low) / step + 1e-6) + 1)
+        lost = _too_fine(windows, shifts, step)
+    return low + step * np.arange(int((high - low) / step + 1e-6) + 1), step, lost
+
+
+def _too_fine(windows, shifts, step: float) -> tuple[float, float, float] | None:
+    """The widest part that a window measured in less than half of ``step``. One
+    that is narrower than a tenth of a step is one energy read again and again."""
+    found = []
+    for window, shift in zip(windows, shifts):
+        fine = np.r_[False, np.diff(window.energy) < 0.5 * step, False]
+        for first, last in np.flatnonzero(np.diff(fine)).reshape(-1, 2):
+            low, high = window.energy[first] + shift, window.energy[last] + shift
+            if last - first >= 3 and high - low > 0.1 * step:
+                found.append((float(low), float(high), float(high - low) / int(last - first)))
+    return max(found, key=lambda part: part[1] - part[0], default=None)
+
+
+def _joined(windows, factors, offsets, shifts, join: str, energy, step: float) -> tuple[np.ndarray, float]:
+    """The matched windows at the energies of an even grid: each interpolated
+    once, NaN where none measured."""
     total, weights, noise, own_noise = (np.zeros(energy.size) for _ in range(4))
     ramps, columns = [], []
     for window, factor, offset, shift in zip(windows, factors, offsets, shifts):
@@ -1092,7 +1139,7 @@ def _joined(windows, factors, offsets, shifts, join: str) -> tuple[np.ndarray, n
     measured = weights > 0.0
     joined = np.full(energy.size, np.nan)
     joined[measured] = total[measured] / weights[measured]
-    return energy, joined, float(np.sqrt(np.mean(noise[measured] / own_noise[measured])))
+    return joined, float(np.sqrt(np.mean(noise[measured] / own_noise[measured])))
 
 
 def _up_to_the_middle(windows, shifts, energy, measured) -> list[np.ndarray]:
@@ -1167,16 +1214,31 @@ def agreement(result: Stitched) -> tuple[bool, list[str]]:
         ]
         which = f"parts at {' and '.join(ranges)} eV" if parts <= 3 else f"{parts} parts"
         said.append(f"The {which} are not matched to each other.")
+    if result.lost is not None:
+        good = False
+        low, high, fine = result.lost
+        said.append(
+            f"{low:.2f}–{high:.2f} eV: measured in steps of {fine:.2g} eV, too fine for the whole range. The result has "
+            f"steps of {result.energy[1] - result.energy[0]:.2g} eV: narrow lines are lost there. Untick windows far away."
+        )
     worst = result.worst()
     if worst is None:
+        if result.match == "nothing":
+            good = False
+            said.append("No two windows measured at the same energies: whether they agree is not known.")
         return good, said
     where = range_text(worst.low, worst.high)
-    if worst.apart > DISAGREE:
+    if worst.apart > result.limit(worst):
         good = False
         said.insert(0, f"The windows do not agree at {where} eV: they differ by {worst.apart:.1f} × the noise there.")
     else:
-        said.insert(0, f"All overlaps agree within {max(worst.apart, 0.1):.1f} × the noise.")
-        slow = max((one for one in result.overlaps if one.matched), key=lambda one: one.slow)
+        # Of a short overlap more is allowed: the largest difference can be of another one.
+        largest = max(result.told(), key=lambda one: one.apart)
+        few = ""
+        if largest.apart > DISAGREE:
+            few = f" (so much at {range_text(largest.low, largest.high)} eV, where noise can give as much)"
+        said.insert(0, f"All overlaps agree within {max(largest.apart, 0.1):.1f} × the noise{few}.")
+        slow = max(result.told(), key=lambda one: one.slow)
         if slow.slow > SLOW and slow.slow_share > SLOW_SHARE:
             good = False
             said[0] = (

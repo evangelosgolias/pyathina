@@ -101,6 +101,34 @@ class SliceNumbersTests(unittest.TestCase):
                             self.assertEqual(saved.axis_label(new), axis_label(stack, old) if axis != "z" else stack.axis_label(old))
                         self.assertEqual("pyathina_drawing" in saved.data_array.attrs, axis == "z" and stack.name == "bands")
 
+    def test_a_saved_mean_of_a_phase_that_was_unwrapped(self) -> None:
+        # Two layers of it look like angles within one turn; the stack does not.
+        data = np.zeros((4, 3, 3))
+        data[0], data[1], data[2], data[3] = 179.0, -179.0, 400.0, 760.0
+        stack = ImageStack(data, name="phase")
+        stack.data_array.attrs["units"] = "deg"
+        self.assertEqual(float(slice_values(stack, "z", 0, 2)[0, 0]), 0.0)
+        for axis in "xyz":
+            saved = slice_stack(stack, axis, 0, 2)
+            np.testing.assert_allclose(saved.data[0], slice_values(stack, axis, 0, 2))
+
+    def test_the_value_shown_selects_its_slice_again(self) -> None:
+        for coords, unit in (
+            (np.arange(9) * 0.025, "s"), (1.7e9 + np.arange(9) * 0.025, "s"), (1.7e12 + np.arange(9) * 25.0, "ms"),
+            (1.25 + np.arange(9) * 1e-8, "m"), (np.arange(9) * 1e-11, "m"), (-1.7e9 - np.arange(9) * 0.025, "s"),
+        ):
+            shown = [coordinate_text(coords, index, unit) for index in range(9)]
+            with self.subTest(shown=shown[:2]):
+                self.assertEqual([int(np.argmin(np.abs(coords - number_in(text, unit)))) for text in shown], list(range(9)))
+        # The rounding of the numbers is no step.
+        self.assertEqual(coordinate_text(np.array([700.1, np.nextafter(700.1, 701.0), 700.3]), 2), "700.3")
+        # Also where two scans joined have a value twice, but for that.
+        energies = np.sort(np.concatenate([np.arange(700.0, 710.0, 0.1), 700.0 + np.cumsum(np.full(100, 0.1))]))
+        self.assertLess(np.diff(energies).min(), 1e-9)
+        for index, value in enumerate(energies):
+            self.assertEqual(float(coordinate_text(energies, index)), round(value, 1))
+            self.assertLessEqual(len(coordinate_text(energies, index)), 13)
+
     def test_texts(self) -> None:
         self.assertEqual(coordinate_text(KY, 4, "1/Å"), "0.1 1/Å")
         self.assertEqual(coordinate_text(np.arange(5.0), 3), "3")
@@ -624,6 +652,51 @@ class SliceViewerTests(MainWindowTestCase):
         roi = viewer.line_roi
         roi.segmentClicked(roi.segments[0], pos=roi.segments[0].mapFromParent(QPointF(5e-7, 700.0)))
         self.assertEqual(viewer.panel.edit_names.text().split(), ["G", "?", "K", "M"])
+
+    def test_names_stay_with_their_points_on_a_path_of_times(self) -> None:
+        # Seconds since 1970: points 0.1 s apart were one to nine digits.
+        x = 1.7e9 + 0.025 * np.arange(31)
+        viewer = self.view(ImageStack.from_xarray(xr.DataArray(
+            np.ones((3, 5, 31)), dims=("z", "y", "x"), coords={"z": np.arange(3.0), "y": np.arange(5.0), "x": x},
+        )))
+        self.place(viewer)
+        viewer.draw_path("z", [(x[3], 2.0), (x[17], 2.0), (x[27], 2.0)])
+        viewer.panel.edit_names.setText("A B C")
+        roi = viewer.line_roi
+        for segment, place, names in ((0, x[10], "A ? B C"), (2, x[20], "A ? B ? C")):
+            roi.segmentClicked(roi.segments[segment], pos=roi.segments[segment].mapFromParent(QPointF(place, 2.0)))
+            self.assertEqual(viewer.profile_data("line")["geometry"]["point_names"], names.split())
+        roi.removeHandle(roi.getHandles()[1])
+        self.assertEqual(viewer.path_names, ["A", "B", "?", "C"])
+
+    def test_two_points_of_a_path_at_one_place(self) -> None:
+        # The names of all three stood beside the places of two: A and B.
+        viewer = self.view(band_map())
+        self.place(viewer)
+        viewer.draw_path("z", [(KX[2], KY[1]), (KX[6], KY[1]), (KX[10], KY[1])])
+        viewer.panel.edit_names.setText("A B C")
+        viewer.line_roi.movePoint(viewer.line_roi.getHandles()[1], QPointF(KX[2], KY[1]))
+        ticks = viewer.panel.plane_plot.getAxis("bottom")._tickLevels[0]
+        self.assertEqual([name for _value, name in ticks], ["A", "C"])
+        for key in ("line", "plane"):
+            geometry = viewer.profile_data(key)["geometry"]
+            self.assertEqual(geometry["point_names"], ["A", "C"])
+            np.testing.assert_allclose(geometry["points"], [(KX[2], KY[1]), (KX[10], KY[1])])
+            self.assertEqual(len(geometry["point_positions"]), 2)
+        self.assertEqual([label.toPlainText() for label in viewer._path_labels], ["A", "B", "C"])
+
+    def test_saved_curves_keep_the_unit_of_the_signal(self) -> None:
+        for unit in ("pA", ""):
+            viewer = self.view(band_map(units=unit) if unit else band_map())
+            self.place(viewer)
+            viewer.draw_path("z", [(KX[1], KY[1]), (KX[5], KY[1]), (KX[8], KY[4])])
+            viewer.draw_area("z", (KX[1], KY[1]), (KX[4] - KX[1], KY[3] - KY[1]))
+            for key in ("line", "plane", "area", "cross:z"):
+                before = {item.item_id for item in self.window.experiment.items()}
+                viewer.save_profile(key)
+                (saved,) = [item for item in self.window.experiment.items() if item.item_id not in before]
+                attrs = saved.profile.attrs if saved.profile is not None else saved.stack.data_array.attrs
+                self.assertEqual(attrs.get("units", ""), unit, key)
 
     def test_points_left_and_clicked_twice(self) -> None:
         viewer = self.view(band_map())

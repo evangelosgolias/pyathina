@@ -59,11 +59,6 @@ GRAM_ASPECT_RATIO = 4
 GRAM_MAX_SIDE = 4096
 
 
-def _use_gram(matrix: np.ndarray) -> bool:
-    small, large = sorted(matrix.shape)
-    return small <= GRAM_MAX_SIDE and large >= GRAM_ASPECT_RATIO * small
-
-
 def _gram_singular_value_threshold(
     matrix: np.ndarray,
     threshold: float,
@@ -92,38 +87,46 @@ def _gram_singular_value_threshold(
 
 def _spectral_norm(matrix: np.ndarray) -> float:
     """Largest singular value (cheap for elongated matrices)."""
-    if _use_gram(matrix):
+    if _effective_solver(matrix.shape, 0, "full") == "full_from_gram_matrix":
         wide = matrix.shape[0] <= matrix.shape[1]
         gram = matrix @ matrix.T if wide else matrix.T @ matrix
         return float(np.sqrt(max(np.linalg.eigvalsh(gram)[-1], 0.0)))
     return float(np.linalg.norm(matrix, ord=2))
 
 
+def _effective_solver(shape: tuple[int, int], rank_cap: int, solver: str) -> str:
+    """The solver that runs: a truncated or randomized decomposition needs a
+    maximum rank below the full one (a randomized one a matrix that is not
+    tiny, too); otherwise the full decomposition is as good."""
+    small, large = sorted(shape)
+    if 0 < int(rank_cap) < small:
+        if solver == "truncated":
+            return "truncated"
+        if solver == "randomized" and SKLEARN_AVAILABLE and small > 12:
+            return "randomized"
+    gram = small <= GRAM_MAX_SIDE and large >= GRAM_ASPECT_RATIO * small
+    return "full_from_gram_matrix" if gram else "full"
+
+
 def _singular_value_threshold(
     matrix: np.ndarray,
     threshold: float,
     *,
-    rank_cap: int,
+    cap: int,
     solver: str,
 ) -> tuple[np.ndarray, int]:
-    maximum_rank = min(matrix.shape)
-    cap = maximum_rank if int(rank_cap) <= 0 else min(int(rank_cap), maximum_rank)
-    if str(solver) == "full" and _use_gram(matrix):
+    """Shrink the singular values by ``threshold``; ``solver`` is one of
+    :func:`_effective_solver`."""
+    if solver == "full_from_gram_matrix":
         return _gram_singular_value_threshold(matrix, threshold, cap)
-    use_randomized = (
-        str(solver) == "randomized"
-        and SKLEARN_AVAILABLE
-        and cap < maximum_rank
-        and min(matrix.shape) > 12
-    )
-    if use_randomized:
+    if solver == "randomized":
         u, singular_values, vt = randomized_svd(
             matrix,
             n_components=cap,
             n_iter=5,
             random_state=0,
         )
-    elif str(solver) == "truncated" and cap < maximum_rank:
+    elif solver == "truncated":
         u, singular_values, vt = svds(matrix, k=cap, which="LM")
         order = np.argsort(singular_values)[::-1]
         u = u[:, order]
@@ -148,6 +151,26 @@ def _singular_value_threshold(
     )
 
 
+def _share_not_zero(foreground: np.ndarray, data: np.ndarray, tolerance: float) -> float:
+    """Of the measured values, the share with a foreground that is not 0:
+    above the tolerance times the root mean square of the data. (Times the
+    norm, which grows with the image, a real foreground was called 0 %.)"""
+    finite = np.isfinite(data)
+    peak = float(np.max(np.abs(data), where=finite, initial=0.0))
+    if peak == 0.0:
+        return 0.0
+    rms = np.sqrt(np.mean((data[finite] / peak) ** 2))
+    return float(np.mean(np.abs(foreground[finite]) / peak > tolerance * rms))
+
+
+# How much the two terms may still pull against each other at the end: the
+# second stopping criterion of Lin, Chen & Ma (see robust_pca_decompose). Their
+# 1e-5 depends on the unit of the data; for data of spectral norm 1, as here,
+# it is 0.03 for their test matrices. The cost of noisy stacks was then found
+# to 1e-6 of the smallest one, in 100 to 250 iterations.
+BALANCE_TOLERANCE = 3e-2
+
+
 def robust_pca_decompose(
     matrix: np.ndarray,
     *,
@@ -159,7 +182,16 @@ def robust_pca_decompose(
     progress_callback: Callable[[int, int, float], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Decompose a matrix into low-rank and sparse terms using PCP/IALM."""
+    """Decompose a matrix into low-rank and sparse terms by Principal
+    Component Pursuit, with the inexact augmented Lagrange multiplier method
+    of Z. Lin, M. Chen & Y. Ma, arXiv:1009.5055 (algorithm 5, the stopping
+    criteria of eq. 22 and the steps of eq. 25).
+
+    Values that are not finite were not measured: nothing is assumed for
+    them, the sparse term there is free and costs nothing (as in algorithm 6,
+    for the completion of a matrix). Rows and columns without any value take
+    no part and come back as NaN.
+    """
     data = np.asarray(matrix, dtype=np.float64)
     if data.ndim != 2 or min(data.shape) < 2:
         raise ValueError("Robust PCA requires a two-dimensional data matrix.")
@@ -173,35 +205,66 @@ def robust_pca_decompose(
     ):
         raise ValueError("Tolerance must be a positive number.")
     iterations_limit = max(1, int(max_iterations))
-    norm_data = float(np.linalg.norm(data, ord="fro"))
-    if norm_data == 0.0:
-        return (
-            np.zeros_like(data),
-            np.zeros_like(data),
-            {
-                "iterations": 0,
-                "converged": True,
-                "relative_error": 0.0,
-                "rank": 0,
-                "sparse_fraction": 0.0,
-                "lambda": scale / np.sqrt(max(data.shape)),
-            },
-        )
-    spectral_norm = _spectral_norm(data)
+    missing = ~np.isfinite(data)
+    if not missing.any():
+        missing = None
+    else:
+        rows, columns = ~missing.all(axis=1), ~missing.all(axis=0)
+        if min(rows.sum(), columns.sum()) < 2:
+            raise ValueError(
+                "Robust PCA needs measured values in at least two layers (of a "
+                "single image: two patches) and two pixels."
+            )
+        if not (rows.all() and columns.all()):
+            used = np.ix_(rows, columns)
+            parts = robust_pca_decompose(
+                data[used],
+                lambda_scale=lambda_scale,
+                tolerance=tolerance,
+                max_iterations=max_iterations,
+                rank_cap=rank_cap,
+                solver=solver,
+                progress_callback=progress_callback,
+                cancelled=cancelled,
+            )
+            whole = [np.full(data.shape, np.nan) for _ in range(2)]
+            for array, part in zip(whole, parts):
+                array[used] = part
+            return *whole, parts[2]
     regularization = scale / np.sqrt(max(data.shape))
-    dual_norm = max(
-        spectral_norm,
-        float(np.max(np.abs(data))) / regularization,
-    )
-    multiplier = data / max(dual_norm, np.finfo(float).eps)
-    low_rank = np.zeros_like(data)
+    maximum_rank = min(data.shape)
+    cap = maximum_rank if int(rank_cap) <= 0 else min(int(rank_cap), maximum_rank)
+    solver_used = _effective_solver(data.shape, rank_cap, str(solver))
+    diagnostics = {
+        "iterations": 0,
+        "converged": True,
+        "relative_error": 0.0,
+        "balance_error": 0.0,
+        "balance_tolerance": BALANCE_TOLERANCE,
+        "rank": 0,
+        "sparse_fraction": 0.0,
+        "lambda": float(regularization),
+        "matrix_shape": list(data.shape),
+        "solver": solver_used,
+    }
+    peak = float(np.max(np.abs(data), where=True if missing is None else ~missing, initial=0.0))
+    if peak == 0.0:
+        return np.zeros_like(data), np.zeros_like(data), diagnostics
+    # In units of its spectral norm: the result does not depend on the unit of
+    # the data, and no square under- or overflows.
+    data = data / peak
+    if missing is not None:
+        data[missing] = 0.0
+    spectral_norm = _spectral_norm(data)
+    data /= spectral_norm
+    norm_data = float(np.linalg.norm(data, ord="fro"))
+    multiplier = data / max(1.0, float(np.max(np.abs(data))) / regularization)
     sparse = np.zeros_like(data)
-    mu = 1.25 / max(spectral_norm, np.finfo(float).eps)
+    mu = 1.25
     mu_limit = mu * 1e7
-    relative_error = float("inf")
-    rank = 0
     # Work buffers reused every iteration: large stacks would otherwise
     # allocate several full-size temporaries per step.
+    before = np.empty_like(data)
     scaled = np.empty_like(data)
     work = np.empty_like(data)
     for iteration in range(1, iterations_limit + 1):
@@ -213,40 +276,53 @@ def robust_pca_decompose(
         low_rank, rank = _singular_value_threshold(
             work,
             1.0 / mu,
-            rank_cap=rank_cap,
-            solver=solver,
+            cap=cap,
+            solver=solver_used,
         )
         # Sparse term: soft threshold of D - L + Y/mu, in place.
+        before, sparse = sparse, before
         np.subtract(data, low_rank, out=work)
         work += scaled
         np.abs(work, out=sparse)
         sparse -= regularization / mu
         np.maximum(sparse, 0.0, out=sparse)
         np.copysign(sparse, work, out=sparse)
+        if missing is not None:
+            sparse[missing] = work[missing]
+        before -= sparse
+        change = float(np.linalg.norm(before.ravel()) / norm_data)
         # Residual D - L - S.
         np.subtract(data, low_rank, out=work)
         work -= sparse
         relative_error = float(np.linalg.norm(work.ravel()) / norm_data)
         work *= mu
         multiplier += work
-        mu = min(mu * 1.5, mu_limit)
+        balance_error = mu * change
+        # The sum alone can agree long before the terms are right. With the
+        # rank held at its maximum the pursuit has no optimum to come near to:
+        # there they only have to stop changing.
+        held = rank == cap < maximum_rank
+        balanced = balance_error <= BALANCE_TOLERANCE
         if progress_callback is not None:
             progress_callback(iteration, iterations_limit, relative_error)
-        if relative_error <= stopping_tolerance:
+        converged = relative_error <= stopping_tolerance and (
+            change <= stopping_tolerance if held else balanced
+        )
+        if converged:
             break
-    diagnostics = {
-        "iterations": int(iteration),
-        "converged": bool(relative_error <= stopping_tolerance),
-        "relative_error": relative_error,
-        "rank": int(rank),
-        # Of the values, those that are not 0: above the tolerance times the
-        # root mean square. (Times the norm, which grows with the image, a
-        # real foreground of a large image was called 0 %.)
-        "sparse_fraction": float(
-            np.mean(np.abs(sparse) > stopping_tolerance * norm_data / np.sqrt(data.size))
-        ),
-        "lambda": float(regularization),
-    }
+        if held or balanced:
+            mu = min(mu * 1.5, mu_limit)
+    for term in (low_rank, sparse):
+        term *= spectral_norm
+        term *= peak
+    diagnostics.update(
+        iterations=int(iteration),
+        converged=bool(converged),
+        relative_error=relative_error,
+        balance_error=float(balance_error),
+        rank=int(rank),
+        sparse_fraction=_share_not_zero(sparse, np.asarray(matrix, dtype=np.float64), stopping_tolerance),
+    )
     return low_rank, sparse, diagnostics
 
 
@@ -334,69 +410,45 @@ class RobustPCABackgroundModel:
         """Return low-rank background and sparse foreground image arrays."""
         source = np.asarray(self.stack.data, dtype=np.float64)
         finite = np.isfinite(source)
-        finite_values = source[finite]
-        fill_value = float(np.median(finite_values)) if finite_values.size else 0.0
-        filled = np.nan_to_num(
-            source,
-            nan=fill_value,
-            posinf=fill_value,
-            neginf=fill_value,
-        )
-        if self.stack.n_images > 1:
-            matrix = filled.reshape(self.stack.n_images, -1)
-            low_rank, sparse, diagnostics = robust_pca_decompose(
-                matrix,
-                lambda_scale=lambda_scale,
-                tolerance=tolerance,
-                max_iterations=max_iterations,
-                rank_cap=rank_cap,
-                solver=solver,
-                progress_callback=progress_callback,
-                cancelled=cancelled,
-            )
-            background = low_rank.reshape(source.shape)
-            foreground = sparse.reshape(source.shape)
-            matrix_mode = "stack_layers_by_pixels"
-            matrix_shape = list(matrix.shape)
-            stride_used = int(patch_stride)
-        else:
-            patches, positions, patch_shape = _patch_matrix(
-                filled[0],
-                patch_size,
-                patch_stride,
-            )
-            low_rank, sparse, diagnostics = robust_pca_decompose(
-                patches,
-                lambda_scale=lambda_scale,
-                tolerance=tolerance,
-                max_iterations=max_iterations,
-                rank_cap=rank_cap,
-                solver=solver,
-                progress_callback=progress_callback,
-                cancelled=cancelled,
-            )
-            background = _reconstruct_patches(
-                low_rank,
-                positions,
-                patch_shape,
-                filled[0].shape,
-            )[np.newaxis, :, :]
-            foreground = _reconstruct_patches(
-                sparse,
-                positions,
-                patch_shape,
-                filled[0].shape,
-            )[np.newaxis, :, :]
-            matrix_mode = "overlapping_image_patches"
-            matrix_shape = list(patches.shape)
-            stride_used = min(max(1, int(patch_stride)), patch_shape[0])
+        if not finite.any():
+            raise ValueError("There are no values: every pixel is empty.")
         sigma = float(smoothing_sigma)
         if not np.isfinite(sigma) or sigma < 0.0:
             raise ValueError("Background smoothing sigma must be non-negative.")
+        if self.stack.n_images > 1:
+            matrix = source.reshape(self.stack.n_images, -1)
+            used = {"matrix_mode": "stack_layers_by_pixels"}
+        else:
+            matrix, positions, patch_shape = _patch_matrix(
+                source[0],
+                patch_size,
+                patch_stride,
+            )
+            used = {
+                "matrix_mode": "overlapping_image_patches",
+                "patch_size_px": patch_shape[0],
+                "patch_stride_px": min(max(1, int(patch_stride)), patch_shape[0]),
+            }
+        low_rank, sparse, diagnostics = robust_pca_decompose(
+            matrix,
+            lambda_scale=lambda_scale,
+            tolerance=tolerance,
+            max_iterations=max_iterations,
+            rank_cap=rank_cap,
+            solver=solver,
+            progress_callback=progress_callback,
+            cancelled=cancelled,
+        )
+        if self.stack.n_images > 1:
+            background, foreground = low_rank.reshape(source.shape), sparse.reshape(source.shape)
+        else:
+            background, foreground = (
+                _reconstruct_patches(part, positions, patch_shape, source[0].shape)[np.newaxis]
+                for part in (low_rank, sparse)
+            )
         if sigma > 0.0:
-            # Empty pixels hold the image's median for the decomposition;
-            # smoothed in, it pulled the background beside a NaN border
-            # (2952 for 2380): the nearest value there, as Filter does.
+            # An empty pixel has no background of its own to smooth in: the
+            # nearest value, as Filter does.
             background = np.asarray(
                 [
                     ndimage.gaussian_filter(
@@ -407,16 +459,15 @@ class RobustPCABackgroundModel:
                     for layer, layer_finite in zip(background, finite)
                 ]
             )
-            foreground = filled - background
+            foreground = np.where(finite, source, 0.0) - background
         background[~finite] = np.nan
         foreground[~finite] = np.nan
         self.last_diagnostics = {
             **diagnostics,
-            "matrix_mode": matrix_mode,
-            "matrix_shape": matrix_shape,
-            "patch_size_px": int(patch_size),
-            "patch_stride_px": stride_used,
-            "solver": str(solver),
+            **used,
+            # Of the foreground given out: patches are averaged and the
+            # background smoothed after the decomposition.
+            "sparse_fraction": _share_not_zero(foreground, source, float(tolerance)),
             "rank_cap": int(rank_cap),
         }
         return background, foreground
@@ -442,6 +493,10 @@ class RobustPCAWorker(QObject):
     def request_cancel(self) -> None:
         """Request cancellation at the next iteration boundary."""
         self._cancel_event.set()
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self._cancel_event.is_set()
 
     def run(self) -> None:
         """Perform the decomposition and emit its results."""
@@ -553,7 +608,7 @@ class PCABackgroundWindow(QMainWindow):
                 "SVD remains available and provides the same RPCA method."
             )
         self.spin_patch_size = QSpinBox()
-        self.spin_patch_size.setRange(2, max(stack.shape2d))
+        self.spin_patch_size.setRange(2, max(2, min(stack.shape2d)))
         self.spin_patch_size.setValue(min(24, min(stack.shape2d)))
         self.spin_patch_stride = QSpinBox()
         self.spin_patch_stride.setRange(1, max(stack.shape2d))
@@ -706,7 +761,7 @@ class PCABackgroundWindow(QMainWindow):
             self.spin_layer.setValue(self.current_layer)
         self.spin_layer.setVisible(present.n_images > 1)
         self.spin_rank_cap.setMaximum(max(present.n_images, min(ny, nx)))
-        self.spin_patch_size.setMaximum(max(ny, nx))
+        self.spin_patch_size.setMaximum(max(2, min(ny, nx)))
         self.spin_patch_stride.setMaximum(max(ny, nx))
         self._controls_for_stack()
         self._show_layer()
@@ -715,6 +770,10 @@ class PCABackgroundWindow(QMainWindow):
 
     def parameters(self) -> dict:
         """Return serializable robust matrix decomposition parameters."""
+        patches = {
+            "patch_size_px": int(self.spin_patch_size.value()),
+            "patch_stride_px": int(self.spin_patch_stride.value()),
+        }
         return {
             "method": "robust_pca_principal_component_pursuit",
             "algorithm": "inexact_augmented_lagrange_multiplier",
@@ -723,8 +782,7 @@ class PCABackgroundWindow(QMainWindow):
             "max_iterations": int(self.spin_iterations.value()),
             "rank_cap": int(self.spin_rank_cap.value()),
             "svd_solver": str(self.cmb_solver.currentData()),
-            "patch_size_px": int(self.spin_patch_size.value()),
-            "patch_stride_px": int(self.spin_patch_stride.value()),
+            **(patches if self.stack.n_images == 1 else {}),
             "spatial_smoothing_sigma_px": float(self.spin_sigma.value()),
             "source_layers": list(range(self.stack.n_images)),
             **self.model.last_diagnostics,
@@ -810,6 +868,10 @@ class PCABackgroundWindow(QMainWindow):
         corrected: np.ndarray,
         diagnostics: dict,
     ) -> None:
+        if self._worker is not None and self._worker.cancel_requested:
+            # In the last step, where nothing came after it to give up.
+            self._on_cancelled()
+            return
         self._background = np.asarray(background)
         self._corrected = np.asarray(corrected)
         self.model.last_diagnostics = dict(diagnostics)
@@ -827,11 +889,25 @@ class PCABackgroundWindow(QMainWindow):
             f"{diagnostics['rank']}, sparse fraction "
             f"{100.0 * diagnostics['sparse_fraction']:.3g}%."
             + (
+                ""
+                if diagnostics["converged"]
+                else " Not finished: background and foreground do not add up to the data yet. More iterations help."
+                if diagnostics["relative_error"] > self._result_parameters["tolerance"]
+                else " Not finished: background and foreground are not yet well separated. More iterations help."
+            )
+            + (
                 f" Patch stride {self._requested_stride} px is wider than the"
                 f" patch: {diagnostics['patch_stride_px']} px used, so every"
                 " pixel is covered."
                 if diagnostics.get("matrix_mode") == "overlapping_image_patches"
                 and diagnostics["patch_stride_px"] < self._requested_stride
+                else ""
+            )
+            + (
+                " The full SVD was used: the other solvers need a maximum rank"
+                " below the full one, and more than a few layers."
+                if self._result_parameters["svd_solver"] != "full"
+                and diagnostics["solver"].startswith("full")
                 else ""
             )
         )

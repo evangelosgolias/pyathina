@@ -22,6 +22,7 @@ import xarray as xr
 from PyQt6.QtCore import QPointF
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
+from pyathina.drift import MOVED_BY, saved_drift_in
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     angle_period,
@@ -40,6 +41,7 @@ from pyathina.chunks import combine_stacks, swap_z_and_t
 from pyathina.drawing import LEGACY_SCALE_BAR_KEY, legacy_key_records
 from pyathina.io import load_stack_from_h5, load_stacks_from_files
 from pyathina.models import ImageStack
+from pyathina.processing import apply_shift
 from pyathina.workers import AlignmentWorker
 from pyathina.xpsprofile import photon_energy_from_metadata
 from tests.main_window_case import MainWindowTestCase
@@ -417,6 +419,47 @@ class DriftOfAnglesTests(CommandCase):
         self.assert_nearest(layers(), before, [np.eye(3), by_shift(-0.7, -1.2), by_shift(-1.4, -2.4)])
         self.assertEqual(self.said(), "Linear drift correction applied" + self.NOTE)
 
+    def test_a_partner_goes_where_the_map_went(self) -> None:
+        # Twice 0.6 pixels are two whole ones on a map, and were saved as 1.2: the partner went one.
+        for actions in ("by hand", "apply saved"):
+            with self.subTest(actions):
+                first, data = self.stack(f"first {actions}")
+                second, _data = self.stack(f"second {actions}")
+                display = self.show(first)
+                for _ in range(2):
+                    if actions == "by hand":
+                        self.assertTrue(self.window._apply_manual_drift_shifts(
+                            self.window.experiment.get(first), display, {1: (0.6, -0.4)}, operation="manual_drift_image",
+                            details={}, crosshair_target=(0.0, 0.0),
+                        ))
+                    else:
+                        self.saved_drift([np.eye(3), by_shift(0.6, -0.4), np.eye(3)], "correlation")
+                        self.window._set_active_window(first)
+                        self.window.processing.btn_apply_saved_drift.click()
+                moved = np.array(self.window.experiment.get(first).stack.data)
+                np.testing.assert_array_equal(moved[1, 2:], data[1, :-2])
+                self.show(second)
+                self.window.workspace.select_datasets([first])
+                self.window.apply_selected_saved_drift()
+                np.testing.assert_array_equal(self.window.experiment.get(second).stack.data, moved)
+                # Images are interpolated: by the shift itself, after the whole pixel of the first time.
+                images_id, images = self.stack(f"images {actions}", "counts")
+                self.show(images_id)
+                self.window.workspace.select_datasets([first])
+                self.window.apply_selected_saved_drift()
+                np.testing.assert_allclose(
+                    self.window.experiment.get(images_id).stack.data[1], apply_shift(images[1], (1.6, -0.4)), atol=1e-4
+                )
+                self.assertNotIn(MOVED_BY, self.window._saved_drift_metadata(self.window.experiment.get(images_id)))
+                # Whole pixels: as far as the map.
+                images_id, images = self.stack(f"whole {actions}", "counts")
+                self.show(images_id)
+                self.window.processing.chk_whole_pixels.setChecked(True)
+                self.window.workspace.select_datasets([first])
+                self.window.apply_selected_saved_drift()
+                self.window.processing.chk_whole_pixels.setChecked(False)
+                np.testing.assert_array_equal(self.window.experiment.get(images_id).stack.data[1, 2:], images[1, :-2])
+
     def test_whole_pixels_and_other_data_as_before(self) -> None:
         plain_id, data = self.stack("counts", "counts")
         display = self.show(plain_id)
@@ -517,6 +560,11 @@ class DriftOfAnglesTests(CommandCase):
             self.assertTrue(said.startswith("Drift correction finished"), said)
             self.assertTrue(said.endswith("A map of angles: each pixel gets its nearest pixel's angle."), said)
             self.assertEqual(record["interpolation_order"], 0)
+            if item_id == three_id:  # both are saved: what was found, and the whole pixels that this came to
+                saved = saved_drift_in(stack.data_array.attrs, stack.data.shape)
+                np.testing.assert_allclose(saved["shifts_yx"], record["shifts_yx"])
+                whole = np.ceil(np.subtract(record["shifts_yx"], 0.5))
+                np.testing.assert_array_equal(saved[MOVED_BY], [by_shift(*shift) for shift in whole])
 
     def test_numbered_domains_take_the_nearest_pixel(self) -> None:
         # Between 0 (none) and 2 (positive) no 1, a negative domain, appears.

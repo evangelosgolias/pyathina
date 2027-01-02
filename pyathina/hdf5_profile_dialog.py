@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
-from pyathina.hdf5_reading import h5_is_list, h5_units
+from pyathina.hdf5_reading import h5_is_list, h5_never_written, h5_units
 from pyathina.io import METADATA_VALUES_MAX, _h5_axis_info_from_import_profile
 from pyathina.models import AXES_4D
 from pyathina.plain_text import plain_label
@@ -44,6 +44,11 @@ from pyathina.theme import set_button_role
 from pyathina.qt_signals import signals_blocked
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _value(ds: h5py.Dataset):
+    """What the dialog shows of a value."""
+    return "never written" if h5_never_written(ds) else ds[()]
 
 
 class HDF5ImportProfileDialog(QDialog):
@@ -671,7 +676,7 @@ class HDF5ImportProfileDialog(QDialog):
                 detail = f"{tuple(obj.shape)} {obj.dtype}"
                 if obj.ndim == 0:
                     try:
-                        detail = str(obj[()])
+                        detail = str(_value(obj))
                     except Exception:
                         pass
                 item = QTreeWidgetItem([name, "dataset", detail, path])
@@ -827,11 +832,11 @@ class HDF5ImportProfileDialog(QDialog):
                         if count > METADATA_VALUES_MAX:  # (nor is it read here)
                             lines.append(f"{label}: {count} values are too many for metadata: left out")
                             continue
-                        value = h5[path][()]
+                        value = _value(h5[path])
                         if isinstance(value, bytes):
                             value = value.decode("utf-8", errors="replace")
                         units = str(mapping.get("units", "")).strip() or h5_units(h5[path])
-                        suffix = f" {units}" if units else ""
+                        suffix = f" {units}" if units and not h5_never_written(h5[path]) else ""
                         lines.append(f"{label}: {value}{suffix}")
                     elif path:
                         lines.append(f"{label}: path not found")

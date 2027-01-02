@@ -257,6 +257,7 @@ class SharpenDialog(QDialog):
                     ), said
                 slope, remarks = self._slopes[key]
                 c0 = float(settings["factor"]) * slope
+                remarks = list(remarks)  # (the plane adds its own)
             result = sharpen_array(
                 values,
                 settings["method"],

@@ -30,7 +30,7 @@ import keyword
 import re
 import sys
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
@@ -44,7 +44,7 @@ import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
 from pyathina import complex_data
-from pyathina.analysis import moves_undone
+from pyathina.analysis import history_in, moves_undone
 from pyathina.drift import DRIFT_KEYS, without_drift_of_others
 from pyathina.console_lines import BY_COMMAND
 from pyathina.experiment import (
@@ -279,6 +279,24 @@ def _without_numbers(found):
     return found
 
 
+def _has_complex(value) -> bool:
+    if isinstance(value, (list, tuple)):
+        return any(map(_has_complex, value))
+    return np.iscomplexobj(value._da if isinstance(value, Wave) else value)
+
+
+def _beside_complex(value):
+    """Real values that are put among complex ones, a wave with its axes: see
+    :func:`complex_data.beside_complex`."""
+    if isinstance(value, (list, tuple)):
+        return type(value)(map(_beside_complex, value))
+    if isinstance(value, Wave):
+        return value if value.dtype.kind != "f" else Wave._like([value], complex_data.beside_complex(value._da.values))
+    if isinstance(value, xr.DataArray):
+        return value.copy(data=complex_data.beside_complex(value.values))
+    return complex_data.beside_complex(value)
+
+
 class _Loc:
     """``w.loc``: xarray's own, but what is picked keeps its layers' names,
     their drift and the energy per pixel (w.loc[::-1] had them the old way
@@ -295,7 +313,7 @@ class _Loc:
         return self._wave._da.loc[_unwrap(key)]  # a single point
 
     def __setitem__(self, key, value) -> None:
-        self._wave._da.loc[_unwrap(key)] = _unwrap(value)
+        self._wave._da.loc[_unwrap(key)] = _unwrap(_beside_complex(value) if self._wave.dtype.kind == "c" else value)
 
 
 def _same_values(one: np.ndarray, other: np.ndarray) -> bool:
@@ -308,17 +326,36 @@ def _same_values(one: np.ndarray, other: np.ndarray) -> bool:
     return complex_data.same_values(one, other)
 
 
+def _same_attribute(one, other) -> bool:
+    """Whether two attributes are equal, with the arrays inside dictionaries
+    and lists, which Python does not compare there."""
+    arrays = isinstance(one, np.ndarray) or isinstance(other, np.ndarray)
+    if not arrays:
+        try:
+            if one == other:  # most are, and this is the quickest
+                return True
+        except Exception:  # arrays inside: one by one
+            pass
+    if isinstance(one, Mapping) and isinstance(other, Mapping):
+        return one.keys() == other.keys() and all(_same_attribute(value, other[key]) for key, value in one.items())
+    if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
+        return len(one) == len(other) and all(map(_same_attribute, one, other))
+    try:
+        if arrays:
+            one, other = np.asarray(one), np.asarray(other)
+            return one.shape == other.shape and bool(np.all((one == other) | (one != one) & (other != other)))
+        return bool(one == other) or bool(one != one and other != other)
+    except Exception:  # an object that does not compare: as before
+        return True
+
+
 def _same_axes_and_attributes(stored: xr.DataArray, changed: xr.DataArray) -> bool:
     """Whether ``changed`` has the axes, coordinates and attributes of
     ``stored`` (axes or units set through w.xr were dropped)."""
-    try:
-        return bool(
-            stored.coords.to_dataset().identical(changed.coords.to_dataset())
-            and stored.attrs.keys() == changed.attrs.keys()
-            and xr.DataArray(0, attrs=stored.attrs).identical(xr.DataArray(0, attrs=changed.attrs))
-        )
-    except Exception:  # attributes that do not compare: as before
-        return True
+    return stored.coords.keys() == changed.coords.keys() and _same_attribute(stored.attrs, changed.attrs) and all(
+        coord.variable.equals(changed.coords[name].variable) and _same_attribute(coord.attrs, changed.coords[name].attrs)
+        for name, coord in stored.coords.items()
+    )
 
 
 # Functions that make plain numbers of an angle: cos(φ), exp(iφ).
@@ -764,6 +801,10 @@ class Wave(NDArrayOperatorsMixin):
             places, names = _PUTTING[function]
             args = tuple(_counts_in_double(value) if place in places else value for place, value in enumerate(args))
             kwargs = {key: _counts_in_double(value) if key in names else value for key, value in kwargs.items()}
+        if function in _PUTTING and _has_complex((*args, *kwargs.values())):
+            places, names = _PUTTING[function]
+            args = tuple(_beside_complex(value) if place in places else value for place, value in enumerate(args))
+            kwargs = {key: _beside_complex(value) if key in names else value for key, value in kwargs.items()}
         return implementation(*args, **kwargs)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
@@ -1161,7 +1202,7 @@ class Wave(NDArrayOperatorsMixin):
         self._whole()._as_loaded = self._as_loaded = False
         if isinstance(value, Wave):
             self._whole()._made_of(value)
-        value = _unwrap(value)
+        value = _unwrap(_beside_complex(value) if self.dtype.kind == "c" else value)
         # What numpy's functions made of counts takes values as an array does:
         # through its parts, and in its number type when that can hold them
         # (for _l in np.clip(w1, 0, 200): _l[_l > 100] = 0).
@@ -1415,6 +1456,9 @@ class Wave(NDArrayOperatorsMixin):
                 elif name in _PUTTING and not _all_fit(name, args, kwargs, _whole_types(self)):
                     data = _double(data)
                 args = _unwrap(args)
+                if name == "where" and _has_complex((data, *args, *kwargs.values())):
+                    data, args = _beside_complex(data), (*args[:1], *map(_beside_complex, args[1:2]), *args[2:])
+                    kwargs = {key: _beside_complex(value) if key == "other" else value for key, value in kwargs.items()}
                 dropping = name == "where" and (kwargs.get("drop") or len(args) > 2 and args[2])
                 if name in _SELECTIONS or name in _REARRANGING or name == "pipe" or dropping:
                     return self._selected(name, data, *args, **kwargs)
@@ -2929,6 +2973,8 @@ class WaveConsole(code.InteractiveConsole):
                     # And the places of the image's saved profiles, also with
                     # no window of it open, through every scale of the line.
                     session.scales_before[item_id] = min(scales, session.scales_before.get(item_id, scales))
+                    if item.full_stack is not None:
+                        session.steps_before.setdefault(item_id, history_in(item.full_stack.data_array.attrs))
                     self.experiment.update_stack(
                         item_id, previous, update_name=False, whole=True
                     )

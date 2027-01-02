@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 
 import numpy as np
@@ -136,6 +137,131 @@ class MethodTests(unittest.TestCase):
         # Along another axis, or per pixel over two, the energies do not count.
         self.assertTrue(np.all(np.isfinite(sharpen_array(values, "second", (2,), coords=(np.arange(4.0),)))))
         self.assertTrue(np.all(np.isfinite(sharpen_array(values, "laplacian", (0, 2)))))
+
+    def test_a_finer_scan_within_a_coarse_one_leaves_a_slope_straight(self) -> None:
+        # Ten small steps within steps of 0.2 eV were taken for one energy
+        # read ten times: two-axis methods went by the pixels, and a straight
+        # slope had a line of 1.9 where the steps change.
+        for fine in (0.02, 0.01, 0.005):
+            energy = 700.0 + np.r_[0.0, np.cumsum(np.repeat([0.2, fine, 0.2], [20, 10, 20]))]
+            for along in (energy, energy[::-1]):
+                slope = np.broadcast_to((100.0 + 10.0 * (along - 700.0))[:, None, None], (51, 7, 8))
+                for method, width in (("laplacian", 1), ("laplacian", 3), ("curvature2d", 1)):
+                    with self.subTest(fine=fine, falling=along is not energy, method=method, width=width):
+                        result = sharpen_array(slope, method, (0, 2), coords=(along, np.arange(8.0)), width=width)
+                        np.testing.assert_allclose(result[5:-5], 0.0, atol=1e-6)
+
+    def test_readings_of_one_energy_are_averaged(self) -> None:
+        # An energy read while it creeps to its value, twice, back by one, or
+        # also within a finer scan: one place. The rest of the axis keeps its
+        # steps, and each reading gets the value of its place.
+        coarse, fine, across = np.full(8, 0.2), np.full(10, 0.005), np.arange(6.0)
+        values = np.random.default_rng(2).normal(size=(40, 3, 6))
+        for steps, groups in (
+            (np.r_[0.012, 0.014, coarse], [[0, 1, 2]]), (np.r_[coarse, 0.001, 0.0005, coarse], [[8, 9, 10]]),
+            (np.r_[coarse, 0.0, coarse, 0.001], [[8, 9], [17, 18]]), (np.r_[coarse, 0.001, -0.0005, coarse], [[8, 9, 10]]),
+            (np.r_[coarse, 0.006, 0.006, 0.006, 0.006, 0.15, coarse], [[8, 9, 10, 11, 12]]),
+            (np.r_[coarse, fine, 0.0001, fine, coarse], [[18, 19]]), (np.r_[coarse, fine, -0.002, fine, coarse], [[18, 19]]),
+            (np.tile([0.001, 0.2], 6), [[2 * i, 2 * i + 1] for i in range(6)]),
+        ):
+            for way in (1.0, -1.0):
+                energy = 700.0 + way * np.r_[0.0, np.cumsum(steps)]
+                part = values[: energy.size]
+                places = [group for group in groups]
+                places += [[i] for i in range(energy.size) if not any(i in group for group in groups)]
+                places.sort()
+                said: list[str] = []
+                result = sharpen_array(part, "laplacian", (0, 2), coords=(energy, across), width=3, remarks=said)
+                alone = sharpen_array(
+                    np.array([part[group].mean(axis=0) for group in places]), "laplacian", (0, 2),
+                    coords=(np.array([energy[group].mean() for group in places]), across), width=3,
+                )
+                with self.subTest(steps=steps, way=way):
+                    for group, expected in zip(places, alone):
+                        for reading in group:
+                            np.testing.assert_allclose(result[reading], expected, rtol=1e-6, atol=1e-9)
+                    self.assertEqual(len(said), 1)
+                    self.assertIn(f"{energy.size} points along an axis are {len(places)} different places", said[0])
+        with self.assertRaisesRegex(ValueError, "fewer than three different places"):
+            sharpen_array(values[:4], "laplacian", (0, 2), coords=(np.array([0.0, 0.001, 1.0, 1.001]), across))
+
+    def test_a_band_in_scans_whose_energies_scatter(self) -> None:
+        # The Laplacian of a known band, in fine steps within coarse ones,
+        # each energy off by up to half a fine step (rms): near the truth in
+        # every scan. (One pair that lay too close sent the whole axis to the
+        # pixels, which was as far off as the band itself.)
+        k = np.linspace(-1.0, 1.0, 60)
+        centre, width, pixel = 0.4 * k**2 + 0.5, 0.12, k[1] - k[0]
+        for count, scatter in ((70, 0.3), (70, 0.5), (10, 0.5)):
+            steps = np.r_[np.full(8, 0.05), np.full(count, 0.005), np.full(15, 0.05)]
+            for seed in range(15):
+                energy = np.r_[0.0, np.cumsum(steps)] + np.random.default_rng(seed).normal(0.0, 0.005 * scatter, steps.size + 1)
+                u = (energy[:, None] - centre) / width
+                band = np.exp(-(u**2))
+                said: list[str] = []
+                result = sharpen_array(band, "laplacian", (0, 1), coords=(energy, k), negate=False, remarks=said)
+                # (The mean step is that of the places.)
+                places = int(re.search(r"(\d+) different places", said[0])[1]) if said else energy.size
+                along, slope = (4.0 * u**2 - 2.0) * band, -2.0 * u * band
+                across = along * (0.8 * k / width) ** 2 - slope * 0.8 / width
+                truth = along / width**2 * ((energy[-1] - energy[0]) / (places - 1)) ** 2 + across * pixel**2
+                off = np.sqrt(np.mean((result - truth)[4:-4] ** 2) / np.mean(truth[4:-4] ** 2))
+                with self.subTest(count=count, scatter=scatter, seed=seed):
+                    self.assertLess(off, 0.35)
+
+    def test_an_axis_that_turns_back_goes_by_pixels_and_says_so(self) -> None:
+        field = np.r_[np.arange(10.0), np.arange(8.0, 0.0, -1.0)]
+        values, across = np.random.default_rng(4).normal(size=(18, 2, 5)), np.arange(5.0)
+        said: list[str] = []
+        result = sharpen_array(values, "laplacian", (0, 2), coords=(field, across), remarks=said)
+        np.testing.assert_array_equal(result, sharpen_array(values, "laplacian", (0, 2)))
+        self.assertEqual(len(said), 1)
+        self.assertIn("turns back at 9 (point 9)", said[0])
+
+    def test_one_hot_pixel_is_told_also_at_the_ends(self) -> None:
+        # (At an end the median counted the pixel itself twice, and nothing was said.)
+        x, y = np.arange(41.0), np.arange(9.0)
+        clean = np.tile(100.0 + 20.0 * np.exp(-(((x - 20.0) / 6.0) ** 2)), (2, 9, 1))
+        for method, axes in (("curvature", (2,)), ("curvature2d", (1, 2))):
+            for width in (1, 3):
+                coords = (x,) if len(axes) == 1 else (y, x)
+                said: list[str] = []
+                sharpen_array(clean, method, axes, coords=coords, width=width, remarks=said)
+                self.assertEqual(said, [])
+                for row, column in ((4, 0), (4, 1), (4, 2), (4, 39), (4, 40), (0, 0), (8, 40), (0, 20)):
+                    spoiled = clean.copy()
+                    spoiled[1, row, column] += 500.0
+                    said = []
+                    sharpen_array(spoiled, method, axes, coords=coords, width=width, remarks=said)
+                    with self.subTest(method=method, width=width, row=row, column=column):
+                        self.assertEqual(len(said), 1)
+                        self.assertIn(f"(x {column}, y {row}, layer 1)", said[0])
+
+    def test_one_hot_pixel_on_an_uneven_axis(self) -> None:
+        # What is left without it counts in the mean step of the whole axis:
+        # in the mean step of the pixels around, this one was not told.
+        energy = np.r_[0.5 * np.arange(20), 10.0 + 0.1 * np.arange(30), 13.0 + 0.5 * np.arange(20)]
+        values = np.tile(100.0 + 10.0 * np.exp(-(((energy - 2.5) / 0.4) ** 2)), (1, 15, 1))
+        mean = np.diff(energy).mean()
+
+        def steepest(image: np.ndarray) -> float:
+            return float(np.max(np.gradient(image, energy / mean, axis=1) ** 2 + np.gradient(image, axis=0) ** 2))
+
+        for height, told in ((3.0, False), (15.0, True), (40.0, True)):
+            spoiled = values.copy()
+            spoiled[0, 7, 4] += height
+            self.assertEqual(steepest(spoiled[0]) > 4.0 * steepest(values[0]), told)
+            said: list[str] = []
+            sharpen_array(spoiled, "curvature2d", (1, 2), coords=(np.arange(15.0), energy), remarks=said)
+            self.assertEqual(bool(said), told)
+        # Of a place read twice, the reading that is hot.
+        for row in (4, 5):
+            twice = np.r_[energy[:5], energy[4] + 0.001, energy[5:]]
+            spoiled = np.insert(values, 5, values[:, :, 4], axis=2)
+            spoiled[0, 7, row] += 400.0
+            said = []
+            sharpen_array(spoiled, "curvature2d", (1, 2), coords=(np.arange(15.0), twice), remarks=said)
+            self.assertIn(f"(x {row}, y 7)", " ".join(said))
 
     def test_the_preview_plane(self) -> None:
         data = np.arange(4 * 5 * 6, dtype=float).reshape(4, 5, 6)

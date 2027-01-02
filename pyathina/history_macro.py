@@ -60,7 +60,8 @@ _BEGINS = _MADE_OF_TWO | _WITHIN_A_STACK | {"make_stack", "magnetization_map", "
 _BY_HAND = frozenset({
     "manual_drift_image", "manual_click_drift", "manual_cascade_drift", "linear_drift_correction", "global_reference_drift",
 })
-_MEASURES_DRIFT = _BY_HAND | {"drift_correction", "apply_saved_drift_corrections", "shift_layers"}
+# The steps that move the pixels of an image, or of its layers, by a drift.
+MOVED_LAYERS = _BY_HAND | {"drift_correction", "apply_saved_drift_corrections", "shift_layers"}
 # After these the files of a stack are no longer those of its layers.
 _OTHER_LAYERS = frozenset({
     "remove_images", "extract_images", "save_layer", "extract_image_to_folder", "insert_images", "append_images",
@@ -293,7 +294,7 @@ def _saved_drift(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
     source = record.get("correction_source")
     if not isinstance(source, Mapping):
         raise _CannotWrite("its record is incomplete")
-    if not any(one.get("operation") in _MEASURES_DRIFT for one in writer.history_of(source)):
+    if not any(one.get("operation") in MOVED_LAYERS for one in writer.history_of(source)):
         raise _CannotWrite(f"how the drift of {source.get('name', 'the other stack')} was measured is not known")
     named: dict = {"whole_pixels": True} if record.get("whole_pixels") else _spline(writer, record)
     if record.get("saved_method") in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE):
@@ -474,12 +475,15 @@ def _two(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
         elif turned and warped:
             raise _CannotWrite("w2 was stored the other way up than w1, and warped")
         drift = [-float(value) if axis in (turned or ()) else float(value) for axis, value in zip(("y", "x"), drift)]
-        # (The window moves w2 in double precision.)
-        shift = _call("Shift", _Code(f"{w2}.astype(float)"), *drift)
-        w2 = writer.let(w2, "w2", shift if any(float(value) for value in drift) else f"{w2}.astype(float)")
+        # (The window moves w2 in double precision, and warps it in the same step.)
+        double = _Code(f"{w2}.astype(float)")
         if warped:
-            matrix = [[float(value) for value in row] for row in warp["affine_matrix_xy"]]
-            w2 = writer.let(w2, "w2", _call("Warp", w2, matrix))
+            matrix = np.array(warp["affine_matrix_xy"], dtype=np.float64)
+            matrix[:, 2] += matrix[:, :2] @ drift[::-1]
+            moved = _call("Warp", double, matrix.tolist())
+        else:
+            moved = _call("Shift", double, *drift)
+        w2 = writer.let(w2, "w2", moved)
     if record["operation"] in ("xmcd", "interactive_xmcd"):
         dark = _dark_left_out(record)
         if record.get("zero_left_out"):
@@ -510,7 +514,8 @@ def _within(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
         raise _CannotWrite("the layers were not the two halves of the stack")
     half = writer.new("half")
     writer.lines.append(f"{half} = (len({whole}) + 1) // 2")
-    halves = (_call("Average", _Code(f"{whole}[{part}]")) for part in (f":{half}", f"{half}:"))
+    # (Not Average, which goes on without an empty layer: Split Stack has no result then.)
+    halves = (_Code(f'{whole}[{part}].astype(float).mean("z", skipna=False)') for part in (f":{half}", f"{half}:"))
     return _call("XMCD", *halves, **_dark_left_out(record))
 
 

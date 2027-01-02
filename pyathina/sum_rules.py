@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from pyathina import xas_edges as xe
+from pyathina.models import within
 
 SUM_RULES_METADATA_KEY = "pyathina_sum_rules"
 SUM_RULES_KIND = "xmcd sum rules"
@@ -160,7 +161,7 @@ def not_missing(x, x2) -> np.ndarray:
     one was a gap."""
     x, x2 = np.asarray(x, dtype=np.float64), np.asarray(x2, dtype=np.float64)
     middle = 0.5 * (x[1:] + x[:-1])
-    low, high = np.append(-np.inf, middle - 1e-9), np.append(middle + 1e-9, np.inf)
+    low, high = np.append(-np.inf, middle - xe.SAME_ENERGY), np.append(middle + xe.SAME_ENERGY, np.inf)
     beside = np.searchsorted(x2, high, side="right") > np.searchsorted(x2, low, side="left")
     x2 = x2[np.append(True, np.diff(x2) > 0.1 * (x2[-1] - x2[0]) / max(x2.size - 1, 1))]
     if x2.size < 2:
@@ -175,15 +176,15 @@ def not_missing(x, x2) -> np.ndarray:
 def same_energies(x1, x2) -> bool:
     """Whether two spectra have the same energies, layer by layer."""
     # (allclose's own tolerance takes 7 meV at 700 eV for the same energy.)
-    return np.shape(x1) == np.shape(x2) and np.allclose(x1, x2, rtol=0.0, atol=1e-9, equal_nan=True)
+    return np.shape(x1) == np.shape(x2) and np.allclose(x1, x2, rtol=0.0, atol=xe.SAME_ENERGY, equal_nan=True)
 
 
 def common_grid(x1, y1, x2, y2, paired=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Both spectra on the x of the first (sorted, finite) where the two
     overlap, without the energies missing in the second (:func:`not_missing`).
     The second is interpolated where it was measured beside the first; an energy
-    it has twice counts as the mean of its values, as in the formulas of the
-    profiles. ``paired``: the values of both at ``x1`` over the same pixels
+    that one of them has twice counts as the mean of its values, as in the
+    formulas of the profiles. ``paired``: the values of both at ``x1`` over the same pixels
     (:func:`moment_maps.paired_means`), which are taken instead."""
     x1 = np.asarray(x1, dtype=np.float64).reshape(-1)
     y1 = np.asarray(y1, dtype=np.float64).reshape(-1)
@@ -198,38 +199,34 @@ def common_grid(x1, y1, x2, y2, paired=None) -> tuple[np.ndarray, np.ndarray, np
         keep1 &= np.isfinite(y1) & np.isfinite(at_x1)
     if same:
         keep = keep1 & np.isfinite(y2)
-        order = np.argsort(x1[keep], kind="stable")
-        return x1[keep][order], y1[keep][order], (y2 if paired is None else at_x1)[keep][order]
-    keep2 = np.isfinite(x2) & np.isfinite(y2)
-    if np.count_nonzero(keep2) < 2:
+        return xe.each_energy_once(x1[keep], y1[keep], (y2 if paired is None else at_x1)[keep])
+    xs2, ys2 = xe._sorted(x2, y2)
+    if xs2.size == 0:
         raise ValueError("w2 has too few points.")
-    xs2, energy_of, times = np.unique(x2[keep2], return_inverse=True, return_counts=True)
-    ys2 = np.bincount(energy_of, weights=y2[keep2]) / times
-    keep = keep1 & (x1 >= xs2[0] - 1e-9) & (x1 <= xs2[-1] + 1e-9)
-    order = np.argsort(x1[keep], kind="stable")
-    xs, ys = x1[keep][order], y1[keep][order]
+    keep = keep1 & (x1 >= xs2[0] - xe.SAME_ENERGY) & (x1 <= xs2[-1] + xe.SAME_ENERGY)
+    xs, ys, *at_xs = xe.each_energy_once(x1[keep], y1[keep], *([] if paired is None else [at_x1[keep]]))
     both = not_missing(xs, xs2)
-    xs, ys = xs[both], ys[both]
-    if xs.size < 8:
+    if np.count_nonzero(both) < 8:
         raise ValueError("w1 and w2 overlap on fewer than eight energies.")
-    return xs, ys, np.interp(xs, xs2, ys2) if paired is None else at_x1[keep][order][both]
+    at_xs = np.interp(xs, xs2, ys2) if paired is None else at_xs[0]
+    return xs[both], ys[both], at_xs[both]
 
 
 def as_measured(x, x2, y2) -> tuple[np.ndarray, np.ndarray] | None:
-    """The second spectrum at energies of its own (sorted, finite) when
-    :func:`common_grid` interpolated it onto ``x``: neighbouring points of
-    the interpolated curve share their noise, so the noise is told by this
-    one. None when every energy of ``x`` is one of its own."""
+    """The second spectrum at energies of its own when :func:`common_grid`
+    interpolated it onto ``x`` (ascending): the points, each energy once, that
+    the interpolation used. Neighbouring points of the interpolated curve share
+    their noise, so the noise is told by these. None when every energy of ``x``
+    is one of its own."""
     x = np.asarray(x, dtype=np.float64).reshape(-1)
-    x2 = np.asarray(x2, dtype=np.float64).reshape(-1)
-    y2 = np.asarray(y2, dtype=np.float64).reshape(-1)
-    keep = np.isfinite(x2) & np.isfinite(y2)
-    order = np.argsort(x2[keep], kind="stable")
-    x2, y2 = x2[keep][order], y2[keep][order]
+    x2, y2 = xe._sorted(np.reshape(x2, -1), np.reshape(y2, -1))
     right = np.clip(np.searchsorted(x2, x), 1, x2.size - 1)
-    if np.all(np.minimum(np.abs(x - x2[right - 1]), np.abs(x - x2[right])) <= 1e-9):
+    if np.all(np.minimum(np.abs(x - x2[right - 1]), np.abs(x - x2[right])) <= xe.SAME_ENERGY):
         return None
-    return x2, y2
+    # (Not those beyond x: another edge there would pass for noise.)
+    first = max(int(np.searchsorted(x2, x[0] + xe.SAME_ENERGY, side="right")) - 1, 0)
+    last = int(np.searchsorted(x2, x[-1] - xe.SAME_ENERGY, side="left"))
+    return x2[first : last + 1], y2[first : last + 1]
 
 
 def match_to(x, reference, other, steps: xe.EdgeSteps) -> np.ndarray:
@@ -249,7 +246,7 @@ def line_weights(x, region) -> np.ndarray:
     and the slope of the straight line through the points inside it."""
     x = np.asarray(x, dtype=np.float64)
     low, high = sorted(float(v) for v in region)
-    inside = (x >= low - 1e-9) & (x <= high + 1e-9)
+    inside = within(x, low, high)
     count = int(np.count_nonzero(inside))
     if count < 3:
         raise ValueError(
@@ -427,17 +424,12 @@ def analyse(x, w1, w2, settings: SumRuleSettings) -> SumRuleResult:
     w1 = np.asarray(w1, dtype=np.float64)
     w2 = np.asarray(w2, dtype=np.float64)
     if x.size > 1 and not np.all(np.diff(x) > 0):
-        order = np.argsort(x, kind="stable")
-        x, w1, w2 = x[order], w1[order], w2[order]
+        x, w1, w2 = xe.each_energy_once(x, w1, w2)
     if x.size < 8:
         raise ValueError("The spectra need at least eight points.")
     if len(settings.steps.edges) != 2:
         raise ValueError("The sum rules need two edges (L₃ and L₂, or M₅ and M₄).")
-    steps = xe.ordered(settings.steps, 0.0)
-    if steps.points() != settings.steps.points():
-        raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
-    if steps.pre < x[0] or steps.post > x[-1]:
-        raise ValueError("The pre- and post-edge points must lie inside the spectrum.")
+    steps = xe.points_inside(settings.steps, x)
     if settings.line is not None and max(settings.line) >= steps.edges[0]:
         raise ValueError("The pre-edge region must end before the first edge point.")
     plus, minus = helicity_spectra(x, w1, w2, settings)
@@ -480,31 +472,30 @@ def analyse(x, w1, w2, settings: SumRuleSettings) -> SumRuleResult:
 
 def stability(x, w1, w2, settings: SumRuleSettings, shift: float) -> dict | None:
     """How much m_orb and m_spin^eff change when the post-edge point moves
-    by ± ``shift`` (the larger change of the two sides); None when neither
-    side can be computed."""
+    by ± ``shift``: the larger change of the two sides, or that of the one
+    (``side``: "±", "−" or "+") on which the spectra go so far. None when
+    neither side can be computed."""
     try:
         base = analyse(x, w1, w2, settings).moments
     except ValueError:
         return None
-    changes = []
-    for sign in (-1.0, 1.0):
+    changes = {}
+    for side, sign in (("−", -1.0), ("+", 1.0)):
         moved = settings.copy()
         moved.steps.post = float(settings.steps.post) + sign * float(shift)
-        if moved.steps.post <= max(moved.steps.edges) or moved.steps.post > float(np.max(x)):
-            continue
         try:
             other = analyse(x, w1, w2, moved).moments
-        except ValueError:
+        except ValueError:  # (beyond the last energy, or before the second edge)
             continue
-        changes.append(
-            (abs(other["orbital"] - base["orbital"]), abs(other["spin"] - base["spin"]))
-        )
+        changes[side] = [abs(other[name] - base[name]) for name in ("orbital", "spin")]
     if not changes:
         return None
+    orbital, spin = np.max(list(changes.values()), axis=0)
     return {
         "shift": float(shift),
-        "orbital": max(change[0] for change in changes),
-        "spin": max(change[1] for change in changes),
+        "side": "±" if len(changes) == 2 else next(iter(changes)),
+        "orbital": float(orbital),
+        "spin": float(spin),
     }
 
 
@@ -579,18 +570,6 @@ def looks_smoothed(y) -> bool:
     return alike > max(-0.45, -0.8 + 2.5 / math.sqrt(count))
 
 
-def _level_weights(x, at: float, half: float) -> np.ndarray:
-    """What each energy (ascending) counts in :func:`xas_edges.point_level`."""
-    near = np.abs(x - at) <= half + 1e-12
-    if np.any(near):
-        return near / np.count_nonzero(near)
-    right = int(np.clip(np.searchsorted(x, at), 1, x.size - 1))
-    share = float(np.clip((at - x[right - 1]) / (x[right] - x[right - 1]), 0.0, 1.0))
-    weights = np.zeros(x.size)
-    weights[right - 1 : right + 1] = 1.0 - share, share
-    return weights
-
-
 def _weights_as_measured(weights, x, x2) -> np.ndarray:
     """What each energy of ``x2`` counts in a sum with ``weights`` over the
     values interpolated from ``x2`` onto ``x`` (both ascending)."""
@@ -621,37 +600,28 @@ def remarks(
             "mean nothing."
             + ("" if settings.line is not None else " Does the light or the background fall over the scan?")
         )
-    x = np.asarray(x, dtype=np.float64)
-    order = np.argsort(x, kind="stable")
-    own_w2 = w2 if w2_measured is None else w2_measured[1]
-    first, second = noise_sigma(w1), noise_sigma(own_w2)
-    average = settings.steps.average
+    x, *ys = xe.each_energy_once(*(np.asarray(values, dtype=np.float64) for values in (x, w1, w2)))
+    own_w2 = ys[1] if w2_measured is None else w2_measured[1]
+    first, second = noise_sigma(ys[0]), noise_sigma(own_w2)
 
     def length(weights) -> float:
-        """Of the noise of w2, summed with ``weights`` (energies ascending)."""
+        """Of the noise of w2, summed with ``weights``."""
         if w2_measured is not None:
-            weights = _weights_as_measured(weights, x[order], w2_measured[0])
+            weights = _weights_as_measured(weights, x, w2_measured[0])
         return float(np.linalg.norm(weights))
 
-    points = [
-        max(1, int(np.count_nonzero(np.abs(x - at) <= settings.steps.average + 1e-12)))
-        for at in (settings.steps.pre, settings.steps.post)
-    ]
-    averaged1 = averaged2 = math.sqrt(1.0 / points[0] + 1.0 / points[1])
-    if w2_measured is not None:
-        averaged2 = length(
-            _level_weights(x[order], settings.steps.post, average) - _level_weights(x[order], settings.steps.pre, average)
-        )
+    before, after = (
+        xe.level_weights(x, at, settings.steps.average) for at in (settings.steps.pre, settings.steps.post)
+    )
+    level = after - before
+    averaged1, averaged2 = float(np.linalg.norm(level)), length(level)
     if settings.match:  # both have the edge step of μ+
         error = second * averaged2 if settings.swap else first * averaged1
     else:
         error = 0.5 * math.hypot(first * averaged1, second * averaged2)
     if settings.line is not None:
-        x, ys = x[order], [np.asarray(y, dtype=np.float64)[order] for y in (w1, w2)]
-        order = slice(None)  # (x is in order now)
         middle, height1, height2, share = shared_line(x, *ys, settings.line)
         # Of the line, carried on to the post-edge point, too.
-        level = _level_weights(x, settings.steps.post, average) - _level_weights(x, settings.steps.pre, average)
         slope = float(level @ x) * line_weights(x, settings.line)[1]
         part = float(height1 / (height1 + height2))  # of w1 in the line's slope
         if not settings.match:
@@ -673,7 +643,7 @@ def remarks(
         )
     if settings.line is not None:
         low, high = min(settings.line), max(settings.line)
-        inside = x[(x >= low - 1e-9) & (x <= high + 1e-9)]  # (the region can begin before the scan)
+        inside = x[within(x, low, high)]  # (the region can begin before the scan)
         room, space = ((settings.steps.edges[0] - float(at)) * ev_per_unit for at in (inside[0], inside[-1]))
         if room < LINE_NEEDS - 1e-6:
             said.append(
@@ -690,7 +660,7 @@ def remarks(
                 "The line through the pre-edge changes by more than the spectra are high there: it is "
                 "too steep to go on over the scan. (Was a background taken off before?)"
             )
-    if looks_smoothed(w1) or looks_smoothed(own_w2):
+    if looks_smoothed(ys[0]) or looks_smoothed(own_w2):
         said.append("The spectra look smoothed or interpolated: the ± are too small.")
     return said
 
@@ -705,11 +675,9 @@ def noise_uncertainty(
     changes). ``w2_measured`` (:func:`as_measured`): the noise of a w2 that
     was interpolated onto ``x`` is told and added at its own energies, and
     interpolated like w2. None when the spectra cannot be analysed."""
-    x = np.asarray(x, dtype=np.float64).reshape(-1)
-    first = np.asarray(w1, dtype=np.float64).reshape(-1)
-    second = np.asarray(w2, dtype=np.float64).reshape(-1)
-    order = np.argsort(x, kind="stable")
-    x, first, second = x[order], first[order], second[order]
+    x, first, second = xe.each_energy_once(
+        *(np.asarray(values, dtype=np.float64).reshape(-1) for values in (x, w1, w2))
+    )
     try:
         base = analyse(x, first, second, settings)
     except ValueError:

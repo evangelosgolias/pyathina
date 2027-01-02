@@ -109,7 +109,8 @@ Background
 ``Shirley``
    Fitted with the peaks: offset + k × the area of the peaks on the low
    background side (an "active" Shirley). Offset and **Shirley k** are fit
-   parameters and can be fixed.
+   parameters and can be fixed. The area is that of the fitted lines over the
+   whole fit range, also where points are missing.
 ``Linear``, ``Constant``, ``None``
    Fitted with the peaks: a line, a level, or nothing.
 ``Shirley (data)``, ``Tougaard (data)``
@@ -117,7 +118,8 @@ Background
    stay fixed during the fit. They hang on the mean of a few points at each
    end, **Edge average** (3 to start with): for a weak line on a high
    background the noise there can change the area several times over, and the ±
-   do not include it. Take more points for a weak or noisy line, as long as
+   do not include it. An energy measured more than once counts as one point,
+   the mean of its readings. Take more points for a weak or noisy line, as long as
    they do not reach the lines; better still, take **Shirley**, which is
    fitted. The text under the graph says when the
    background did not converge, or when the ends make the areas uncertain by
@@ -234,7 +236,8 @@ energy:
 ``Reference``
    A line of athina's XPS table (the lines of the fit first, then Au 4f7/2,
    Ag 3d5/2, Cu 2p3/2 and C 1s) at the table's binding energy; type the
-   value your lab uses over it. **Fermi edge** fits the edge in the data of
+   value your lab uses over it. A doublet called "Fe 2p" has its Fe 2p3/2 at
+   its position, and is offered as that. **Fermi edge** fits the edge in the data of
    the fit range (a step broadened by a Gaussian on a sloping density of
    states) and puts it at 0 eV; its ± is found as those of a fit (step 5
    above), and the line below says when it is too small. That is so for a
@@ -270,7 +273,8 @@ energy:
 
 The shift is one step of the window's history: **Undo** (⌘Z, or **Edit >
 Undo** with the window in front) takes it back, the dataset's axis and the
-note too; the other windows it moved take theirs back with their own Undo.
+note too; the other windows it moved take theirs back with their own Undo, and
+with it the note in the dataset of their spectrum.
 (A dataset whose energies were given another unit since, or kinetic for
 binding energies, with **Change Scaling…** or ``SetScale``, stays as it is; so
 does one whose layers are no energies any more, after **Rotate axes**.)
@@ -329,7 +333,10 @@ under **Free in each pixel** may change there, and what is fixed in the window
    line and every area % stay empty there, and the message counts these pixels.
 ``Binning``
    The mean of b × b pixels: less noise, fewer spectra to fit (the finest
-   binning with at most 16 384 spectra to start with).
+   binning with at most 16 384 spectra to start with). Camera pixels without
+   a value are left out. Where they are not the same ones at all energies (the
+   rim after a drift correction), uneven light between them can pass for a line
+   that no pixel has: the status bar counts these pixels of the maps.
 ``Leave out``
    Pixels whose mean signal in the fit range is below this share of the
    brightest pixel's (no sample, a shadow) stay empty. Hot pixels do not
@@ -349,12 +356,16 @@ under **Free in each pixel** may change there, and what is fixed in the window
 ``Maps``
    The area of each line (a doublet's two lines together, over the fit
    range), its share of the area of all peaks (%), its position (with free
-   positions) and the fit quality (the residual standard error). There is no %
+   positions) and the fit quality (the residual standard error; empty where a
+   pixel has only as many energies as free values, since the fit then goes
+   through every point). There is no %
    where one line is above 0 and another below. The area of a line that is
    above 0 in the window is never below 0, so the mean of a state over a region without it is a little
    above 0: bin first, or look at the median. A position that ran to the end
-   of its ± window is no measurement: that pixel stays empty in the position
-   map.
+   of its ± window is no measurement, nor is one that the data do not tell
+   within that window (**± —** in the window of the fit: a weak line, or a
+   window that is small for the noise): that pixel stays empty in the position
+   map, and the message counts it.
 ``Save in``
    The new folder, in the current one (a number is added when the name is
    taken).
@@ -412,7 +423,10 @@ and this one again: its last fit is the start then.
    The last fit of each spectrum, one row each: the position (±), FWHM,
    area and area % of every line, RSE and R², and why a spectrum was not
    fitted. **Run fit** on a spectrum of the set updates its row; the
-   spectrum shown is in bold, and a double-click shows another. A fit made
+   spectrum shown is in bold, and a double-click shows another. With the
+   normalization by points, a spectrum that ends more than one step before the
+   pre- or post-edge point has no level there and is not fitted; the others are
+   normalized all the same. A fit made
    before its spectrum was changed has a note, until that spectrum is fitted
    again. With spectra in eV and in keV in one set, the note of each row names
    the unit of its position, FWHM and area. **Copy

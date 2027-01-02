@@ -55,6 +55,7 @@ from pyathina.operation_dialogs import XMLDFitDialog
 from pyathina.repeat_processing import check_target, steps_of
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
+    XMLDInteractiveFitWindow,
     compile_fit_function,
     fit_xmld_map,
     parse_angle_list,
@@ -850,6 +851,66 @@ class _FitWindow(MainWindowTestCase):
         display.viewer.drawing_layer._ask_range = ask
         self.assertIsNotNone(display.viewer.drawing_layer.add_color_wheel())
         return asked
+
+
+class InspectedPixelTests(_FitWindow):
+    def test_the_inspector_closes_when_the_console_moved_the_pixels(self) -> None:
+        """It went on with the fit of another place under the cursor."""
+        rows, columns = np.mgrid[:16, :24]
+        light = np.arange(-90.0, 91.0, 30.0)
+        data = 10.0 + 2.0 * np.cos(2.0 * np.deg2rad(light[:, None, None] - (10.0 + 2.0 * columns + rows)))
+        for turned in (0.0, None):  # with FoVRot, and without
+            for command, stays in (
+                ("Rotate 5, {0}", False), ("{0} *= 2", True), ("Reverse/DIM=0 {0}", True),
+                # The points after them move up, but not their axis.
+                ("DeletePoints/M=0 0,2, {0}", False), ("DeletePoints/M=1 3,2, {0}", False), ("DeletePoints/M=0 20,4, {0}", True),
+                ("{0} = np.roll({0}, 3, axis=-1)", False), ("{0} = np.roll({0}[:, 2:14], 3, axis=-1)", False),
+                ("{0} = {0}[:, 2:14, 2:20]", True), ("{0} = {0}[:, ::-1]", True), ("{0} = Scale({0}, x=(0, 46))", True),
+            ):
+                with self.subTest(turned=turned, command=command):
+                    stack = ImageStack(data, name="Fe").with_linear_axis_ranges(
+                        z_range=(-90.0, 90.0), axis_units={"z": "deg"}
+                    )
+                    if turned is not None:
+                        stack.data_array.attrs["FoVRot"] = turned
+                    angle = self.fit(self.window.add_stack_to_experiment(stack))
+                    self.show(angle.item_id)
+                    with patch.object(self.window.workspace, "selected_item_ids", return_value=[angle.item_id]):
+                        self.window.inspect_saved_xmld_fit()
+                    inspector = self.window.xmld_fit_windows[-1]
+                    self.window.experiment.set_current_folder(angle.parent_id)
+                    console = self.window._console_window()
+                    if "{0} = " in command:
+                        console.set_mode("python")
+                        with console.around_line():
+                            console.console.push(command.format(angle.name))
+                    else:
+                        console.run_igor_command(command.format(angle.name))
+                    self.app.processEvents()
+                    inspector.display._info_cursor.move_to(angle.stack.x_coords[12], angle.stack.y_coords[5])
+                    self.app.processEvents()
+                    self.assertEqual(inspector in self.window.xmld_fit_windows, stays)
+                    if stays:
+                        value = angle.stack.data[0, 5, 12] / (2.0 if "*=" in command else 1.0)
+                        self.assertAlmostEqual(np.rad2deg(inspector.pixel_fit()["coefficients"]["K2"]), value, places=3)
+                        inspector.close()
+
+    def test_a_wave_without_a_size_keeps_the_error_of_it(self) -> None:
+        """K1 = 1e-12 in noise of 0.07 stood there without an error, and K2
+        without "(uncertain)", as if both were exact."""
+        x = np.deg2rad(np.arange(0.0, 180.0, 15.0))
+        for form in ("K0 + K1*cos(2*(x - K2))", "K0 - K1*cos(2*(x - K2))", "K0 + K1*sin(2*(x - K2))"):
+            for size, sure in ((1.0, True), (0.1, False), (1e-12, False), (0.0, False)):
+                with self.subTest(form=form, size=size):
+                    y = 10.0 + size * np.cos(2.0 * (x - 0.3)) + 0.2 * np.cos(4.0 * x)
+                    data = np.broadcast_to(y[:, None, None], (x.size, 2, 2)).copy()
+                    result = fit_xmld_map(data, x, fit_function=form)
+                    inspector = XMLDInteractiveFitWindow(ImageStack(data), result, x, form, source_name="Fe")
+                    self.addCleanup(inspector.close)
+                    inspector.show_pixel(0, 0)
+                    self.assertAlmostEqual(inspector.pixel_fit()["errors"]["K1"], 1.0 / 15.0, places=6)
+                    self.assertIn("± 0.067", inspector.line.text())
+                    self.assertEqual("(uncertain)" in inspector.line.text(), not sure)
 
 
 class XMLDMapWindowTests(_FitWindow):

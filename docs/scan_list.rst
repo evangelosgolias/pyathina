@@ -54,8 +54,9 @@ the name of the folder is its ScanID: see :ref:`scan-folders`.
 Every other image has a row of its own, by its name: a single image you saved, in any
 format athina imports (:doc:`file_formats`). Text files, athina experiments, hidden files
 and downloads that go on are left out, also when they have the name of a scan. So are
-pictures or TIFF files beside the ``.dat`` files of a scan with the same names. Files that
-are empty are not counted, nor those that are no image inside, a damaged one for example; and
+pictures or TIFF files beside the ``.dat`` files of a scan with the same names. ``.tif`` and ``.tiff`` are
+one kind of file. Files that are empty are not counted, nor is an image that is there only as another kind of
+file than the rest, nor those that are no image inside, a damaged one for example; and
 a missing running number is noticed. Point at the number of files to see which.
 
 .. _scan-names:
@@ -123,7 +124,9 @@ and its name is the ScanID:
    Fe edge/Fe SV=58.6.dat, Fe SV=58.8.dat, Fe SV=59.dat …
 
 * The names fit no line of the table, and are the same except for **one number**. The images are in the
-  order of that number: 2 comes before 10, 58.6 is one number, and SV -2 comes before SV 1. But when all have
+  order of that number: 2 comes before 10, 58.6 is one number, and SV -2 comes before SV 1. Where run 1.9 and
+  run 1.10 are there, 10 comes after 9. Energies such as 700.10 eV, 700.25 eV and 700.9 eV are decimal
+  numbers, when the unit or "E=" is there, too. But when all have
   a minus and no "=" before it, Co -1, Co -2 and so on, it is taken for a dash: 1 comes before 2.
 * **The folder has no other folders in it.** The folder you chose counts, too.
 * **The series is more than half of the images there** that fit no line. The others keep a row of their
@@ -179,20 +182,25 @@ file ``ScanNotes.csv`` in the folder you chose:
 * **It is a table for Excel**: session, ScanID, path, start, number of files, note, mark, and the
   offset of the start from UTC, *+02:00* say, so that the notes find their images also on a
   computer in another time zone. (Notes typed with athina 1.80.4 or older have none.) Add lines
-  and columns of your own; athina keeps them.
+  and columns of your own, *Notes 2* for example; athina keeps them.
 * **The stars are in the column "Marked"**: *yes*, or *no* where a star was taken away. You can
   write there, too: *x* or anything else is a star, *no* or *0* is none. A file from an older
   athina gets this column with the first star. Older versions of athina leave it as it is.
 * **Others can write in it, too**, on another computer or in Excel. athina reads it at
   every look and again before it writes. When two people have changed the same note, both
-  texts stay, with a semicolon between them. Of a star the last change counts.
+  texts stay, with a semicolon between them. That is so also when they write in the same
+  moment: athina looks at the file once more two seconds later. (A cloud folder can take longer than
+  that to bring the other file. Then only the last text stays.) Of a star the last change counts.
 * **When Excel saves an old copy** over newer notes of yours, athina puts them back, once.
   When they go a second time somebody means it: athina tells you, and they stay only on your
   computer.
 * **From Excel, save as "CSV UTF-8"**. A plain CSV file is in the letters of one language,
   and athina takes them for those of your computer's. Lines that nobody changes stay as they
   are in any case. Signs that these letters do not have, ∥ or → for example, become question
-  marks. athina puts them back, once, in the notes that were typed on your computer.
+  marks. athina puts them back, once, in the notes that were typed on your computer. A line that
+  you change in athina to one with such a sign is written in UTF-8 between the others: athina
+  reads both, but Excel then shows wrong letters in some lines, and the line below the list says
+  so once. So keep the file in UTF-8 from the start.
 * **Where you may not write**, or when the drive is gone, the notes stay on your computer,
   and the line below the list says so. They go into the folder as soon as that is possible.
 
@@ -272,8 +280,12 @@ into the dataset's note.
   The newest file is left out when it is not whole yet, and athina names it. Import the
   scan again when it is finished.
 * **What is missing is told**: empty files, files that are no image inside (damaged ones,
-  or a table with the name of the scan), a running number that no file has, a file that went
-  meanwhile. Every image after it has moved up by one.
+  or a table with the name of the scan), an image that is there only as another kind of file, a
+  running number that no file has, a file that went
+  since the list was read. Every image after it has moved up by one. (Where the names are the same
+  except for one number, a long gap is not told: the number can be an energy.)
+* **When all files of the list are gone** and others have the name of the scan, nothing is imported: your
+  note is on the old ones. Wait for the next look.
 * **Cancel** ends it at any time, also when the drive does not answer. Only HDF5 files can
   keep it waiting: while one is being read from a drive that stops in that moment, athina
   stands still until the drive answers.

@@ -142,7 +142,7 @@ class AlignmentWorker(QObject):
             elif self.nearest_pixels:
                 aligned = None
                 aligned = nearest_pixel_alignment(
-                    self.stack, transforms, mode=self.mode, cval=self.cval
+                    self.stack, shifts, transforms, mode=self.mode, cval=self.cval
                 )
         except Exception as exc:
             LOGGER.exception("Drift alignment failed")

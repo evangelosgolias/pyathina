@@ -343,6 +343,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.is_exporting_figure = False
         self._measurement_mode = "distance"
         self._measurement_scale = 1.0
+        self._measurement_calibrated = False  # by Set scale…
         self._measurement_scale_reference: float | None = None
         self._measurement_reciprocal = False
         self._measurement_two_pi = False
@@ -1496,6 +1497,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if not np.isfinite(scaled_value) or scaled_value <= 0.0:
             raise ValueError("Scale distance must be a positive number.")
         self._measurement_scale = scaled_value / raw
+        # The distance it has on the axes: that takes a calibration off.
+        self._measurement_calibrated = self._measurement_scale != 1.0
         self._measurement_scale_reference = scaled_value
         self._update_measurement_report()
 
@@ -1509,7 +1512,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if map_x is None or map_y is None:
             return
         first, second = self.viewer.measurement_points()[:2]
-        if self._measurement_scale != 1.0:
+        if self._measurement_calibrated:
             units = self._measurement_units()
             old = mark_distance(first, second, units if old_units is None else mark_units(*old_units))
             new = mark_distance(
@@ -1580,7 +1583,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
                 f"y={self._measurement_number(corner[1])}{y_suffix}</span>"
             )
         lines = report_lines(
-            values, unit, self._measurement_scale, self._measurement_reciprocal, self._measurement_two_pi
+            values, unit, self._measurement_calibrated, self._measurement_reciprocal, self._measurement_two_pi
         )
         if self._measurement_mode == "angle":
             angle = values["angle_degrees"]
@@ -1606,6 +1609,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
                 "space": "reciprocal" if self._measurement_reciprocal else "direct",
                 "inverse_two_pi": self._measurement_two_pi,
                 "scale_factor": self._measurement_scale,
+                "calibrated": self._measurement_calibrated,
             },
             self._measurement_units(),
         )[1]
@@ -1634,6 +1638,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             ),
             "inverse_two_pi": bool(self._measurement_two_pi),
             "scale_factor": float(self._measurement_scale),
+            "calibrated": self._measurement_calibrated,
             "layer": int(self.current_index),
             "created_utc": now_utc(),
         }

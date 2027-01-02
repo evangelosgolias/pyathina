@@ -1252,6 +1252,56 @@ class NotesTests(ScanCase):
         self.until(lambda: "E ∥ c" in self.file.read_text("utf-8-sig") and not self.scans._writer.running)
         self.assertEqual(self.notes(), {"0390": "E ∥ c"})
 
+    def test_a_note_is_looked_at_once_more_after_writing(self) -> None:
+        """Somebody else has written in the same moment: both texts stay, also
+        when the window is closed or shows another folder by then."""
+        other = self.root.parent / "20260611"
+        other.mkdir()
+        self.open()
+        for number, (name, goes_on) in enumerate((
+            ("waiting", lambda: None),
+            ("closed", lambda: self.scans.close()),
+            ("another folder", lambda: self.scans.set_folder(str(other))),
+        )):
+            mine, theirs = f"drift{number}", f"charging{number}"
+            with self.subTest(name), patch.object(Notes, "AGAIN_S", 0.6):
+                self.choose("0390")
+                QTest.keyClick(self.list, Qt.Key.Key_Return)
+                self.list.cells.editor.setText(mine)
+                QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Return)
+                self.until(lambda: self.file.exists() and mine.encode() in self.file.read_bytes() and self.scans._again_soon)
+                raw = self.file.read_bytes()
+                self.file.write_bytes(raw.replace(mine.encode(), theirs.encode()))
+                goes_on()
+                self.until(lambda: f"{theirs}; {mine}".encode() in self.file.read_bytes())
+                self.until(lambda: not self.scans._again.running and not self.scans._writer.running)
+                if name == "waiting":
+                    self.assertEqual(self.notes(), {"0390": f"{theirs}; {mine}"})
+                    self.assertIn("both texts are kept", self.said())
+                self.scans.show()
+
+    def test_two_kinds_of_letters_are_told_once(self) -> None:
+        plain = "Session,ScanID,Path,Notes\r\n20260610,0390,#0 XAS LH/raw,2 µm\r\n"
+        self.file.write_bytes(plain.encode("cp1252"))
+        self.open()
+
+        def type_(name: str, text: str) -> None:
+            self.choose(name)
+            QTest.keyClick(self.list, Qt.Key.Key_Return)
+            self.list.cells.editor.setText(text)  # (not letters for keyClicks)
+            QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Return)
+            self.until(lambda: not self.scans.notes.waits() and not self.scans._writer.running)
+
+        type_("0391", "3 µm")
+        self.assertNotIn("two kinds of letters", self.said())
+        type_("0391", "Δ = 3 µm")
+        self.until(lambda: "ScanNotes.csv has two kinds of letters now" in self.said())
+        self.scans.tell("")
+        type_("0391", "Δ = 4 µm")
+        self.look()
+        self.assertNotIn("two kinds of letters", self.said())
+        self.assertIn("2 µm".encode("cp1252"), self.file.read_bytes())  # nobody has changed that line
+
     def test_a_note_from_excel_with_two_lines(self) -> None:
         self.file.write_text('Session,ScanID,Path,Notes\n20260610,390,a,"first line\nsecond line"\n')
         self.open()
@@ -2173,6 +2223,24 @@ class ImportTests(ScanCase):
             "Scan 0019 has no file with the number 4.",
         ):
             self.assertIn(said, self.said())
+
+    def test_a_scan_that_is_another_one_by_now_is_not_imported(self) -> None:
+        """Its files went since the list was read, and others have its name: they
+        came in with the note on the old ones."""
+        self.open()
+        self.choose("0390")
+        [scan] = self.scans.list.chosen()
+        self.files[1].unlink()
+        self.window.import_scans([(scan, "before heating")])
+        self.assertIn(f"No longer there, so not in it: {self.files[1].name}.", self.said())
+        before = len(self.window.experiment.items())
+        for path in self.files:
+            path.unlink(missing_ok=True)
+        write_dat(self.files[0].with_name(f"20260612_235900-{SESSION}-0390.dat"), 7)
+        with patch.object(QMessageBox, "critical") as box:
+            self.window.import_scans([(scan, "before heating")])
+        self.assertIn("It has other files now than in the list", box.call_args.args[2])
+        self.assertEqual(len(self.window.experiment.items()), before)
 
     def test_a_damaged_file_is_named(self) -> None:
         """It is no image any more; but all images after it move up."""

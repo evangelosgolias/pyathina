@@ -21,7 +21,7 @@ from pyathina.colormaps import gradient_colormap
 from pyathina.experiment import ExperimentItem
 from pyathina.fft_filter import FFTFilterWindow
 from pyathina.image_frame import image_frame_record
-from pyathina.image_operations import interpolation_for, nearest_pixels_note, rotate_stack, rotated_shape
+from pyathina.image_operations import interpolation_for, rotate_stack, rotated_shape, turned_note
 from pyathina.image_rotation import ImageRotationWindow
 from pyathina.models import ImageStack
 from pyathina.particle_analysis import PARTICLE_ANALYSIS_METADATA_KEY, ParticleAnalysisWindow
@@ -530,7 +530,7 @@ class ImageToolsMixin:
         )
         self.display_experiment_item(saved.item_id)
         flip = ", y flipped" if flip_y else ""
-        note = nearest_pixels_note(item.stack)
+        note = turned_note(item.stack, result)
         self.statusBar().showMessage(
             f"Saved {item.name} rotated by {angle:g}°{flip} as {saved.name}{f' ({note})' if note else ''}."
         )
@@ -564,6 +564,7 @@ class ImageToolsMixin:
         # stay at their old places while their features move (the backup
         # keeps them; color wheels and scale bars turn or stay).
         self._drawing_lost_its_place(item.item_id, result.data_array.attrs)
+        note = turned_note(item.stack, result)
         self._replace_active_processed_stack(item, display, result)
         updated = self.experiment.get(item.item_id)
         window = self.image_rotation_windows.get(item.item_id)
@@ -571,7 +572,8 @@ class ImageToolsMixin:
             window.set_stack(updated.stack, updated.name)
         flip = ", y flipped" if flip_y else ""
         self.statusBar().showMessage(
-            f"Rotated {item.name} by {angle:g}°{flip}; backup retained{self._marks_off_note(item.item_id)}."
+            f"Rotated {item.name} by {angle:g}°{flip}{f' ({note})' if note else ''}; "
+            f"backup retained{self._marks_off_note(item.item_id)}."
         )
 
     def _remove_fft_filter_window(self, window) -> None:
@@ -638,8 +640,9 @@ class ImageToolsMixin:
             window = AngleHistogramWindow(
                 self,
                 # Opening a file replaces self.experiment: look it up each time.
-                # The active image may be complex: the histogram counts what
-                # its window shows. Maps for Only where are real images.
+                # The active image, and those of a series, may be complex:
+                # the histogram counts what the window shows. Maps for Only
+                # where are real images.
                 item_for=lambda item_id: self.experiment.get(item_id),
                 image_items=lambda: [
                     item for item in self.experiment.items()
@@ -648,10 +651,10 @@ class ImageToolsMixin:
                 selected_items=lambda: [
                     item
                     for item in (
-                        self._real_image_item(item_id)
+                        self.experiment.get(item_id)
                         for item_id in self.workspace.selected_item_ids()
                     )
-                    if item is not None
+                    if item is not None and item.is_image
                 ],
                 save_profile=lambda profile, name: self._save_line_analysis(
                     profile, name=name, kind="angle histogram"

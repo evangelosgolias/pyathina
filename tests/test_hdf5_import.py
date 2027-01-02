@@ -9,6 +9,7 @@ import unittest
 import h5py
 import numpy as np
 
+from pyathina.hdf5_reading import h5_list, h5_written
 from pyathina.igor_io import load_browsable_experiment
 from pyathina.io import (
     choose_h5_dataset,
@@ -424,6 +425,144 @@ class HDF5LinkTests(unittest.TestCase):
             list(self.browsed()),
             ["root/a_shortcut", "root/entry/data/hard", "root/entry/detector/frames"],
         )
+
+
+class NeverWrittenTests(unittest.TestCase):
+    """What was never written is the same by whatever way it is reached."""
+
+    def setUp(self) -> None:
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.folder = Path(holder.name)
+
+    def raw(self, name: str, shape, written, *, chunks=None, fill=0, key: str = "images") -> None:
+        """A dataset of ones, in chunks of one image, of which the places ``written`` are there."""
+        with h5py.File(self.folder / name, "w") as h5:
+            ds = h5.create_dataset(key, shape, "f4", chunks=chunks or (1, *shape[1:]), fillvalue=fill)
+            for place in written:
+                ds[place] = 1.0
+
+    def virtual(self, name: str, shape, parts, key: str = "images") -> Path:
+        """A virtual dataset: each of ``parts`` is (place, file, shape there, selection there)."""
+        layout = h5py.VirtualLayout(shape, "f4")
+        for place, file, size, there in parts:
+            layout[place] = h5py.VirtualSource(file, "images", size)[there]
+        with h5py.File(self.folder / name, "w") as h5:
+            h5.create_virtual_dataset(key, layout)
+        return self.folder / name
+
+    def test_a_stopped_scan_through_a_virtual_dataset(self) -> None:
+        # Two images of four became four, and their mean half or four times of it.
+        every = np.s_[:]
+        for fill in (0, 700):
+            self.raw("raw.h5", (4, 3, 5), [0, 1], fill=fill)
+            one = self.virtual("scan_014.h5", (4, 3, 5), [(every, "raw.h5", (4, 3, 5), every)])
+            with h5py.File(self.folder / "between.h5", "w") as h5:  # a link to it, and a virtual one of that
+                h5["images"] = h5py.ExternalLink("scan_014.h5", "/images")
+            two = self.virtual("master.h5", (4, 3, 5), [(every, "between.h5", (4, 3, 5), every)])
+            for path in (self.folder / "raw.h5", one, two):
+                with self.subTest(fill=fill, path=path.name):
+                    stack = load_stack_from_h5(path)
+                    self.assertEqual((stack.data.shape, stack.data.mean()), ((2, 3, 5), 1.0))
+                    self.assertEqual(
+                        import_remarks([stack]),
+                        f"; {path.name}: 2 of 4 images are in the file (the others were never written)",
+                    )
+
+    def test_which_images_lack_something(self) -> None:
+        every = np.s_[:]
+        self.raw("half.h5", (4, 6, 5), [0, 1, np.s_[2, :2]], chunks=(1, 2, 5))
+        self.raw("late.h5", (3, 6, 5), [1])
+        self.raw("lines.h5", (24, 5), [np.s_[:13]])
+        size = (4, 6, 5)
+        for said, shape, parts, some, whole in (
+            ("one file", size, [(every, "half.h5", size, every)], [1, 1, 1, 0], [1, 1, 0, 0]),
+            ("only its first rows", (4, 2, 5), [(every, "half.h5", size, np.s_[:, :2])], [1, 1, 1, 0], [1, 1, 1, 0]),
+            ("files that take turns", (6, 6, 5),
+             [(np.s_[::2], "late.h5", (3, 6, 5), every), (np.s_[1::2], "half.h5", size, np.s_[:3])],
+             [0, 1, 1, 1, 0, 1], [0, 1, 1, 1, 0, 0]),
+            ("two halves of a detector", (3, 6, 10),
+             [(np.s_[:, :, :5], "late.h5", (3, 6, 5), every), (np.s_[:, :, 5:], "half.h5", size, np.s_[:3])],
+             [1, 1, 1], [0, 1, 0]),
+            ("a raster", (2, 2, 6, 5), [(every, "half.h5", size, every)], [[1, 1], [1, 0]], [[1, 1], [0, 0]]),
+            ("images in no order", (6, 6, 5),
+             [([0, 2, 5], "late.h5", (3, 6, 5), every), ([1, 3, 4], "half.h5", size, np.s_[:3])],
+             [0, 1, 1, 1, 1, 0], [0, 1, 1, 1, 0, 0]),
+            ("some columns", (3, 6, 3), [(every, "late.h5", (3, 6, 5), np.s_[:, :, [0, 1, 4]])], [0, 1, 0], [0, 1, 0]),
+            ("line after line", size, [(every, "lines.h5", (24, 5), every)], [1, 1, 1, 0], [1, 1, 0, 0]),
+            ("an image from nowhere", (5, 6, 5), [(np.s_[:4], "half.h5", size, every)], [1, 1, 1, 0, 0], [1, 1, 0, 0, 0]),
+        ):
+            with self.subTest(said), h5py.File(self.virtual("v.h5", shape, parts), "r") as h5:
+                written = h5_written(h5["images"])
+                np.testing.assert_array_equal(written.some, np.array(some, dtype=bool))
+                np.testing.assert_array_equal(written.whole, np.array(whole, dtype=bool))
+                self.assertEqual(written.files, [])
+        with h5py.File(self.folder / "half.h5", "a") as h5:
+            h5["images"][:] = 1.0
+        with h5py.File(self.virtual("v.h5", size, [(every, "half.h5", size, every)]), "r") as h5:
+            self.assertIsNone(h5_written(h5["images"]))
+
+    def test_values_from_files_in_no_order(self) -> None:
+        # The energy of an image that was never counted was 0 eV, without a word.
+        layout = h5py.VirtualLayout((6,), "f8")
+        for name, places, count in (("first.h5", [0, 2, 5], 3), ("second.h5", [1, 3, 4], 2)):
+            self.raw(name, (3, 1), range(count), chunks=(1, 1))
+            layout[places] = h5py.VirtualSource(name, "images", (3, 1))[:, 0]
+        with h5py.File(self.folder / "v.h5", "w") as h5:
+            h5.create_virtual_dataset("energy", layout)
+            values, there = h5_list(h5["energy"], float)
+        self.assertEqual(there.tolist(), [True, True, True, True, False, True])
+        self.assertEqual(values[there].tolist(), [1.0] * 5)
+
+    def test_images_that_grow_with_their_files(self) -> None:
+        # Two files that take turns without an end; the second was stopped.
+        endless = h5py.h5s.UNLIMITED
+        layout = h5py.VirtualLayout((2, 3, 5), "f4", maxshape=(None, 3, 5))
+        for number, count in enumerate((3, 1)):
+            with h5py.File(self.folder / f"raw_{number}.h5", "w") as h5:
+                h5.create_dataset("images", data=np.ones((count, 3, 5), "f4"), maxshape=(None, 3, 5))
+            source = h5py.VirtualSource(f"raw_{number}.h5", "images", (1, 3, 5), maxshape=(None, 3, 5))
+            layout[number:endless:2] = source[0:endless]
+        with h5py.File(self.folder / "scan_014.h5", "w") as h5:
+            h5.create_virtual_dataset("images", layout)
+        stack = load_stack_from_h5(self.folder / "scan_014.h5")
+        self.assertEqual(stack.data[:, 0, 0].tolist(), [1, 1, 1, 0, 1])
+        self.assertIn("4 of 5 images are in the file (the others were never written); 1 of the 5", import_remarks([stack]))
+
+    def test_an_image_written_in_part_is_said(self) -> None:
+        self.raw("scan_014.h5", (3, 4, 6), [0, 1, np.s_[2, :2]], chunks=(1, 2, 6))
+        stack = load_stack_from_h5(self.folder / "scan_014.h5")
+        self.assertEqual(stack.data.shape, (3, 4, 6))
+        self.assertEqual(import_remarks([stack]), "; scan_014.h5: 1 of the 3 loaded are in part zeros")
+
+    def test_an_import_profile_does_not_take_what_was_never_written(self) -> None:
+        path = self.folder / "scan_014.h5"
+        _write_custom_hdf5(path)
+        with h5py.File(path, "a") as h5:
+            for name, shape in (("axes/energy", (2,)), ("metadata/temperature", ())):
+                del h5[f"scan/{name}"]
+                h5.create_dataset(f"scan/{name}", shape, "f8")
+        stack = load_stack_from_h5(path, import_profile=_profile())
+        self.assertEqual(stack.z_coords.tolist(), [0.0, 1.0])
+        self.assertIn("z axis numbered: /scan/axes/energy does not give 2 values", import_remarks([stack]))
+        self.assertNotIn("Temperature", stack.data_array.attrs["h5_mapped_metadata"])
+
+    def test_files_of_one_scan_up_and_one_down_are_not_joined(self) -> None:
+        # 0 to 400 fs in seconds were within 1e-12 of 400 to 0: the ends of the scan were joined.
+        for step, origin in ((1e-13, 0.0), (1e-12, 0.0), (0.1, 1e9), (0.1, 0.0)):
+            there = origin + step * np.arange(5)
+            paths = []
+            for name, x in (("up", there), ("same", there + 1e-4 * step), ("down", there[::-1])):
+                path = self.folder / f"{name}.nxs"
+                with h5py.File(path, "w") as h5:
+                    data = h5.create_group("entry")
+                    data.attrs.update(NX_class="NXdata", signal="data", axes=["y", "x"])
+                    data["data"], data["y"], data["x"] = np.ones((3, 5)), np.arange(3.0), x
+                paths.append(path)
+            with self.subTest(step=step, origin=origin):
+                self.assertEqual(load_stacks_from_files(paths[:2]).n_images, 2)
+                with self.assertRaisesRegex(ValueError, "incompatible x-axis calibration"):
+                    load_stacks_from_files(paths[::2])
 
 
 if __name__ == "__main__":

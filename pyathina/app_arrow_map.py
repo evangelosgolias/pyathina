@@ -18,12 +18,13 @@ from pyathina.direction_maps import (
     is_direction_map,
     maps_lie_alike,
     mark_of,
+    partner_of,
     place_note,
     same_directions,
 )
 from pyathina.experiment import keep_drawing_keys
 from pyathina.export_dialogs import save_csv
-from pyathina.angle_histogram import guess_angle_unit
+from pyathina.angle_histogram import guess_angle_unit, one_degree
 from pyathina.arrow_map import (
     BLOCK_PRESETS,
     MAX_ARROWS,
@@ -59,6 +60,7 @@ _ANGLE_WORDS = ("phase", "angle", "direction", "azimuth", "theta", "orientation"
 _ANGLE_UNITS = {
     "deg": "deg", "degree": "deg", "degrees": "deg", "°": "deg",
     "rad": "rad", "radian": "rad", "radians": "rad",
+    "mrad": "mrad", "milliradian": "mrad", "milliradians": "mrad",
 }
 # The status's links: what the arrows are to lie along.
 MATCH_WHEEL_LINK, MATCH_MAP_LINK = "Match the wheel", "Set them"
@@ -76,7 +78,7 @@ def _k2_stem(name: str) -> str | None:
 
 
 def _units_of(item) -> str:
-    """"deg" or "rad" from a dataset's units, else ""."""
+    """"deg", "rad" or "mrad" from a dataset's units, else ""."""
     units = str(item.stack.data_array.attrs.get("units", "") or "").strip().casefold()
     return _ANGLE_UNITS.get(units, "")
 
@@ -187,16 +189,8 @@ class ArrowMapMixin:
         the angle maps first (by units or name), then the others. A label
         shows the units a dataset has; without, the status says how its
         values were read."""
-        shape = tuple(window.stack.shape2d)
         angle_like, others, weights = [], [], []
-        candidates = [
-            candidate
-            for candidate in self.experiment.items()
-            if candidate.stack is not None
-            and tuple(candidate.stack.shape2d) == shape
-            and not complex_data.is_complex(candidate.stack.data)
-        ]
-        for candidate, name in zip(candidates, self.experiment.list_names(candidates)):
+        for candidate, name in self._maps_as_large(window):
             unit = _units_of(candidate)
             label = f"{name} ({unit})" if unit else name
             if unit or self._angle_evidence(candidate):
@@ -205,6 +199,16 @@ class ArrowMapMixin:
                 others.append((candidate.item_id, label))
             weights.append((candidate.item_id, name))
         return angle_like + others, weights
+
+    def _maps_as_large(self, window) -> list[tuple]:
+        """(dataset, its name in the lists) of the real images with the window's pixels."""
+        shape = tuple(window.stack.shape2d)
+        maps = [
+            item for item in self.experiment.items()
+            if item.stack is not None and tuple(item.stack.shape2d) == shape
+            and not complex_data.is_complex(item.stack.data)
+        ]
+        return list(zip(maps, self.experiment.list_names(maps)))
 
     @staticmethod
     def _arrow_map_unit(stack, layer: int = 0) -> str:
@@ -237,13 +241,12 @@ class ArrowMapMixin:
         settings = ArrowMapSettings(angle_item_id=angle_id)
         if angle is not None and is_direction_map(angle.stack):
             settings.period = 360
-            settings.weight_item_id = self._size_map_for(angle, weight_choices)
+            settings.weight_item_id = self._own_weight(angle)[0]
             if angle_id == item.item_id:
                 settings.colour_mode = "single"  # their own colors are under them
-        elif angle is not None and (is_xmld_k2_map(angle.stack) or _k2_stem(angle.name) is not None):
+        elif angle is not None and self._is_xmld_map(angle):
             settings.period = k2_period(angle.stack)
-            operation = self._xmld_fit_operation(angle)
-            settings.weight_item_id = self._xmld_amplitude_for(angle, operation, weight_choices)
+            settings.weight_item_id = self._own_weight(angle)[0]
         # About two dozen arrows across the image, on a preset block size.
         ny, nx = window.stack.shape2d
         wanted = max(1.0, min(nx, ny) / 24.0)
@@ -273,8 +276,11 @@ class ArrowMapMixin:
         maps = [entry for entry in maps if entry is not None and entry.stack is not None]
         maps = [entry for entry in maps if entry.kind != "backup"] or maps
         size = None if item.stack is None else mark_of(item.stack, SIZE)
-        if size is not None:  # the directions it belongs to
-            of_size = [entry for entry in maps if (mark_of(entry.stack) or {}).get("map_id") == size["map_id"]]
+        if size is not None and size["map_id"]:  # the directions it belongs to
+            of_size = [
+                entry for entry in maps
+                if is_direction_map(entry.stack) and mark_of(entry.stack)["map_id"] == size["map_id"]
+            ]
             if of_size:
                 lying = directions_on_image(item.stack, SIZE)
                 return max(
@@ -576,38 +582,37 @@ class ArrowMapMixin:
         lines.append("⚠ The arrows do not lie as the color wheel shows.")
         dialog.set_status("\n".join(lines), link=MATCH_WHEEL_LINK)
 
-    def _xmld_amplitude_for(self, phase, operation, weight_choices) -> str:
-        """The amplitude map of the XMLD fit a phase map comes from: by the
-        fit's id, else by name (``<source>_xmld_amplitude``); else ""."""
-        fit_id = operation.get("fit_id") if isinstance(operation, dict) else None
-        stem = _k2_stem(phase.name)
-        by_name = ""
-        for item_id, item_name in weight_choices:
-            candidate = self.experiment.get(item_id)
-            record = self._xmld_fit_operation(candidate) if candidate is not None else None
-            if (
-                fit_id is not None
-                and isinstance(record, dict)
-                and record.get("fit_id") == fit_id
-                and record.get("output_quantity") == "XMLD amplitude"
-            ):
-                return item_id
-            if not by_name and stem is not None and item_name == f"{stem}xmld_amplitude":
-                by_name = item_id
-        return by_name
+    @staticmethod
+    def _is_xmld_map(angle) -> bool:
+        """An XMLD fit's angle (or phase) map, by its record or its name."""
+        return is_xmld_k2_map(angle.stack) or _k2_stem(angle.name) is not None
 
-    def _size_map_for(self, angle, weight_choices) -> str:
-        """The map of the size that belongs to the map of directions
-        ``angle``: of the same calculation, and lying as it does; else ""."""
-        map_id, lying = (mark_of(angle.stack) or {}).get("map_id"), directions_on_image(angle.stack)
-        for item_id, _name in weight_choices if map_id else ():
-            stack = self.experiment.get(item_id).stack
-            mark = mark_of(stack, SIZE)
-            if mark is not None and mark.get("map_id") == map_id and (
-                same_directions(lying, directions_on_image(stack, SIZE)) is not False
-            ):
-                return item_id
-        return ""
+    def _own_weight(self, angle) -> tuple[str, str]:
+        """The map that new arrows of ``angle`` are weighted by: the amplitude
+        of its XMLD fit (by its name, ``<source>_xmld_amplitude``, where the
+        two have no record), or the size of its directions. "" and a sentence
+        when none is known to belong to it."""
+        directions = is_direction_map(angle.stack)
+        found, why = partner_of(
+            angle, SIZE if directions else "XMLD amplitude", self.experiment.items(),
+            named=f"{_k2_stem(angle.name)}xmld_amplitude",
+        )
+        if found is not None:
+            return found.item_id, ""
+        what = "map of their size" if directions else "amplitude map of this fit"
+        return "", {
+            "none": f"No {what} was found",
+            "size": f"The {what} has more or fewer pixels than {angle.name}",
+            "turned": f"The {what} lies turned against {angle.name}",
+            "several": f"There is more than one {what}",
+        }[why] + ": every pixel counts the same."
+
+    def _no_weight_note(self, settings: ArrowMapSettings) -> str:
+        """That arrows without a weight had none to start with."""
+        angle = self.experiment.get(settings.angle_item_id)
+        if settings.weight_item_id or not (is_direction_map(angle.stack) or self._is_xmld_map(angle)):
+            return ""
+        return self._own_weight(angle)[1]  # ("": there is one, and the user wants none)
 
     def _angle_evidence(self, item) -> int:
         """How sure it is that a dataset holds angles: 2 by its units, or as
@@ -670,7 +675,11 @@ class ArrowMapMixin:
         # (Of 4D data the window's chunk: a figure's panel shows one of its own.)
         angle_stack = angle.stack_beside(window.stack)
         # (the unit of the layer shown: it was guessed from the first one)
-        degrees = to_degrees(angle_stack.along(window.stack).data[layer], self._arrow_map_unit(angle_stack, layer))
+        values = angle_stack.along(window.stack).data[layer]
+        if _units_of(angle) == "mrad":
+            degrees = np.asarray(values, dtype=np.float64) / one_degree((), "mrad")
+        else:
+            degrees = to_degrees(values, self._arrow_map_unit(angle_stack, layer))
         weight = None
         if settings.weight_item_id:
             source = self.experiment.get(settings.weight_item_id)
@@ -752,6 +761,7 @@ class ArrowMapMixin:
             notes = (
                 self._arrow_map_layers_note(window, settings),
                 self._arrow_map_unit_note(angle, window),
+                self._no_weight_note(settings),
             )
             self._show_arrow_map_status(window, dialog, settings, lines + [note for note in notes if note])
 

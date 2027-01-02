@@ -7,6 +7,7 @@ replaces its source or becomes a new experiment item.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -28,7 +29,7 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
-from pyathina.formatting import in_units, no_unit, pixels_and_share, same_unit, unit_inverted
+from pyathina.formatting import in_units, no_unit, pixels_and_share, same_unit, unit_inverted, unlike_units
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import (
@@ -64,13 +65,14 @@ LAYER_METADATA_KEYS = (
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     LOADED_DATA_METADATA_KEY,
 )
+XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"  # which two images each XMC(L)D combination is of
 PER_LAYER_METADATA_KEYS = (
     "alignment_shifts",
     "alignment_transforms",
     "alignment_models",
     "elmitec_image_metadata",
     "source_metadata",
-    "XMCDCombinationPairs",  # which two images each XMC(L)D combination is of
+    XMCD_COMBINATION_PAIRS_METADATA_KEY,
 )
 # How a saved RGB composite was made; its "channels" say which map each layer holds.
 COMPOSITE_METADATA_KEY = "pyathina_rgb_composite"
@@ -85,10 +87,39 @@ AXIS_PERMUTATIONS = (
     "ZYX",
 )
 FOV_ROTATION_METADATA_KEYS = frozenset({"fovrot", "fovrotation"})
-# The energy per pixel of an image of the dispersive plane (XPS profiles).
+# The energy per pixel of an image of the dispersive plane (XPS profiles), and
+# what else an XPS profile reads of its image, in any capitals.
 ENERGY_PER_PIXEL_METADATA_NAMES = (
     "Energy Per Pixel", "EPP", "energy_per_pixel", "energy per pixel",
 )
+START_VOLTAGE_NAMES = ("start voltage", "start_voltage", "stv", "stv(v)")
+PHOTON_ENERGY_NAMES = ("photon energy", "photon_energy", "hv", "hν", "hnu")
+WORK_FUNCTION_METADATA_NAMES = (
+    "Work Function", "Wf", "WF", "work_function", "work function",
+)
+_ENERGIES_PER_PIXEL = frozenset(
+    f"{name}{axis}".casefold() for name in ENERGY_PER_PIXEL_METADATA_NAMES for axis in ("", " x", " y")
+)
+_XPS_NUMBERS = _ENERGIES_PER_PIXEL | {
+    name.casefold() for name in (*START_VOLTAGE_NAMES, *PHOTON_ENERGY_NAMES, *WORK_FUNCTION_METADATA_NAMES)
+}
+
+
+def number_is_missing(name: str, value: Any) -> bool:
+    """Whether what is recorded under ``name`` is no number: nothing, NaN, or 0
+    for what an XPS profile reads and cannot be 0. (A start voltage can.)"""
+    if value is None:
+        return True
+    if isinstance(value, (str, bool)) or not isinstance(value, (int, float, np.number)):
+        return False
+    key = str(name).casefold()
+    return bool(np.isnan(value)) or value == 0 and key in _XPS_NUMBERS and key not in START_VOLTAGE_NAMES
+
+
+# How wide a pixel is on the detector, in heights of it, where that is not 1:
+# {"value": 2.0} of an image binned 2 × 1. The energies of an XPS profile rise
+# along a direction of the detector, which has another angle in such pixels.
+PIXEL_SHAPE_METADATA_KEY = "Pixel width to height"
 # Units that make a map's values angles. Rotating or resampling such a map
 # interpolates no values, and binning takes the circular mean: an ordinary
 # mean or interpolation mixes angles across the wrap (179° and -179°, or
@@ -170,12 +201,14 @@ def average_layers(stack: ImageStack, empty: EmptyLayers | None = None) -> Image
     return average_stack((empty or EmptyLayers()).left_out(stack))
 
 
-def average_stack(stack: ImageStack) -> ImageStack:
+def average_stack(stack: ImageStack, whole: ImageStack | None = None) -> ImageStack:
     """Average all z layers into one image while retaining source metadata;
-    for a map of angles the circular mean (see angle_period)."""
+    for a map of angles the circular mean (see angle_period). ``whole``: the
+    stack these are some layers of, whose values say whether they are angles
+    within one turn (a few of an unwrapped phase can look so)."""
     da = stack.data_array
     assert da is not None
-    period = angle_period(stack)
+    period = angle_period(stack if whole is None else whole)
     if period is not None:
         averaged = circular_block_mean(da.data, (stack.n_images, 1, 1), period)[0]
     else:
@@ -355,12 +388,21 @@ def pixels_apart(stack: ImageStack, other: ImageStack, names) -> str:
     return ""
 
 
-def by_number_note(stack: ImageStack, other: ImageStack, names, *, layers: bool = True) -> str:
+def values_apart(stack: ImageStack, other: ImageStack, names) -> str:
+    """That two signals put together are in different units: "the values are in
+    nA in w1 and in pA in w2, and are not converted"; "" where they are not."""
+    units = unlike_units(str(one.data_array.attrs.get("units") or "").strip() for one in (stack, other))
+    return f"the values are in {units[0]} in {names[0]} and in {units[1]} in {names[1]}, and are not converted" if units else ""
+
+
+def by_number_note(stack: ImageStack, other: ImageStack, names, *, layers: bool = True, values: bool = False) -> str:
     """A sentence for the status line where two datasets are put together
     pixel by pixel (and with ``layers`` layer by layer) and their axes say
-    something else. No refusal: a formula may be meant for other energies, and
+    something else, or (``values``, for a ratio of two signals) their units.
+    No refusal: a formula may be meant for other energies, and
     the image of a camera's own pattern divides any other."""
     found = [pixels_apart(stack, other, names), layers_apart(stack, other, names) if layers else ""]
+    found.append(values_apart(stack, other, names) if values else "")
     told = "; ".join(filter(None, found))
     return f" Note: {told}." if told else ""
 
@@ -921,9 +963,7 @@ def _shared_turn(stacks: Sequence[ImageStack]) -> tuple[float, float] | None:
     periods = [angle_period(stack) for stack in stacks]
     if None in periods or not np.allclose(periods, periods[0]):
         return None
-    lows, highs = (
-        [float(end.reduce(np.asarray(stack.data), axis=None)) for stack in stacks] for end in (np.fmin, np.fmax)
-    )
+    lows, highs = zip(*(finite_ends(stack.data) for stack in stacks))
     lows, highs = ([one for one in ends if not np.isnan(one)] for ends in (lows, highs))
     period, slack = periods[0], 1e-6 * periods[0]
     if not lows or max(highs) - min(lows) <= period + slack:
@@ -932,6 +972,17 @@ def _shared_turn(stacks: Sequence[ImageStack]) -> tuple[float, float] | None:
            for low, high in zip(lows, highs)):
         return None
     return (0.0 if lows[0] >= 0.0 else -0.5 * period), period
+
+
+def finite_ends(values) -> tuple[float, float]:
+    """The lowest and the highest of the values that are numbers, NaN without
+    one. (An infinite pixel has none: of a phase that goes on beyond one turn
+    it made a map of angles.)"""
+    values = np.asarray(values)
+    low, high = (float(end.reduce(values, axis=None)) if values.size else np.nan for end in (np.fmin, np.fmax))
+    if np.isinf(low) or np.isinf(high):
+        return finite_ends(values[np.isfinite(values)])
+    return low, high
 
 
 def on_one_turn(stacks: Sequence[ImageStack]) -> list[ImageStack]:
@@ -948,11 +999,11 @@ def on_one_turn(stacks: Sequence[ImageStack]) -> list[ImageStack]:
         values = np.asarray(stack.data)
         if values.dtype.kind != "f":
             values = values.astype(np.float64)
-        outside = (values < start - slack) | (values > start + period + slack)
+        outside = np.isfinite(values) & ((values < start - slack) | (values > start + period + slack))
         if outside.any():
-            stack = _stack_with_replaced_data(
-                stack, np.where(outside, values - period * np.floor((values - start) / period), values)
-            )
+            values = np.array(values)
+            values[outside] -= period * np.floor((values[outside] - start) / period)
+            stack = _stack_with_replaced_data(stack, values)
         turned.append(stack)
     return turned
 
@@ -1040,9 +1091,8 @@ def _within_one_turn(stack: ImageStack, period: float) -> bool:
     if values.size == 0 or np.iscomplexobj(values):
         within = True
     else:
-        low, high = float(np.fmin.reduce(values, axis=None)), float(np.fmax.reduce(values, axis=None))
-        turn = period * (1.0 + 1e-6)  # π in single precision is above π
-        within = not (np.isfinite(low) and np.isfinite(high)) or high - low <= turn
+        low, high = finite_ends(values)
+        within = not high - low > period * (1.0 + 1e-6)  # π in single precision is above π
     try:
         stack._one_turn = (key, within)
     except AttributeError:  # a stack that takes no notes
@@ -1060,15 +1110,16 @@ def angles_wrap(stack: ImageStack) -> bool:
         return False
     data = np.asarray(stack.data)
     for index in np.ndindex(data.shape[:-2]):  # one layer at a time in memory
-        low = high = data[index].astype(np.float64)
+        low = data[index].astype(np.float64)
+        low[np.isinf(low)] = np.nan
+        high = low
         for axis in (0, 1):  # each pixel and the next ones: squares of 2 x 2
             if low.shape[axis] > 1:
                 low, high = np.moveaxis(low, axis, 0), np.moveaxis(high, axis, 0)
                 low, high = np.fmin(low[1:], low[:-1]), np.fmax(high[1:], high[:-1])
                 low, high = np.moveaxis(low, 0, axis), np.moveaxis(high, 0, axis)
-        with np.errstate(invalid="ignore"):  # beside inf
-            if np.nanmax(high - low, initial=0.0) > period / 2.0:
-                return True
+        if np.nanmax(high - low, initial=0.0) > period / 2.0:
+            return True
     return False
 
 
@@ -1517,6 +1568,7 @@ def rotate_stack(
         # Drift measured on the old rows and columns (as rotate_axes): kept
         # unturned, Apply saved on the partner stack doubled the drift.
         forget_saved_drift(result.attrs)
+        result.attrs = _energy_per_pixel_turned(result.attrs, matrix, x_spacing / y_spacing)
     from pyathina.direction_maps import is_direction_map
 
     _turn_color_wheels(
@@ -1652,10 +1704,23 @@ _IMAGE_SPACE_METADATA_KEYS = (
 def signed_axis_step(values) -> float:
     """The mean step of an axis with its sign (negative for coordinates
     that run downward); 1 for an axis without a usable step."""
+    return _mean_step(values) or 1.0
+
+
+def _mean_step(values) -> float:
+    """The same, 0 for an axis without one (but for rounding: 0 to 0.7 and back)."""
     steps = np.diff(np.asarray(values, dtype=np.float64))
     steps = steps[np.isfinite(steps)]
-    step = float(np.mean(steps)) if steps.size else 1.0
-    return step if step != 0.0 and np.isfinite(step) else 1.0
+    if not steps.size or abs(step := float(np.mean(steps))) <= 1e-9 * np.mean(np.abs(steps)):
+        return 0.0
+    return step
+
+
+def only_counts(values) -> bool:
+    """Whether an axis has no mean step (images taken one after the other at
+    one energy, or a field that ends where it began): what repeats along it has
+    a period in pixels, and none in the unit of the axis."""
+    return np.size(values) > 1 and not _mean_step(values)
 
 
 def frequency_axis(values, size: int) -> np.ndarray:
@@ -1670,9 +1735,10 @@ def frequency_axis(values, size: int) -> np.ndarray:
 def frequency_units(values, units: str, axis: str) -> str:
     """The unit of the frequencies of ``frequency_axis``: 1/(the axis
     units), Å for an axis in 1/Å. An axis without units is per pixel only when its step is 1;
-    a scaled one (Igor's SetScale with no unit) is per its own unit."""
+    a scaled one (Igor's SetScale with no unit) is per its own unit. One
+    without a mean step (:func:`only_counts`) is per pixel, whatever its unit."""
     units = str(units or "").strip()
-    if units:
+    if units and not only_counts(values):
         return unit_inverted(units) or f"1/{units}"
     if np.isclose(abs(signed_axis_step(values)), 1.0, rtol=1e-9, atol=0.0):
         return "1/px"
@@ -1704,7 +1770,8 @@ def fft_magnitude_stack(
     full transform, ``|F|`` unnormalised, zero frequency in the centre of
     the image (``np.fft.fftshift``). The x and y axes become spatial
     frequencies kx and ky in 1/(their units); the layers stay as they are.
-    Values that are not finite count as the layer's mean.
+    Values that are not finite count as the layer's mean; a layer without a
+    value has none afterwards either.
     ``progress(done, total)`` is told before each layer and may raise to cancel.
     """
     data = np.asarray(stack.data)
@@ -1721,9 +1788,11 @@ def fft_magnitude_stack(
             progress(index, nz)
         layer = np.asarray(data[index], dtype=working)
         finite = np.isfinite(layer)
+        if not finite.any():  # as zeros it was averaged with the others
+            magnitude[index] = np.nan
+            continue
         if not finite.all():
-            fill = layer[finite].mean() if finite.any() else 0.0
-            layer = np.where(finite, layer, fill)
+            layer = np.where(finite, layer, layer[finite].mean())
         magnitude[index] = np.abs(np.fft.fftshift(np.fft.fft2(layer)))
 
     da = stack.data_array
@@ -1733,7 +1802,7 @@ def fft_magnitude_stack(
         attrs.pop(key, None)
     attrs["signal_name"] = "FFT magnitude"
     rename_quantity(attrs, "FFT magnitude")
-    if is_angle_map(stack):
+    if _units(stack) in ANGLE_UNITS:  # (of complex values, too)
         attrs["units"] = ""  # sums of angles are no angles (_without_unit)
     attrs["fft"] = {
         "source": str(source_name),
@@ -1765,10 +1834,106 @@ def energy_per_pixel_to_new_pixels(
     as wide and ``y`` times as high, the ones along ``axes`` being the new x and
     y. (An XPS profile of an image binned 2 × 2 had its lines half as far
     apart.) The number says no direction: where x and y differ it is kept along
-    each, as "EPP x" and "EPP y"."""
+    each, as "EPP x" and "EPP y". And with the shape of the pixels
+    (PIXEL_SHAPE_METADATA_KEY), for an energy per pixel that is not recorded."""
     factors = {"x": float(x), "y": float(y)}
     if axes == ("x", "y") and factors == {"x": 1.0, "y": 1.0}:
         return attrs
+    result = _energies_of_new_pixels(attrs, x, y, axes)
+    result.pop(PIXEL_SHAPE_METADATA_KEY, None)
+    before = _pixel_shape_of(attrs)
+
+    def changed(shape: Any) -> Any:
+        if isinstance(shape, (list, tuple)):  # of every layer
+            return [changed(one) for one in shape]
+        if shape is None:
+            return None
+        return (1.0 / shape if axes == ("y", "x") else shape) * factors[axes[0]] / factors[axes[1]]
+
+    if set(axes) == {"x", "y"}:
+        shape = changed(before["value"])
+        if not _pixel_shape_is(shape, 1.0, 1e-9):
+            result[PIXEL_SHAPE_METADATA_KEY] = {**before, "value": shape}
+    return result
+
+
+def _pixel_shape_of(attrs: Mapping) -> dict:
+    """What PIXEL_SHAPE_METADATA_KEY says. Athina until 1.81.7 did not note it:
+    then by the energies per pixel along x and along y of an image it binned."""
+    return attrs.get(PIXEL_SHAPE_METADATA_KEY) or {"value": _shape_by_energies(attrs) or 1.0}
+
+
+def _shape_by_energies(attrs: Any) -> Any:
+    """Of every layer where the energies are, None where there are none."""
+    if not isinstance(attrs, dict):
+        return None
+    recorded = _recorded_values(attrs)
+    for name in ENERGY_PER_PIXEL_METADATA_NAMES:
+        x, y = (recorded.get((f"{name} {axis}",), {}).get("value") for axis in "xy")
+        try:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                shape = np.asarray(x, dtype=np.float64) / np.asarray(y, dtype=np.float64)
+        except (TypeError, ValueError):  # no numbers
+            continue
+        layers = [float(value) if np.isfinite(value) and value > 0.0 else None for value in shape.ravel()]
+        if any(layers):
+            return layers if shape.ndim else layers[0]
+    below = (one for value in attrs.values() for one in (value if isinstance(value, list) else [value]))
+    return next(filter(None, map(_shape_by_energies, below)), None)
+
+
+def _pixel_shape_is(shape: Any, wanted: float, tolerance: float) -> bool:
+    """Whether a pixel shape, or that of every layer, is ``wanted``; 1 where
+    it is not known."""
+    if isinstance(shape, (list, tuple)):
+        return all(_pixel_shape_is(one, wanted, tolerance) for one in shape)
+    return math.isclose(1.0 if shape is None else shape, wanted, rel_tol=tolerance)
+
+
+def _energy_per_pixel_turned(attrs: dict[str, Any], matrix: np.ndarray, x_to_y: float) -> dict[str, Any]:
+    """The metadata ``attrs`` of an image that :func:`rotate_stack` turned with
+    the sampling ``matrix``, its pixels being ``x_to_y`` times as wide as high
+    in the units of its axes, which they keep."""
+    cosine, rows_a_column, columns_a_row = matrix[0, 0], abs(matrix[0, 1]), abs(matrix[1, 0])
+    if not cosine:  # a quarter turn
+        return energy_per_pixel_to_new_pixels(attrs, columns_a_row, rows_a_column, axes=("y", "x"))
+    # (Kept for pixels that are almost square, 50 µm on 200 and on 201 of them:
+    # it is off by less than their sides differ.)
+    if not rows_a_column or _pixel_shape_is(_pixel_shape_of(attrs)["value"], x_to_y, 0.01):
+        return attrs
+    # Turned by other angles, pixels that are square in µm and not on the
+    # detector (or the other way round) have no energy along x and along y.
+    return _without_energy_per_pixel(attrs)
+
+
+def _without_energy_per_pixel(attrs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: _without_energy_per_pixel(value) if isinstance(value, dict)
+        else [_without_energy_per_pixel(one) if isinstance(one, dict) else one for one in value]
+        if isinstance(value, list) else value
+        for key, value in attrs.items()
+        if str(key).casefold() not in _ENERGIES_PER_PIXEL and key != PIXEL_SHAPE_METADATA_KEY
+    }
+
+
+def _has_energy_per_pixel(attrs: Any) -> bool:
+    if isinstance(attrs, list):
+        return any(map(_has_energy_per_pixel, attrs))
+    return isinstance(attrs, dict) and any(
+        str(key).casefold() in _ENERGIES_PER_PIXEL or _has_energy_per_pixel(value) for key, value in attrs.items()
+    )
+
+
+def turned_note(before: ImageStack, after: ImageStack) -> str:
+    """What the status bar says of an image that :func:`rotate_stack` turned."""
+    notes = [nearest_pixels_note(before)]
+    if _has_energy_per_pixel(before.data_array.attrs) and not _has_energy_per_pixel(after.data_array.attrs):
+        notes.append("its energy per pixel is not kept: its pixels are not square")
+    return "; ".join(filter(None, notes))
+
+
+def _energies_of_new_pixels(attrs: dict[str, Any], x: float, y: float, axes: tuple[str, str]) -> dict[str, Any]:
+    factors = {"x": float(x), "y": float(y)}
     names = {name.casefold() for name in ENERGY_PER_PIXEL_METADATA_NAMES}
 
     def scaled(value: Any, factor: float) -> Any:
@@ -1806,11 +1971,10 @@ def energy_per_pixel_to_new_pixels(
         elif str(key).startswith("pyathina"):
             result[key] = value  # what athina noted of its own steps
         elif isinstance(value, dict):
-            result[key] = energy_per_pixel_to_new_pixels(value, x, y, axes=axes)
+            result[key] = _energies_of_new_pixels(value, x, y, axes)
         elif isinstance(value, list):
             result[key] = [
-                energy_per_pixel_to_new_pixels(entry, x, y, axes=axes)
-                if isinstance(entry, dict) else entry
+                _energies_of_new_pixels(entry, x, y, axes) if isinstance(entry, dict) else entry
                 for entry in value
             ]
         else:
@@ -3347,12 +3511,11 @@ def resample_stack(
 
     if method_key == "linear" and invalid.any():
         # Interpolation gave NaN on a pixel beside one that counts 0 times
-        # there: they are filled from their nearest neighbours in the layer,
-        # and what they reach comes out NaN.
-        filled = np.stack(
-            [nearest_fill(layer, gaps) for layer, gaps in zip(resampled, invalid)]
-        )
-        resampled = np.asarray(interpolated(filled, method_key), dtype=np.float64)
+        # there: they count as 0, and what they reach comes out NaN. (Not as
+        # another pixel's value: a place that rounding puts 1e-13 beside its
+        # point gives them a tiny weight, and a bright pixel's value added to
+        # a weak one beside it.)
+        resampled = np.asarray(interpolated(np.where(invalid, 0.0, resampled), method_key), dtype=np.float64)
         resampled[interpolated(invalid.astype(np.float64), "linear") > 1e-9] = np.nan
     elif method_key == "cubic" and invalid.any():
         # A spline runs along the whole trace: filled from the trace beside
@@ -3664,6 +3827,9 @@ DRIFT_KEYS = ("alignment_shifts", "alignment_transforms", "alignment_models", SA
 # which are not known in its rows, columns and layers as they are now.
 DRIFT_NOT_KNOWN = "pyathina_drift_not_known"
 OTHER_SIZE_SINCE = "other_size_since"  # in the saved corrections: drift_of_other_size
+# In them too, beside the "transforms" that were measured: what really moved
+# the layers, where each pixel took the nearest one's value and that is another.
+MOVED_BY = "moved_by_transforms"
 
 
 def start_without_drift(attrs: dict) -> None:
@@ -3701,7 +3867,7 @@ def _saved_drift_on_layers(saved, indices: list[int], n_images: int):
     if not isinstance(saved, dict):
         return None
     updated = deepcopy(saved)
-    for key in ("shifts_yx", "transforms", "models"):
+    for key in ("shifts_yx", "transforms", "models", MOVED_BY):
         value = saved.get(key)
         if isinstance(value, (list, tuple)) and len(value) == n_images:
             updated[key] = [deepcopy(value[index]) for index in indices]
@@ -3725,7 +3891,8 @@ def _recorded_values(attrs: Mapping) -> dict[tuple[str, ...], dict]:
     """The recorded values, {"value": …, "units": …}, in a dataset's metadata
     by their keys: those of a DAT file, and those an HDF5 import profile
     names (_HDF5_VALUES_KEYS). Not what athina keeps itself: the scale bar of
-    athina until 1.10 has a "value" too."""
+    athina until 1.10 has a "value" too. The numbers that an XPS profile reads
+    can also be there as they are, or under "data" (_as_recorded_value)."""
     found = {
         (key,): entry for key, entry in attrs.items()
         if key not in _HDF5_VALUES_KEYS and not str(key).startswith("pyathina")
@@ -3733,16 +3900,48 @@ def _recorded_values(attrs: Mapping) -> dict[tuple[str, ...], dict]:
     for name in _HDF5_VALUES_KEYS:
         if isinstance(attrs.get(name), dict):
             found.update({(name, key): entry for key, entry in attrs[name].items()})
-    return {
-        keys: entry for keys, entry in found.items()
-        if isinstance(entry, dict) and ("value" in entry or "per_frame" in entry)
-    }
+    recorded = {}
+    for keys, entry in found.items():
+        if not (isinstance(entry, dict) and ("value" in entry or "per_frame" in entry)):
+            entry = _as_recorded_value(entry) if str(keys[-1]).casefold() in _XPS_NUMBERS else None
+        if entry is not None:
+            recorded[keys] = entry
+    return recorded
 
 
-def _recorded_entries(attrs: Mapping) -> list[dict]:
-    """The dictionaries of :func:`_recorded_values`, to be changed in place:
-    each once (a file just loaded has the same one under both its keys)."""
-    return list({id(entry): entry for entry in _recorded_values(attrs).values()}.values())
+def _as_recorded_value(entry: Any) -> dict | None:
+    """A number, or one for every layer, that stands in the metadata without a
+    "value", as {"value": …}; None for what is none (a number and its unit).
+    An XPS profile reads these too: left where they were, they stayed in the
+    old order when the layers were turned round."""
+    rest: dict = {}
+    if isinstance(entry, Mapping):
+        name = next((name for name in ("Value", "data", "Data") if name in entry), None)
+        if name is None:
+            return None
+        rest = {key: value for key, value in entry.items() if key != name}
+        entry = entry[name]
+    if isinstance(entry, np.ndarray):
+        entry = entry.tolist()
+    numbers = entry if isinstance(entry, (list, tuple)) else [entry]
+    for number in numbers:
+        try:
+            float(0.0 if number is None else number)
+        except (TypeError, ValueError):
+            return None
+    return {**rest, "value": list(entry) if isinstance(entry, tuple) else entry}
+
+
+def _layer_entries(attrs: dict, n_images: int) -> list[tuple[str, dict]]:
+    """The recorded values that have one for every layer, with their names, to
+    be changed in place in ``attrs``: each once (a file just loaded has the
+    same one under both its keys)."""
+    found = {}
+    for keys, entry in _recorded_values(attrs).items():
+        if _layer_fields(entry, n_images):
+            _group_of(attrs, keys)[keys[-1]] = entry
+            found[id(entry)] = keys[-1], entry
+    return list(found.values())
 
 
 def _one_a_layer(value: Any, n_images: int) -> bool:
@@ -3793,6 +3992,22 @@ def _same_metadata(first: Any, second: Any) -> bool:
         return False
 
 
+def _same_recorded(first: dict, second: dict) -> bool:
+    """Whether two recorded values are one. 1500 keV and 1500 eV are not, and
+    1.5 keV and 1500 eV are; one without a unit is taken by its number."""
+    values, units = ([entry.get(key) for entry in (first, second)] for key in ("value", "units"))
+    if not all(units) or _same_metadata(*units) or same_unit(*map(str, units)):
+        return _same_metadata(*values)
+    scales = [recorded_ev_in(unit) for unit in units]
+    try:
+        return None not in scales and bool(np.allclose(
+            *(np.asarray(value, dtype=np.float64) * scale for value, scale in zip(values, scales)),
+            rtol=1e-9, atol=0.0, equal_nan=True,
+        ))
+    except (TypeError, ValueError):  # no numbers, or not as many
+        return False
+
+
 def keep_shared_layer_values(attrs: dict, others: Sequence[Mapping], n_images: int) -> None:
     """For stacks joined as chunks under the metadata of the first
     (``attrs``): take out what it says of its layers, or of all of them, and
@@ -3801,7 +4016,7 @@ def keep_shared_layer_values(attrs: dict, others: Sequence[Mapping], n_images: i
         theirs = [_recorded_values(other).get(keys) for other in others]
         of_layers = bool(_layer_fields(entry, n_images))
         if not all(
-            not of_layers if other is None else _same_metadata(entry.get("value"), other.get("value"))
+            not of_layers if other is None else _same_recorded(entry, other)
             for other in theirs
         ):
             _group_of(attrs, keys).pop(keys[-1])
@@ -3954,9 +4169,9 @@ def subset_layer_metadata(
 
     _keep_composite_on_layers(result, indices, n_images)
 
-    for entry in _recorded_entries(result):
+    for _name, entry in _layer_entries(result, n_images):
         fields = _layer_fields(entry, n_images)
-        if fields and _one_a_layer(entry.get("units"), n_images):
+        if _one_a_layer(entry.get("units"), n_images):
             fields.append("units")  # images in different units
         for field in fields:
             entry[field] = [deepcopy(entry[field][index]) for index in indices]
@@ -4049,22 +4264,27 @@ def _aggregate_per_frame_metadata(
 ) -> None:
     if any(len(group) > 1 for group in groups):
         attrs.pop(COMPOSITE_METADATA_KEY, None)  # a mean of maps is none of them
-    # Each entry once, as _recorded_entries has them.
-    named = {id(entry): (keys[-1], entry) for keys, entry in _recorded_values(attrs).items()}
-    for name, entry in named.values():
+    for name, entry in _layer_entries(attrs, original_size):
         # Images turned differently have no mean FoVRot (of 179.9 and -179.9
         # it was 0): all are kept, and Rotate by FoVRot says that they differ.
         # Nor have values in different units (a list of them) a mean.
-        mean = not _names_fov_rotation(name) and not isinstance(entry.get("units"), (list, tuple))
-        for field in _layer_fields(entry, original_size):
+        turned, units = _names_fov_rotation(name), entry.get("units")
+        fields = _layer_fields(entry, original_size)
+        if _one_a_layer(units, original_size):
+            fields.append("units")  # they go with their values
+            one_unit = [all(units[index] == units[group[0]] for index in group) for group in groups]
+        else:
+            one_unit = [not isinstance(units, (list, tuple))] * len(groups)
+        for field in fields:
             entry[field] = [
-                _aggregate_values([entry[field][index] for index in group], mean=mean)
-                for group in groups
+                _aggregate_values([entry[field][index] for index in group], name, mean=same and not turned)
+                for group, same in zip(groups, one_unit)
             ]
 
 
-def _aggregate_values(values: list[Any], *, mean: bool = True) -> Any:
-    if mean and values and all(
+def _aggregate_values(values: list[Any], name: str, *, mean: bool = True) -> Any:
+    """One for all; else their mean, or all of them where one of ``values`` is missing."""
+    if mean and values and not any(number_is_missing(name, value) for value in values) and all(
         isinstance(value, (int, float, np.number))
         and not isinstance(value, (bool, np.bool_))
         for value in values
@@ -4076,7 +4296,7 @@ def _aggregate_values(values: list[Any], *, mean: bool = True) -> Any:
         value.get("units") == values[0].get("units") for value in values[1:]
     ):
         # The entries of the frames of a DAT file: one entry, as they had.
-        return {**deepcopy(values[0]), "value": _aggregate_values([value["value"] for value in values], mean=mean)}
+        return {**deepcopy(values[0]), "value": _aggregate_values([value["value"] for value in values], name, mean=mean)}
     return deepcopy(values)
 
 

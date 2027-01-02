@@ -184,6 +184,8 @@ def curve_drawn(curve) -> tuple[np.ndarray, np.ndarray]:
     x, y = curve.getOriginalDataset()
     if x is None or y is None or not any(modes.values()):
         return x, y
+    if hasattr(curve, "mean_drawn") and modes["fftMode"] and not modes["phasemapMode"]:
+        return curve.mean_drawn(curve, modes)  # Average
     return transformed(x, y, modes, curve.opts["logMode"][0])
 
 
@@ -246,7 +248,7 @@ def _display_thinned(curve, modes: dict):
     count = _points_per_group(curve)
     made_of, (last, last_mapped, few) = (count, options["downsampleMethod"]), getattr(curve, "_thinned", (None,) * 3)
     if count > 1 and (last_mapped is not mapped or last != made_of):
-        x, y = transformed(curve._dataset.x, curve._dataset.y, modes, options["logMode"][0])
+        x, y = curve_drawn(curve)
         few = PlotDataset(*thinned(x, y, count, options["downsampleMethod"], *options["logMode"]))
         if True in options["logMode"]:
             few.applyLogMapping(options["logMode"])
@@ -277,7 +279,7 @@ def _dataset_drawn(curve):
     if curve._dataset is None or not (options["clipToView"] or thins or any(modes.values())):
         return _display_dataset(curve)
     if curve._datasetMapped is None:
-        dataset = PlotDataset(*transformed(curve._dataset.x, curve._dataset.y, modes, options["logMode"][0]))
+        dataset = PlotDataset(*curve_drawn(curve))
         if True in options["logMode"]:
             dataset.applyLogMapping(options["logMode"])
         curve._datasetMapped = dataset

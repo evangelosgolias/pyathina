@@ -7,6 +7,291 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Corrections from a long search for wrong numbers through every part of the program: about 170 faults, most of them in cases that are rare,
+such as uneven axes, missing values and energies measured twice.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word.
+
+*Angles to k, derivatives and smoothing*
+
+* **Convert Angles to k…** with a second axis (tilt, deflector or photon energy): when no angle was measured exactly at normal emission,
+  the second k axis ended a little too early and the values there were missing, in the worst case the whole column at k = 0. Convert such
+  maps again.
+* **Convert Angles to k…** with a deflector: where the two angles together reach 90° or more from normal emission there is no k. Numbers
+  that a file holds there entered the points beside. The dialog and the history now say how large that part is, and a map that lies there
+  completely is refused.
+* **Convert Angles to k…** read an energy axis in MeV as meV.
+* **Convert Angles to k…** of a single angle at normal emission gave the same column twice, and **Points along k** of 1 gave 2.
+* **Laplacian** and **Curvature (2D)** along an axis with steps of very different size, or with an energy read twice or nearly: the whole
+  axis was counted in pixels, and a straight slope had false lines where the steps change. The axis keeps its steps now. Points too close
+  together are averaged as one place, and the message and the history say so. Calculate such maps again.
+* **Curvature**: a hot pixel in the first or last row or column, or on an uneven axis, could set C₀ without a word. It is told now.
+* **Differentiate** gave a slope from nowhere where X turns back or stays the same. It gives no value there now, and a note.
+* **Smooth…**, **Savitzky-Golay**, with a wide window and a high order (101 points, order 10) gave nearly zero in the middle of a
+  spectrum.
+
+*Profiles and the Slice viewer*
+
+* A slanted line wider than one pixel on an axis with uneven steps averaged along a wrong direction. In the Slice viewer, points added on
+  a straight path changed the signal.
+* On uneven axes of different units the distance along a slanted line was too short where the steps change, and so were the places of the
+  points after it on a path.
+* **Slice Viewer**: a line on one of two layers with the same energy could read the other layer. A saved mean of some slices of an
+  unwrapped phase could be another value than the window showed. After a new scale of the layers, the saved lines, planes and areas
+  pointed to other energies.
+* A wide line over complex pixels without a value could join the real part of one pixel with the imaginary part of another.
+* **Z profile** of an area of a complex image in single precision could lose a weak signal, or change when the image was turned.
+* A line profile of a map of angles could be another one after **Reverse**, where a sample lay halfway between two pixels.
+* A distance calibrated with **Set scale…** got another value when two changes of the image's scale brought its factor to 1 in between.
+* The mark of a saved polygon, ellipse or slanted line stood over other pixels after uneven steps were made even. It goes off the image
+  now, athina says so, and **Restore from backup** brings it back if it was measured before that step. The sum rules no longer take such
+  an area.
+
+*Drift, layers and the console*
+
+* **Apply saved drift correction**, and ``ApplyDrift`` in the console, could move a partner one pixel more or less than the stack it
+  follows, where each pixel takes the nearest one (**Nearest** in Preferences, maps of angles or numbers). The whole pixels really moved
+  are now saved beside the shifts measured.
+* Two drift corrections to the nearest pixel, one after the other, were saved for **Apply saved drift correction** with up to half a pixel
+  too much.
+* A drift correction of a map of domains onto another image, in the console, made pixels of a class that the map does not have.
+* Shifting by whole pixels changed counts above 2^53, and with cubic interpolation a gap grew over the pixels beside it. Whole pixels are
+  copied now.
+* Resampling (linear): a bright pixel beside a missing one could add to a weak value next to it.
+* ``Concatenate`` of 4D waves along their layers gave the layers of the second wave wrong photon energies: they went on with the steps of
+  the first wave.
+* ``Redimension/E=1`` left photon energies and exposures on layers that hold pixels of other images. They are taken off now, and a note
+  says so. ``InsertPoints`` of 0 layers took them away from all layers.
+* ``Sort`` and ``MakeIndex`` with very large whole numbers as the key, such as times in ns, left the waves unsorted.
+* ``SplitWave`` with the same name twice in ``/NAME`` replaced the first new wave by a later one. It is refused now.
+* Python console: pixels of a complex image set to NaN had the imaginary part 0, which lowered its mean. They have no value now.
+* ``Formula`` of 4D data took the unit from the first part of the data alone: with a dark first image a ratio of angles was taken for an
+  angle.
+
+*XMC(L)D, Calculate and normalisation*
+
+* **Interactive XMC(L)D**: a w2 that was both moved and warped is sampled once from the original. The edge that the drift had repeated
+  came back into the image and gave a false signal and factor.
+* **Interactive XMC(L)D**: **Stats** and the saved history counted the repeated border again after **Rotate Axes**, and **Stats** stayed
+  as it was after a filter. **Stats** gives the XMC(L)D of the means also where w2 averages to zero.
+* **Zero in ROI**: the error given is that of the whole region (it could be three times too small with empty pixels in a region wider than
+  512), and a region with one pixel gives no factor.
+* **Interactive Calculation**: **Save** after a corrected formula kept the image from before the shift, and the history could give the
+  second formula the numbers of the one before.
+* **Calculate**: a masked pixel of a complex image had the imaginary part 0, and a value divided by zero had a phase such as 45°. Both
+  have no value now.
+* **Calculate**: the ratio of two images with a unit has none any more where its numbers are those of w1; it was averaged as an angle.
+  ``w2`` alone has the unit of w2.
+* **Split Stack**, **Random Sample**: a pixel whose averages are zero could show an XMC(L)D of 1 or −1, by the order of the layers. The
+  macro of **Split Stack** gave a result for a file with an empty layer, from the other layers; it gives none now, as the command.
+
+*Phases, FFT and 4D data*
+
+* **Unwrap phase** of an image cut into parts by a dead line (0 or no value): the parts could lie whole turns apart. They are brought
+  together over the gap.
+* Unwrapped phase of layers: an empty or dark border made jumps of 360° between the layers. Pixels of exactly 0 take no part now, and dark
+  ones count little.
+* **Extract to dataset** and the **t–z map** of an unwrapped phase: a missing image in a 4D dataset put others on another turn, and a step
+  of 100° became −260°.
+* **Remove phase ramp** on an axis with uneven steps: a large step outside the ROI, or in a part without values, left a ramp in the ROI.
+  Where the steps from pixel to pixel cancel, it put a slope of no meaning into the image; it changes nothing there now and says so.
+* **Sum chunks** of maps of angles kept the unit, and a later average took the sums for directions. The sum is plain numbers now, without
+  a unit.
+* **Average chunks**, **Sum chunks** and region profiles of complex data: pixels without a value had an imaginary part of 0, which lowered
+  the mean.
+* **Combine as complex** took two datasets far from the origin for the same pixels although one ran the other way or lay a pixel beside.
+* **FFT** of a stack: a layer without values became zeros and lowered an average of the transforms. It stays empty now, and the status bar
+  names it.
+* **FFT** of complex values in degrees or radians: an average of the magnitudes was taken as one of directions.
+* **FFT** and **FFT filtering** along an axis that does not change (images taken one after the other at one energy) gave frequencies per
+  eV. They are per pixel now.
+* **FFT filtering** of a phase that does not wrap gave a wrong background when the phase in another layer did. A mask has to be drawn
+  again when the unit of an axis changed; it removed another frequency.
+* A phase image with an infinite pixel: averages, FFT filtering and line profiles took amounts for directions, or directions for amounts.
+* **Combine into 4D** gave a stack recorded at 1500 eV the photon energy of another recorded at 1500 keV, and forgot it when the two were
+  the same energy in keV and eV.
+
+*Magnetic maps and particles*
+
+* **Particle analysis**: touching particles are separated as in ImageJ, only at a neck. A rod stays whole at any angle (it came apart into
+  2 to 15 pieces). Discs that overlap by half count as one now, and noise gives fewer particles. Counts change: analyse again where you
+  compare them.
+* **Particle analysis**: the perimeter no longer depends on which side of a nearly square pixel is the longer one, and a single pixel on
+  an uneven axis has the eccentricity 0.
+* **Arrow Map** read angles in milliradians as degrees or radians: the arrows and the saved angles were wrong.
+* **Arrow Map** took the amplitude map of another XMLD fit, or a map of particle numbers, as the weight by itself. Without an own map it
+  takes none now, and the status says why.
+* **Angle histogram**: after **Save current view** or **Bin** of an XMLD fit's maps, **Only where** counted all pixels without a word. It
+  takes the significance that belongs to the new map now. A map whose fit has none was counted by that of another fit; the window says
+  what is missing.
+* **Angle histogram**: a series asked for just after a change of degrees or radians used the unit from before, and one infinite pixel in
+  the map for **Only where** rounded a small limit to 0.
+* **Magnetization map**: beside a strip that is missing in one image the error of the angle was far too small. The checks also see stripes
+  that are one pixel wide now.
+* **RGB composite**: the class map and the masks use the computed threshold itself, not the rounded number in the box, also for values
+  above 1e15.
+* **Domain polar plot**: the unit of the angles was read from the first layer only, and the size map was chosen by itself also where it
+  does not lie on the directions.
+* **Inspect XMLD Fit** and **Inspect Moment Maps** went on with the fit of another place when a console command had moved the pixels of
+  their image. They close then.
+
+*XPS*
+
+* **XPS profile**: when its image was turned, flipped or shifted, or had its axes exchanged, while the window was open, Low KE, High KE
+  and the line stayed at their x and y, and the energies were wrong without a word. The window now says that you must set them again.
+  Where the steps of x and y differ it can also ask for the energy per pixel, which is another number along the other axis.
+* **XPS profile** of an image binned along x or y alone, with an energy per pixel recorded and the energies not exactly along x or y:
+  after another scale of the image (**Change Scaling…**, ``SetScale``) the energies were up to about 2 eV off. **Restore from backup**,
+  and **Undo** of a line that bins and scales, could also give a wrong energy scale.
+* **XPS profile**: one in binding energy could go over to kinetic energy when its image got another scale. It keeps binding energies.
+* **XPS profile**: a photon energy or start voltage that a file keeps as a plain list stays with its layer when a stack is reversed,
+  resampled or reduced. It was that of another layer.
+* **XPS profile**: a layer without a recorded energy per pixel or work function had that of the layer shown before. It takes the one of
+  the other layers when these all have the same, and has no spectrum when they differ, until you type it. The text below the graph says
+  which numbers are not recorded.
+* **XPS profile**: a value you typed stays for every layer, also after a layer that has the same value recorded.
+* **XPS profile** along an oblique line of an image binned or resampled differently along x and y has the right energies, also when an
+  older athina binned it.
+* **XPS profile**: a photon energy, energy per pixel or work function of 0 counts as not recorded. An average over images of which some
+  record no photon energy has none; it was that of the first image. One energy per pixel or work function that all others share is kept.
+  In **Compare**, a recorded start voltage of 0 V is used.
+* **XPS profile**: a z axis of photon energies or start voltages without a unit is taken as keV where the recorded ones say so.
+* **Stitch Layers…**: each layer is used with its own recorded energy per pixel and work function; it was that of the layer shown. A layer
+  without energies, or without a photon energy, is named.
+* **Stitch Spectra…**: binding and kinetic energies are told apart also when the name of the axis gives the photon energy. Which points
+  are left out at the ends, and the noise at steps of 0.05 eV, no longer depend on rounding.
+* **Stitch Spectra…**: overlaps too short to match by are compared too, and the sentence gives the largest difference of all overlaps.
+  With few points or many overlaps good windows were called orange too often. It says when a part was measured in finer steps than the
+  result can have.
+* **Rotate image** and **Rotate Axes**: a recorded energy per pixel of an image whose pixels are not square turns with the image; XPS
+  energies were stretched or shrunk. At other angles than quarter turns it is not kept for such images, and athina says so.
+* **Combine into 4D**: the recorded values of a scan in the opposite direction are turned with its images.
+* **Average** with **Power Spectrum (FFT)** draws the mean of the spectra shown, not the spectrum of the mean curve.
+* Saved XPS settings: a width of more than 200 pixels is kept on an image with smaller pixels.
+* **Bin** in the console on an image with a falling y and rows that fill no bin, and values interpolated at finer steps: the marks of its
+  saved profiles keep their place.
+
+*Sum rules*
+
+* **XMCD Sum Rules…**: with energies measured three times or more, also when they differ only by rounding, the order of the readings could
+  give a moment that is not there. Each energy counts once now, with the mean of its readings.
+* **XMCD Sum Rules…**: the automatic L₃ | L₂ split lay on the second white line when that is the stronger one, when the lines are dips
+  (transmitted intensities), or when the first line has a second peak or the background is curved, and p, and with it the spin moment,
+  came out wrong. For Ni on a rising background the satellite 6 eV above the line now counts to L₃; it could count to L₂ before.
+* **XMCD Sum Rules…** and **Moment maps**: one infinite pixel (a division by an I₀ of 0) took a whole bin, or that energy of a whole
+  region, out of the result or changed it. It counts as a pixel without a value now.
+* **XMCD Sum Rules…** in keV or meV: the mean at the pre- and post-edge points could miss a reading, and the check with the post-edge
+  point moved by 2 eV could show no change, where the same data in eV were right.
+* **XMCD Sum Rules…**: the ± was too large when w2 repeats energies in other steps than w1, or goes on far beyond w1.
+* **Moment maps** with binning: the ± was up to 30 % too small where some camera pixels are missing at the peaks. A pixel missing in an
+  image of w2 that no energy of w1 uses left that pixel of the maps empty.
+
+*Peak fitting and energies*
+
+* **Peak fitting…** with a **Shirley** background: a gap in the spectrum on a line made Shirley k up to seven times too large. Fits saved
+  before over such a gap keep their old k until they are fitted again.
+* **Peak fitting…** and **Background…**: with energies measured more than once, **Shirley (data)** and **Tougaard (data)** changed with
+  the order of the readings, and the areas with them. Each energy counts once now, with the mean of its readings.
+* **Peak fitting…** on a very large offset stopped far from the peak, and a fit of a doublet's second line alone in a narrow range ended
+  with an area of 0.
+* **Peak fitting…** with only the second line of a doublet in the range: position and ΔE had small errors although only their sum is
+  known. They show ± — now.
+* **Peak fitting…**: changing the axis between kinetic and binding energy with **Doublet** off left the second line on the wrong side when
+  it was switched on again.
+* **Peak fitting…**, normalization by points: the error of the edge step was two to three times too small for a scan with four or nine
+  readings at each energy, and too large for points between two energies.
+* **Peak fitting…**, **Fit all**: a spectrum that ends before the post-edge point was normalized by its last value, which can lie on a
+  white line. When it ends more than one step before the point, it is listed as not fitted now, with the reason.
+* **Fit maps**: the area of a line that takes its width from another could be twice too large in pixels whose energies do not determine
+  that width, and a line too weak to have a position got that of the start. Both stay empty now and are counted.
+* **Fit maps**: for a spectrum whose energy axis has no unit, positions from a stack in keV were saved as keV. They are in eV, as the fit.
+  The map of the residual is empty, not 0, where a pixel has only as many energies as free values.
+* **Quantify…** with only the second line of a doublet in the fit range: its area was too large when the component's name had no level
+  ("Fe 2p", "Peak 1"). For such a doublet **Calibrate…** offered gold as the reference; it offers Fe 2p3/2 now.
+
+*Files and scans*
+
+* SoftiMAX ptychography: points without a position, without a whole frame or without a valid pixel counted as zero or at the wrong place,
+  and with all detector files missing the map was zero. They are left out and told now. Scans whose files name nm, keV or ms were read as
+  µm, eV and s.
+* A scan that was stopped and is read through a virtual HDF5 dataset has only the images that were written. The empty ones counted as
+  zeros and lowered the average. Values never written to an HDF5 file are no longer read as 0, such as a photon energy of 0 eV.
+* NeXus: an offset or a scaling factor without a value in the file made all values or energies zero or shifted them. The values stay
+  unscaled now, the axis is numbered, and the status bar says so.
+* NeXus: the energy of a pump beam in a group of its own was taken for the photon energy, and errors with fewer points than their signal
+  shifted its energies by up to half a step. Images keep the unit of their values now, so averages of angles in them are right.
+* Files of a scan up and of one down were joined when their axis has very small numbers, such as delays in seconds.
+* STXM headers with an empty place in a list of points are refused now; their energies were shifted by one layer.
+* **STXM** reference fit: where a reference has no value, that energy is left out and the window says so. A straight line over the gap
+  gave wrong amounts. A map of a fit over all energies brings **All** back, not the energies its references covered.
+* **Scan List**: 700.10 eV stays 700.1 eV when 700.9 eV is there, too; the layers could come in the wrong order. A scan whose files were
+  all replaced since the last look was imported with the note on the old one.
+* A damaged PNG file was loaded with its missing rows as zeros. It is refused now.
+
+*Robust and spectral PCA*
+
+* **Robust PCA** stopped too early and put up to half of a moving signal into the background. It takes longer now, up to about eight
+  times. Calculate such results again.
+* **Robust PCA**: empty pixels count as not measured (an empty border put part of a flat layer into the foreground), and very small and
+  very large numbers give the same result as others.
+* **Spectral PCA**: spectra with a mean of zero are left out whatever the order of the layers; one of them could become the whole first
+  component. Clusters are right, too, where the spectra lie on a high background.
+
+What is said better
+~~~~~~~~~~~~~~~~~~~
+
+* **XMC(L)D**, **Normalise by image** and **by stack**, **Combine as complex** and **Stitch Spectra…** say when the two signals are in
+  different units, such as nA and pA: the values are not converted. The **Angle histogram** (**Only where**), **XMC(L)D** and **Normalise
+  by stack** say when the layers of two scans cannot be compared, such as mT and T, and are paired by their number.
+* **Fit maps** and **Moment maps** with binning say in the status bar how many pixels are not of the same camera pixels at all energies:
+  uneven light there can pass for a line.
+* **Angle histogram**: when the map for **Only where** does not fit the image, the window says that all pixels count. A series of a
+  complex dataset's phase takes the other complex datasets that are selected, too.
+* **Domain polar plot**: when no size map is chosen, the box says why. The smoothing takes an odd number of bins, and the box shows the
+  number used.
+* **Convert Angles to k…**: the dialog says at once why a choice cannot be converted. The range of k shown for a deflector map away from
+  normal emission was too large, and one energy far off could hide or cause the warning about energies above the Fermi level.
+* **Peak fitting…**: fixed edge steps hid that the areas are uncertain from the noise at the ends of the background.
+* **Calibrate…** showed shifts below 0.0005 eV as 0, and lines close together had the same text.
+* Pair labels disappear after a console line that may have moved the pairs; they named the wrong images.
+* **Scan List**: a long gap in the running numbers of a scan is told, a series with both .tif and .tiff files is imported whole, and files
+  that are gone or of another kind are named. Images of which only a part was written are counted in the status bar.
+* **Robust PCA** records the solver, the patch size and the sparse fraction of what was really done, and says what is not reached when it
+  has used up its iterations. **Cancel** in the last step gives no result.
+
+Other corrections
+~~~~~~~~~~~~~~~~~
+
+* **All chunks**: every command whose result would take more than half the memory (**Combinations**, **Resample** …) is refused before it
+  starts, as for one chunk. It began and could fill the memory.
+* Drift correction onto another image ended in an error when most of its pixels are 0.
+* **Calibrate…**, every open fit: **Undo** in one window removed or left the notes of other datasets.
+* **Fit maps** left a pixel with a missing reading empty although its other energies were enough.
+* Notes of scans: a column of your own named "Notes 2" is no longer written over, and when two people write on one scan in the same
+  moment, both texts are kept. When a sign such as Δ gives a plain CSV file from Excel two kinds of letters, the line below the list says
+  so.
+* **FFT filtering**: an outline begun on one layer was closed by the first click on the next.
+* **Measure** gives the distance on an FFT whose axes are in 1/nm and 1/µm. In a profile it kept its scale when uneven points were made
+  even over the same range.
+* **Slice Viewer**: the names of the points of a path stay with them on an axis of large numbers (times) and when two points are dragged
+  together. Saved curves keep the unit of the signal, and a value box shows enough digits to tell long times apart.
+* **Arrow Map**: where coordinates repeat, the arrows and the grid lie on the pixels as the image draws them.
+* **Fit XMLD Map…**: the maps of the offset and the amplitude have the unit of the measured values. **Inspect XMLD Fit** keeps the error
+  of K1 for a pixel without a wave, and calls its angle uncertain.
+* **Particle analysis**: after **Export CSV** the same particle stays chosen in a sorted table. **Moment maps**: the dialog shows a split
+  changed just before.
+* NeXus: the same counts over two axes, such as kinetic and binding energy, give two spectra.
+* Python console: photon energies typed as an array inside a dictionary were not kept, and nothing said so.
+* The macro of an **Interactive XMC(L)D** result with both a shift and a warp gives slightly other values than a result saved before: w2
+  is interpolated once instead of twice, which is nearer the truth.
+* The manual said that a number divided by zero in **Calculate** has no value. It is infinite, as in Igor.
+
 1.81.7 — 30 December 2026
 -------------------------
 

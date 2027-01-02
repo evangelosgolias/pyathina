@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -23,7 +24,8 @@ from PyQt6.QtCore import QPointF
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata, mark_has_place
-from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, saved_records
+from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, bends, saved_records
+from pyathina.measurement_marks import now_utc
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.shortcut_cheatsheet import native_shortcut_text
@@ -108,6 +110,7 @@ class ProfileMarkTests(MainWindowTestCase):
         profile.attrs[ANALYSIS_METADATA_KEY] = {
             "schema_version": 2,
             "analysis_type": "z_profile",
+            "created_utc": now_utc(),
             "source": {"item_id": self.source_id, "name": "src"},
             "geometry": dict(geometry),
             "result": {"x_label": "Energy", "y_label": "Signal"},
@@ -318,6 +321,127 @@ class ProfileMarkTests(MainWindowTestCase):
         np.testing.assert_allclose(geometry["xps_scale"]["high_ke_physical"], [0.9, 0.3])
         mark = self.layer.item(self.mark_id(box))
         np.testing.assert_allclose(mark.record["points"], [[0.2, 0.3], [0.7, 0.7]])
+
+    def test_a_mark_that_uneven_steps_would_bend_goes_off_the_image(self) -> None:
+        # Its corners went to their new places with straight edges between
+        # them: over other pixels than those measured.
+        x = np.r_[np.arange(8.0), np.arange(11.0, 27.0, 3.0)]
+        for uneven in (x, x[::-1]):
+            stack = ImageStack.from_xarray(xr.DataArray(
+                np.zeros((2, 12, 14)), dims=("z", "y", "x"), coords={"z": [0.0, 1.0], "y": np.arange(12.0), "x": uneven},
+            ), name="uneven")
+            self.source_id = self.window.add_stack_to_experiment(stack)
+            self.window.display_experiment_item(self.source_id)
+            display = self.window.stack_display_windows[self.source_id]
+            self.window._create_backup(self.source_id)
+            box = [1.0, 1.0, 24.0, 9.0]
+            line = {"type": "line_roi", "start_pixel": [1, 1], "end_pixel": [12, 9]}
+            straight = [
+                self.save_profile({"type": "rectangular_roi", "physical": box}, "box"),
+                self.save_profile({**line, "start_physical": [1.0, 5.0], "end_physical": [23.0, 5.0]}, "level"),
+                # Within the even part.
+                self.save_profile({"type": "ellipse", "bounds": [1.0, 1.0, 5.0, 5.0]}, "small"),
+            ]
+            bent = [
+                self.save_profile({"type": "ellipse", "bounds": box}, "ellipse"),
+                self.save_profile({"type": "polygon", "points": [[1.0, 1.0], [23.0, 1.0], [1.0, 9.0]]}, "polygon"),
+                self.save_profile({**line, "start_physical": [1.0, 1.0], "end_physical": [23.0, 9.0]}, "slanted"),
+            ]
+            places = {item.item_id: get_analysis_metadata(item)["geometry"] for item in straight + bent}
+            shown = lambda: {
+                mark.record["source"] for mark in display.viewer.drawing_layer.items()
+                if mark.kind == PROFILE_KIND and mark.isVisible()
+            }
+            self.assertEqual(shown(), set(places))
+            dialog = MagicMock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {"x": (0.0, 13.0), "y": None, "z": None}, dict.fromkeys("xyz", ""), dict.fromkeys("xyz", "")
+            )
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
+                self.window.set_item_scaling(self.source_id)
+            self.assertEqual(shown(), {item.item_id for item in straight})
+            self.assertIn(
+                "its steps changed unevenly, so the marks of 3 saved profiles went off the image",
+                self.window.statusBar().currentMessage(),
+            )
+            # The sum rules measure no other pixels under the area's name.
+            source = self.window.experiment.get(self.source_id)
+            with self.assertRaisesRegex(ValueError, "has no place on the image"):
+                self.window._sum_rule_area(bent[0].item_id, [source, source])
+            # On the old steps they have their places again.
+            self.moved("restore")
+            self.assertEqual(shown(), set(places))
+            for item_id, place in places.items():
+                now = get_analysis_metadata(self.window.experiment.get(item_id))["geometry"]
+                for key in ("physical", "bounds", "points", "start_physical", "end_physical"):
+                    if key in place:
+                        np.testing.assert_allclose(now[key], place[key])
+
+    def test_a_mark_on_steps_that_are_undone_goes_by_when_it_was_measured(self) -> None:
+        x = np.r_[np.arange(8.0), np.arange(11.0, 27.0, 3.0)]
+        attrs = lambda: self.window.experiment.get(self.source_id).full_stack.data_array.attrs
+        for old_file in (False, True):
+            stack = ImageStack.from_xarray(xr.DataArray(
+                np.zeros((2, 14, 14)), dims=("z", "y", "x"), coords={"z": [0.0, 1.0], "y": np.arange(14.0), "x": x},
+            ), name="uneven")
+            self.source_id = self.window.add_stack_to_experiment(stack)
+            self.window.display_experiment_item(self.source_id)
+            self.window._create_backup(self.source_id)
+            before = self.save_profile({"type": "ellipse", "bounds": [1.0, 1.0, 24.0, 9.0]}, "before")
+            dialog = MagicMock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {"x": (0.0, 13.0), "y": None, "z": None}, dict.fromkeys("xyz", ""), dict.fromkeys("xyz", "")
+            )
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
+                self.window.set_item_scaling(self.source_id)
+            step = attrs()["pyathina_image_operations"][-1]
+            deadline = time.monotonic() + 5.0  # (a clock of 16 ms)
+            while now_utc() <= step["created_utc"] and time.monotonic() < deadline:
+                time.sleep(0.001)
+            after = self.save_profile({"type": "ellipse", "bounds": [1.0, 1.0, 11.0, 9.0]}, "after")
+            turned = self.save_profile({"type": "ellipse", "bounds": [2.0, 2.0, 11.0, 9.0]}, "turned")
+            place = lambda item: mark_has_place(
+                get_analysis_metadata(self.window.experiment.get(item.item_id))["annotation"], attrs()
+            )
+            self.assertEqual([place(one) for one in (before, after, turned)], [False, True, True])
+            if old_file:
+                # As athina 1.81.7 left them: no time of the step, no record
+                # in the mark, and of a Z profile the steps of its image.
+                records = attrs()["pyathina_image_operations"]
+                attrs()["pyathina_image_operations"] = [
+                    {key: value for key, value in record.items() if key != "created_utc"} for record in records
+                ]
+                for item, steps in ((before, []), (after, records), (turned, records)):
+                    metadata = get_analysis_metadata(self.window.experiment.get(item.item_id))
+                    metadata["annotation"].pop("pixels_moved", None)
+                    metadata["source"]["history"] = steps
+                    self.window.experiment.get(item.item_id).profile.attrs[ANALYSIS_METADATA_KEY] = metadata
+                self.assertTrue(place(before))
+            else:
+                self.moved("turn")
+                self.assertFalse(place(after))
+            self.moved("restore")
+            with self.subTest(old_file=old_file):
+                self.assertEqual([place(one) for one in (before, after, turned)], [True, False, False])
+                source = self.window.experiment.get(self.source_id)
+                self.window._sum_rule_area(before.item_id, [source, source])
+                with self.assertRaisesRegex(ValueError, "has no place on the image"):
+                    self.window._sum_rule_area(after.item_id, [source, source])
+
+    def test_steps_read_back_and_made_even_leave_a_mark(self) -> None:
+        # Of 7779 pixels one changed, and the mark went off the image.
+        x = np.arange(14.0) + np.random.default_rng(1).uniform(-0.05, 0.05, 14)
+        box = {"type": "ellipse", "bounds": [x[1], 1.0, x[11] - x[1], 9.0]}
+        self.assertFalse(bends(box, (x, np.arange(12.0)), (np.linspace(0.0, 13.0, 14), np.arange(12.0))))
+        self.assertTrue(bends(box, (x + 0.5 * (np.arange(14) == 6), np.arange(12.0)), (np.arange(14.0), np.arange(12.0))))
+        # The pixel where it lies counts, not the mean one: 0.9 of a fine step
+        # is nothing beside the mean of all steps, 14.
+        y, even, steps = np.arange(12.0), np.arange(40.0), np.r_[np.arange(12.0), 11.0 + 20.0 * np.arange(1, 29)]
+        steps[6:12] += 0.9
+        small = {"type": "ellipse", "bounds": [2.0, 1.0, 8.0, 9.0]}
+        self.assertTrue(bends(small, (even, y), (steps, y)))
 
     def moved(self, what: str) -> None:
         """Do ``what`` to the source: turn it, restore it, or a console line."""

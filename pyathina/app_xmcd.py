@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-import numpy as np
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -47,11 +46,13 @@ from pyathina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveImageCalculationWindow,
     InteractiveXMCDWindow,
+    attrs_of_all_chunks,
     beyond_one_note,
     calculate_averaged_xmcd,
     calculate_image_expression_stack,
     calculate_xmcd_combinations,
     calculate_xmcd_stack,
+    masks_with_unit,
     random_sample_xmcd_indices,
     segment_domains,
     segmentation_found,
@@ -185,7 +186,7 @@ class XMCDMixin:
         )
         self.statusBar().showMessage(
             f"Calculated XMCD as {saved.name}{left_out.dark_note(percent)}{beyond_one_note(result)}."
-            f"{by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name))}"
+            f"{by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name), values=True)}"
         )
 
     def _calculate_active_two_layer_xmcd(self) -> bool:
@@ -338,6 +339,9 @@ class XMCDMixin:
         if not run_dialog(dialog):
             return
         settings = dialog.settings()
+        if not settings["radius_item_id"]:
+            QMessageBox.warning(self, "Choose a radius dataset", "Choose the dataset for the radius.")
+            return
         angle_item = self.experiment.get(settings["angle_item_id"])
         radius_item = self.experiment.get(settings["radius_item_id"])
         if (
@@ -726,7 +730,7 @@ class XMCDMixin:
         window.raise_()
         window.activateWindow()
         self._set_active_window(item_id)
-        apart = by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name))
+        apart = by_number_note(w1_item.stack, w2_item.stack, (w1_item.name, w2_item.name), values=True)
         if apart:
             self.statusBar().showMessage(apart.strip())
 
@@ -766,14 +770,14 @@ class XMCDMixin:
         assert w2_item.stack is not None
         expression = dialog.expression()
         item, pair, (w1_source, w2_source) = self._chunk_pairs(w1_item, w2_item)
-        kept: list[dict] = []  # by every chunk that has values: a mask's unit
+        kept: list[dict] = []  # by every chunk: a mask's unit
+        masks = masks_with_unit(*(one.full_stack if one.is_4d and one.all_chunks else one.stack for one in (w1_item, w2_item)))
 
         def calculate(stack: ImageStack) -> ImageStack:
             made = calculate_image_expression_stack(
-                *pair(stack), expression=expression, name="calculateW"
+                *pair(stack), expression=expression, name="calculateW", masks=masks
             )
-            if not np.isnan(made.data).all():
-                kept.append(dict(made.data_array.attrs))
+            kept.append(dict(made.data_array.attrs))
             return made
 
         try:
@@ -786,9 +790,7 @@ class XMCDMixin:
             )
             return
         if result.is_4d:
-            # Not what the chunk shown says of itself: w1/w2 of a dark one is
-            # 0 as w1 is, and a masked one can have no values at all.
-            result.data_array.attrs = kept[0] if kept and all(attrs == kept[0] for attrs in kept) else {}
+            result.data_array.attrs = attrs_of_all_chunks(kept)
         self._record_xmcd_operation(
             result,
             operation="image_calculation",

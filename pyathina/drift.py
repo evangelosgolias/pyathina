@@ -19,6 +19,7 @@ from pyathina.image_frame import _own_chunks
 from pyathina.image_operations import (
     DRIFT_KEYS,
     DRIFT_NOT_KNOWN,
+    MOVED_BY,
     OTHER_SIZE_SINCE,
     IMAGE_OPERATIONS_METADATA_KEY,
     forget_saved_drift,
@@ -46,7 +47,9 @@ from pyathina.processing import (
     in_decimals,
     measured_shift,
     nearest_pixel_alignment,
+    nearest_pixel_corrections,
     normalize_alignment_roi,
+    only_moves,
     prepare_correlation_reference,
     side_by_side,
     suggest_alignment_rois,
@@ -209,10 +212,7 @@ def correction_rank(matrix: np.ndarray) -> int:
     """0 for a correction that leaves its layer as it is, 1 for one that
     moves it, 2 for one that turns, scales or skews it."""
     matrix = np.asarray(matrix)
-    if not (
-        np.array_equal(matrix[:2, :2], np.eye(2))
-        and np.array_equal(matrix[2], (0.0, 0.0, 1.0))
-    ):
+    if not only_moves(matrix):
         return 2
     return 1 if np.any(matrix[:2, 2]) else 0
 
@@ -248,11 +248,13 @@ def _moved_layer(image, transform, rank: int, whole_shift, interpolation_order: 
     :func:`correction_rank`), or by a shift of whole pixels instead."""
     if whole_shift is not None:
         return apply_shift(image, tuple(whole_shift), order=0, mode="nearest")
-    if rank == 1:
+    if rank == 1 or angles and only_moves(transform):
         # By the shift, interpolated as Preferences says, as
         # drift correction moved the source (OpenCV's warp is
         # always linear, on a 1/32 px grid).
-        return apply_shift(image, tuple(_shift_from_transform(transform)), order=interpolation_order, mode="nearest")
+        return apply_shift(
+            image, tuple(_shift_from_transform(transform)), order=0 if angles else interpolation_order, mode="nearest"
+        )
     if rank == 2:
         return apply_warp(image, transform, order=0 if angles else 1)
     return image
@@ -270,7 +272,9 @@ def moved_as_saved(
     # turned to it first, and back (it got twice the drift there).
     turned = stack.along(measured_on) if measured_on is not None else stack
     # (Whole pixels, or the nearest one, order 0: no value is between two of them.)
-    between = interpolation_order and whole_shifts is None and not angles
+    between = interpolation_order and whole_shifts is None and not angles and not all(
+        only_moves(matrix) and np.array_equal(matrix, np.round(matrix)) for matrix in np.asarray(transforms)
+    )
     result = copy_in_decimals(turned) if between else turned.copy(deep=True)
     for layer in range(turned.n_images):
         if progress is not None:
@@ -336,6 +340,33 @@ def corrections_in_own_rows(stack: ImageStack, measured_on: ImageStack | None, t
     return np.stack([_shift_from_transform(matrix) for matrix in matrices]) + 0.0, matrices
 
 
+def corrections_to_apply(saved: dict, transforms, shifts, ranks: list[int], order: int, nearest: bool) -> tuple:
+    """(shifts, matrices) that the ``saved`` corrections move another stack by.
+    Layers that are interpolated go by what was measured. Where each pixel
+    takes the nearest one (all layers: ``nearest``; those not warped: ``order``
+    0) they go as far as the layers it was measured on, if those were moved so."""
+    if saved.get(MOVED_BY) is None or order and not nearest:
+        return shifts, transforms
+    moved_by = np.asarray(saved[MOVED_BY], dtype=np.float32)
+    matrices = np.array([
+        moved if nearest or rank < 2 else measured for moved, measured, rank in zip(moved_by, transforms, ranks, strict=True)
+    ])
+    return np.stack([_shift_from_transform(matrix) for matrix in matrices]), matrices
+
+
+def applied_in_own_rows(
+    stack: ImageStack, measured_on: ImageStack | None, transforms, ranks: list[int], order: int, angles: bool
+) -> np.ndarray | None:
+    """The matrices that really moved ``stack``, in its rows and columns, when it
+    was moved by ``transforms`` with the nearest pixels (``order`` 0): whole
+    pixels, where a layer was not warped. None: by the ``transforms``."""
+    if order:
+        return None
+    shifts = [_shift_from_transform(matrix) for matrix in transforms]
+    applied = nearest_pixel_corrections(shifts, transforms, [angles or rank < 2 for rank in ranks])[1]
+    return corrections_in_own_rows(stack, measured_on, applied)[1]
+
+
 def composed_saved_drift(
     previous: dict | None,
     transforms,
@@ -348,7 +379,9 @@ def composed_saved_drift(
     one (it moved it by the last only). None without earlier corrections of
     these layers and these pixels.
     apply_warp takes each output pixel from the input at matrix · position,
-    so the earlier correction's matrix comes first: previous @ new."""
+    so the earlier correction's matrix comes first: previous @ new. The new one
+    was measured on the images where they really lay: after what moved them, not
+    after the parts of a pixel that the nearest pixels left out."""
     if not isinstance(previous, dict) or previous.get(OTHER_SIZE_SINCE):
         return None
     shape = tuple(int(value) for value in shape)
@@ -363,6 +396,8 @@ def composed_saved_drift(
             repaired_saved_drift_transforms(previous, old, old_shifts, old_models),
             dtype=np.float64,
         )
+        if previous.get(MOVED_BY) is not None:
+            old = np.asarray(previous[MOVED_BY], dtype=np.float64)
     except (KeyError, TypeError, ValueError):
         return None
     new = np.asarray(transforms, dtype=np.float64)
@@ -489,6 +524,7 @@ def store_saved_drift(
     models: list,
     details: dict,
     *,
+    applied=None,
     chunk: int | None = None,
     wanted: bool = True,
 ) -> bool:
@@ -498,9 +534,12 @@ def store_saved_drift(
     when it was moved before by corrections that are not known any more, or
     that were of images of another size or of other layers (it was cropped,
     say, since), and when they are not ``wanted`` (Save drift metadata).
+    ``applied``: the matrices that really moved the layers, if others
+    (:func:`nearest_pixel_corrections`).
     ``chunk``: this one of 4D data was corrected (-1: which one is not known)."""
     own = attrs if chunk is None else dict(without_drift_of_others(attrs, chunk))
-    composed = composed_saved_drift(saved_drift_in(own, shape), transforms, models, shape)
+    before = saved_drift_in(own, shape)
+    composed = composed_saved_drift(before, transforms, models, shape)
     if composed is None:
         forget_saved_drift(own)
     known = wanted and not own.get(DRIFT_NOT_KNOWN)
@@ -511,6 +550,8 @@ def store_saved_drift(
             attrs[DRIFT_NOT_KNOWN] = True
         return False
     if composed is not None:
+        if applied is not None:
+            applied = composed_saved_drift(before, applied, models, shape)[0]
         transforms, models = composed
         shifts = np.stack([_shift_from_transform(matrix) for matrix in transforms]) + 0.0
     attrs["alignment_shifts"] = np.asarray(shifts)
@@ -524,22 +565,26 @@ def store_saved_drift(
         "transforms": np.asarray(transforms).tolist(),
         "models": list(models),
     }
+    if applied is not None and not np.array_equal(applied, transforms):
+        attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY][MOVED_BY] = np.asarray(applied).tolist()
     return True
 
 
 def add_to_saved_drift(
-    attrs: dict, shape, *correction, moved: Collection[int] | None = None, wanted: bool = True
+    attrs: dict, shape, *correction, applied=None, moved: Collection[int] | None = None, wanted: bool = True
 ) -> bool:
     """:func:`store_saved_drift` of a ``correction`` that was not measured on
     these images: by hand, or that of others. ``moved``: the chunks of 4D data
     that it moved. Their saved corrections are those of one chunk: it goes
     after them where it moved that one, and they stay as they are where not."""
     if moved is None:
-        return store_saved_drift(attrs, shape, *correction, wanted=wanted)
+        return store_saved_drift(attrs, shape, *correction, applied=applied, wanted=wanted)
     of = chunk_with_saved_drift(attrs)
     if not any(key in attrs for key in DRIFT_KEYS) or (of is not None and of not in moved):
         return True
-    return store_saved_drift(attrs, shape, *correction, chunk=-1 if of is None else of, wanted=wanted)
+    return store_saved_drift(
+        attrs, shape, *correction, applied=applied, chunk=-1 if of is None else of, wanted=wanted
+    )
 
 
 def shifted(
@@ -571,9 +616,11 @@ def shifted(
 
     result = stack.map_chunks(moved)
     attrs = result.data_array.attrs
+    transforms = np.stack([translation_transform_from_shift(shift) for shift in by])
     add_to_saved_drift(
-        attrs, result.data.shape[-3:], by, np.stack([translation_transform_from_shift(shift) for shift in by]),
-        [WARP_MODEL_TRANSLATION] * len(by), {"method": "shift"}, moved=range(result.n_chunks) if result.is_4d else None,
+        attrs, result.data.shape[-3:], by, transforms, [WARP_MODEL_TRANSLATION] * len(by), {"method": "shift"},
+        applied=None if interpolation_order else nearest_pixel_corrections(by, transforms)[1],
+        moved=range(result.n_chunks) if result.is_4d else None,
     )
     return result
 
@@ -829,6 +876,7 @@ def corrected(
         store_saved_drift(
             attrs, stack.data.shape, shifts, results[0][2], list(models),
             {name: details[name] for name in ("method", "reference_mode", "reference_index")},
+            applied=None if details["interpolation_order"] else nearest_pixel_corrections(shifts, results[0][2])[1],
         )
         if results[0][5] is not None and SAVED_DRIFT_CORRECTIONS_METADATA_KEY in attrs:
             attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY]["auto_roi"] = dict(results[0][5])
@@ -888,7 +936,7 @@ def _corrected_chunk(data, onto, roi, regions: int, options: dict, whole_pixels:
             lambda image: edge_strength(image, smoothing, field), (*onto, *data), data.shape[1:], _part_of(told, 0.3, 0.4)
         ))
         _edges, shifts, transforms, models, rois, details = _corrected_chunk(
-            edges, None, roi, regions, options, False, False, _part_of(told, 0.4, 0.9), rois
+            edges, None, roi, regions, {**options, "interpolation_order": 1}, False, False, _part_of(told, 0.4, 0.9), rois
         )
         del _edges, edges
         shifts, transforms, models = shifts[1:], transforms[1:], models[1:]
@@ -898,9 +946,13 @@ def _corrected_chunk(data, onto, roi, regions: int, options: dict, whole_pixels:
             shifts = np.asarray(whole, dtype=np.float64)
             transforms = np.stack([translation_transform_from_shift(shift) for shift in whole])
         ranks = saved_drift_ranks({"method": options["method"]}, transforms, models)
+        # (The shifts themselves say which pixel is the nearest: the matrices have them in single precision.)
+        by = transforms
+        if angles or not options["interpolation_order"]:
+            by = nearest_pixel_corrections(shifts, transforms, [angles or rank < 2 for rank in ranks])[1]
         moved = np.stack(_of_each(
             lambda layer: _moved_layer(
-                data[layer], transforms[layer], ranks[layer], None if whole is None else whole[layer],
+                data[layer], by[layer], ranks[layer], None if whole is None else whole[layer],
                 options["interpolation_order"], angles,
             ),
             range(len(data)), data.shape[1:], _part_of(told, 0.9, 1),
@@ -928,7 +980,7 @@ def _corrected_chunk(data, onto, roi, regions: int, options: dict, whole_pixels:
         moved, shifts, transforms, models = whole_pixel_alignment(data, shifts, models=models)
     elif angles:
         moved = None
-        moved = nearest_pixel_alignment(data, transforms)
+        moved = nearest_pixel_alignment(data, shifts, transforms)
     return moved, np.asarray(shifts), np.asarray(transforms), list(models), rois, details
 
 

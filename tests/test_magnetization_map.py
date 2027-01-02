@@ -601,5 +601,32 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(first.settings, settings)
 
 
+class EveryColumnCountsTests(unittest.TestCase):
+    def test_the_checks_see_an_image_of_stripes(self) -> None:
+        """They looked at every second row and column of a large image: of
+        stripes one pixel wide that is the one half, or the other."""
+        rows, columns = np.mgrid[:400, :400]
+        light = np.radians(np.array(FIVE))[:, None, None]
+        images = 0.04 * np.cos(light - rows / 40.0) * (columns % 2)
+        images += np.random.default_rng(42).normal(0.0, 0.01, images.shape)
+        images[0] *= -1.0
+        for turned in (images, images[:, :, ::-1]):
+            self.assertEqual(solved(turned.copy()).answers[1].state, "orange")
+
+    def test_the_error_beside_a_strip_without_the_last_image(self) -> None:
+        """Where three readings are left nothing tells their noise but the
+        images and the pixels around. Those on the other side, by chance
+        right on the curve, made the error there a fraction of the true one."""
+        images = np.array([0.05, 0.03, -0.05, -0.03])[:, None, None] + np.random.default_rng(42).normal(
+            0.0, 0.004, (4, 96, 96)
+        )
+        images[3, :, :48] = np.nan
+        images[3, :, 48:] = images[0, :, 48:] + images[2, :, 48:] - images[1, :, 48:]
+        result = solved(images, FOUR, worst=180.0)
+        offset = apart(result.angle[:, 44:48], np.degrees(np.arctan2(0.03, 0.05)))
+        told = float(np.nanmedian(result.angle_error[:, 44:48]))
+        self.assertLess(abs(told / scatter(offset) - 1.0), 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

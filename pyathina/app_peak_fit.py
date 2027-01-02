@@ -579,6 +579,7 @@ class PeakFitMixin:
         dialog = CalibrateDialog(
             window.source_name,
             _lines_in_ev(window.line_positions(), per_unit),
+            levels=window.line_levels(),
             axis=window.axis_mode(),
             fermi=_fermi_in_ev(window.fermi_edge, per_unit) if window.axis_mode() != "xas" else None,
             dataset_name=dataset.name if dataset is not None and not note else None,
@@ -632,35 +633,32 @@ class PeakFitMixin:
         # Each in its own axis's unit: Every open fit from a keV window
         # moved an eV one by 0.002 eV for 2 eV (and the other way 2 keV).
         moves = [(other, shift_of(other), shift_of(other) / other._ev_per_unit()) for other in windows]
-        self._calibration_count += 1
-        number = self._calibration_count
         record = dict(
             calibration.record(),
             applied_to=apply_to,
             fit=window.source_name,
-            shift_axis=delta,
             id=uuid4().hex,
             created_utc=datetime.now(timezone.utc).isoformat(),
         )
-        actions: list[tuple[str, str]] = []
-        if apply_to == "dataset":
-            actions.append(("axis", dataset_id))
-        if calibration.keep or apply_to == "dataset":
-            noted = dict.fromkeys(
-                getattr(other, "dataset_id", None) for other in windows
-            )
-            actions += [("note", item_id) for item_id in noted if item_id]
-        self._calibrations[number] = {
-            "delta": delta, "shift_ev": shift_ev, "record": record, "actions": actions, "applied": False,
-            # What each dataset's note says: how far its own spectrum moved.
-            "shifts": {
-                getattr(other, "dataset_id", None): {"shift_ev": in_ev, "shift_axis": on_axis}
-                for other, in_ev, on_axis in reversed(moves)
-            },
-        }
-        self._step_calibration(number, undo=False)
-        for other, _in_ev, on_axis in moves:
-            other.shift_energies(on_axis, calibration=number if other is window else None)
+        for other, in_ev, on_axis in moves:
+            # A window takes its own shift back, and with it the note of its own
+            # dataset (not the one that all were moved from); a dataset's axis
+            # goes with the window it was moved from.
+            item_id = getattr(other, "dataset_id", None)
+            if apply_to == "dataset":
+                actions = [("axis", dataset_id), ("note", dataset_id)] if other is window else []
+            else:
+                actions = [("note", item_id)] if calibration.keep and item_id else []
+            number = None
+            if actions:
+                self._calibration_count += 1
+                number = self._calibration_count
+                self._calibrations[number] = {
+                    "delta": on_axis, "shift_ev": in_ev, "actions": actions, "applied": False,
+                    "record": {**record, "shift_ev": in_ev, "shift_axis": on_axis},
+                }
+                self._step_calibration(number, undo=False)
+            other.shift_energies(on_axis, calibration=number)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         what = APPLIED_TO[apply_to].format(dataset=dataset.name if dataset else "")
         kinds = dict.fromkeys(energies_of(other) for other, in_ev, _on_axis in moves if in_ev != shift_ev)
@@ -754,9 +752,14 @@ class PeakFitMixin:
                 if item.name in left:
                     continue
                 self._shift_dataset_energies(item, delta, entry["record"], undo=undo)
+            elif any(
+                other is not entry and other["applied"] and other["record"]["id"] == record_id
+                and (kind, item_id) in other["actions"]
+                for other in self._calibrations.values()
+            ):
+                continue  # another fit of this dataset has the shift: the note is its
             else:
-                record = {**entry["record"], **entry.get("shifts", {}).get(item_id, {})}
-                self._note_calibration(item, record, remove=undo)
+                self._note_calibration(item, entry["record"], remove=undo)
             changed = True
         entry["applied"] = not undo
         if changed:
@@ -862,6 +865,9 @@ class PeakFitMixin:
             self._record_image_operation(
                 shifted, item, "energy_calibration",
                 function_name="with_shifted_axis", **details,
+            )
+            self._rescale_saved_geometry(
+                item.item_id, self._stack_axes_values(stack), self._stack_axes_values(shifted), shifted
             )
             item = self.experiment.update_stack(
                 item.item_id, shifted, update_name=False, whole=True
@@ -1158,9 +1164,10 @@ class PeakFitMixin:
 
     def _to_window_unit(self, window: PeakFitWindow, item: ExperimentItem) -> float:
         """What the energies of a dataset are multiplied by to be in the unit
-        the window's axis names (1 where one of the two names none)."""
+        the window's fit is in: eV when its axis names none, as its ΔE and its
+        backgrounds take it (1 where the dataset names none)."""
         units = item.stack.axis_units("z") if item.stack is not None else self._profile_x_unit(item.profile)
-        return unit_scale(units, window.named_unit()) or 1.0
+        return unit_scale(units, window.energy_unit()) or 1.0
 
     def _fit_map_stacks(self, window: PeakFitWindow, model: pf.FitModel) -> list[StackChoice]:
         """The image stacks with at least three energies in the fit range. Not
@@ -1304,8 +1311,8 @@ class PeakFitMixin:
         experiment = self.experiment
         x = self._fit_map_energies(window, item)
         offset = float(x[0] - float(np.asarray(item.stack.z_coords)[0]) * self._to_window_unit(window, item))
-        energy_unit = window.named_unit() or item.stack.axis_units("z").strip()
-        if energy_unit.casefold() in {"", "index"}:
+        energy_unit = window.energy_unit()
+        if energy_unit.casefold() == "index":
             energy_unit = "eV"
         data = item.stack.data
         # The stack and chunk the maps are made of: the user may crop it or
@@ -1435,6 +1442,7 @@ class PeakFitMixin:
             **({"pixels_with_unsure_background": int(maps.unsure_background)} if maps.unsure_background else {}),
             **({"pixels_with_an_undetermined_line": int(maps.undetermined)} if maps.undetermined else {}),
             **({"pixels_with_lines_of_both_signs": int(maps.both_signs)} if maps.both_signs else {}),
+            **({"pixels_of_changing_camera_pixels": int(maps.changing)} if maps.changing else {}),
             "energy_offset": float(offset),
             "energy_unit": energy_unit,
         }

@@ -139,7 +139,10 @@ plot**) when you have two same-shaped maps:
    A map where each pixel stores an angle.
 
 ``Radius dataset``
-   A map where the matching pixel stores the radial value to aggregate.
+   A map where the matching pixel stores the radial value to aggregate. With
+   one map of directions selected, the size that belongs to it is chosen; when
+   it has other pixels, lies turned, or there are two, none is, and the box
+   says why.
 
 For each pixel pair, athina bins the radius according to the angle. The
 default angular bin width is 1° (a width is rounded to whole bins of the
@@ -162,7 +165,8 @@ Choose the domain periodicity:
 
 The dialog also provides clockwise/counter-clockwise plotting, zero-angle
 choice, mean/median/maximum radial statistic, optional absolute radii,
-normalization, circular smoothing, point display, fill display, and line color.
+normalization, circular smoothing (over an odd number of bins), point display,
+fill display, and line color.
 The plotted polar data can be exported as CSV.
 
 A radius below 0 (with **Use absolute radius values** off) is drawn on the opposite
@@ -205,11 +209,16 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    Count only pixels where another map of the same size, an amplitude say, is
    at least the value given: the angle of a weak pixel is mostly noise. A map
    with one layer serves every layer; a map with as many layers as the image
-   goes layer by layer. A 4D dataset is not listed: extract the chunk you
+   goes layer by layer. When their layers are at other energies, or in units that athina
+   does not convert (mT and T), the window says so. A 4D dataset is not listed: extract the chunk you
    want first (**Data > 4D Data**). For a map of **Fit XMLD Map** the other
    maps of the same fit come first. ``XMLD significance`` starts at 99 %
    (:ref:`xmld-maps`) and goes with the map that is counted: with a map of another
-   fit in front, and for each dataset of a series, athina takes that fit's own.
+   fit in front, and for each dataset of a series, athina takes that fit's own, also
+   after both maps were cut or smoothed alike. When that fit has none, none with the same
+   pixels, or several that were changed, no map is chosen, nothing is counted, and the
+   window says why. Any other map that does not fit the image in front is left out:
+   all pixels count, and the window says so.
    Both maps must lie the same way: when only one of them was turned or flipped
    (**Image > Geometry > Rotate Image…**), the window says so, as far as their histories
    tell: they do for the maps of one calculation. For two maps of another program
@@ -245,7 +254,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    side, on one scale, in a column, a row or a grid. An axis has the color it
    has on the window's image, on every rose. A dataset whose units
    are degrees or radians is read in them, any other in the window's
-   **Angles in**. **Save data…** there
+   **Angles in**. Beside the phase of a complex dataset, complex datasets are counted
+   by their phase too, and maps without units by their own values. **Save data…** there
    writes them all to one CSV.
 
 ``Save data…`` and ``Save as profile``
@@ -285,14 +295,17 @@ wall or in noise.
    The angle map: any real image with the window's pixels, those with
    angle units or a name such as phase, angle or direction first. The
    window may show another map, the amplitude say: the arrows go on it.
-   The list shows the units ``deg`` or ``rad``; a map without units is read
+   The list shows the units ``deg``, ``rad`` or ``mrad``; a map without units is read
    as radians when all its values lie within ±2π and spread over more than
    half a radian, else as degrees, and the status says which.
 
 ``Period``
    ``180°``: θ and θ + 180° are one axis, as XMLD sees it, drawn as double
    arrows. ``360°``: directions, drawn as arrows. An XMLD angle map starts
-   at 180°, weighted by the amplitude map of its fit. On another map of the
+   at 180°, weighted by the amplitude map of its fit, also when both were cut,
+   scaled or smoothed since (a backup, ``_undo``, only when no other is left).
+   When none is there, it has other pixels or lies turned, or there are several
+   that were changed, nothing is the weight, and the dialog says why. On another map of the
    fit, the amplitude say, the arrows start with that fit's angle map.
    A map of directions, such as that of the magnetization, starts at 360°,
    weighted by the size that belongs to it: each arrow is the mean of the

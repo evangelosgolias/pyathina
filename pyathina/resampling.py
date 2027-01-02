@@ -64,9 +64,9 @@ def resample_with_gaps(image: np.ndarray, transform: Transform, order: int) -> n
     spline of ``order``; ``is_mask`` says the values are a 0-to-1 mask (to
     be extended with 0 beyond the image). The image resampled, with NaN
     only where the interpolation used a pixel without a finite value:
-    those pixels are filled from their nearest neighbours for the spline,
-    and what they (and, for a cubic spline, the pixels next to them) reach
-    is left out. An image of finite values is resampled as it is.
+    what those pixels (and, for a cubic spline, the ones next to them) reach
+    is left out. A cubic spline runs on through them by their nearest
+    neighbours' values. An image of finite values is resampled as it is.
     """
     values = np.asarray(image)
     if values.dtype.kind not in "fc":
@@ -74,7 +74,10 @@ def resample_with_gaps(image: np.ndarray, transform: Transform, order: int) -> n
     invalid = ~np.isfinite(values)
     if not invalid.any():
         return transform(values, order, False)
-    filled = nearest_fill(values.astype(np.float64, copy=False), invalid)
+    values = values.astype(np.float64, copy=False)
+    # (For a linear one 0: where rounding gives a gap a weight of 1e-12, a
+    # bright neighbour's value in it would add to a weak pixel beside it.)
+    filled = np.where(invalid, 0.0, values) if int(order) <= 1 else nearest_fill(values, invalid)
     result = np.array(transform(filled, order, False), dtype=np.float64)
     if invalid.all():
         result[...] = np.nan

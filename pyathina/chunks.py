@@ -32,10 +32,12 @@ from pyathina.image_operations import (
     mean_direction,
     period_record,
     on_one_turn,
+    rearrange_layers,
+    rename_quantity,
     shared_value_attrs,
     unlike_values,
 )
-from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value, runs_one_way
+from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value, runs_one_way, same_places
 
 
 class ChunkRunCancelled(ValueError):
@@ -133,18 +135,13 @@ def split_chunks(stack: ImageStack) -> list[ImageStack]:
     return results
 
 
-def _same_places(own, others) -> bool:
-    """Whether two axes of one length have the same values: to a thousandth of
-    a step, or to what single precision keeps of them. (To a part of the
-    values, 700.005 eV was 700 eV, five steps of a fine scan.)"""
-    own, others = (np.asarray(values, dtype=np.float64) for values in (own, others))
-    steps = np.abs(np.diff(others))
-    step = float(np.min(steps[steps > 0.0], initial=np.inf))
-    slack = max(
-        1e-3 * step if np.isfinite(step) else 0.0,
-        float(np.finfo(np.float32).eps * np.nanmax(np.abs(others), initial=0.0)),
-    )
-    return bool(np.allclose(own, others, rtol=0.0, atol=slack, equal_nan=True))
+def _attrs_along(stack: ImageStack, first: ImageStack) -> dict:
+    """The metadata of ``stack``, what it says of its layers in the order in
+    which ImageStack.from_chunks puts them beside those of ``first``."""
+    attrs = dict(stack.data_array.attrs)
+    if not stack.scanned_opposite_to(first):
+        return attrs
+    return rearrange_layers(attrs, stack.layers_along(first).tolist(), n_images=stack.n_images)
 
 
 def combine_stacks(
@@ -192,7 +189,7 @@ def combine_stacks(
         t_label=t_label,
     )
     keep_shared_layer_values(
-        result.data_array.attrs, [stack.data_array.attrs for stack in stacks[1:]], first.n_images
+        result.data_array.attrs, [_attrs_along(stack, first) for stack in stacks[1:]], first.n_images
     )
     if unlike_values(stacks):
         result.data_array.attrs.pop("units", None)
@@ -201,7 +198,7 @@ def combine_stacks(
         axis
         for axis in AXES_3D
         if any(
-            not _same_places(stack.data_array.coords[axis].values, first.data_array.coords[axis].values)
+            not same_places(stack.data_array.coords[axis].values, first.data_array.coords[axis].values)
             for stack in stacks[1:]
         )
     ]
@@ -280,7 +277,8 @@ def reduce_chunks(
     """One 3D stack from the chunks: their ``"mean"`` or ``"sum"``,
     point by point, optionally of some chunks only. A chunk without a value
     (NaN) at a point is left out of the mean; there is no sum there. The mean
-    of maps of angles is circular (see image_operations.angle_period)."""
+    of maps of angles is circular (see image_operations.angle_period), their
+    sum plain numbers without a unit, as that of a region."""
     _require_4d(stack)
     key = str(how).strip().casefold()
     if key not in {"mean", "sum"}:
@@ -297,6 +295,7 @@ def reduce_chunks(
     # Of angles the unit vectors are summed, as complex numbers.
     accumulator = np.zeros(data.shape[1:], dtype=working if period is None else np.complex128)
     counts = np.zeros(data.shape[1:], dtype=np.int64)
+    no_value = complex_data.no_value(accumulator.dtype)
     positive = True
     for index in chosen:  # one chunk in memory at a time (on-demand data)
         values = np.asarray(data[index], dtype=working)
@@ -311,10 +310,10 @@ def reduce_chunks(
             mean = accumulator / np.maximum(counts, 1)
             result_values = mean_direction(mean.real, mean.imag, period, positive=positive)
         elif key == "mean":
-            result_values = np.where(counts > 0, accumulator / np.maximum(counts, 1), np.nan)
+            result_values = np.where(counts > 0, accumulator / np.maximum(counts, 1), no_value)
         else:
             # The sum of four chunks beside those of five looked like a value.
-            result_values = np.where(counts == len(chosen), accumulator, np.nan)
+            result_values = np.where(counts == len(chosen), accumulator, no_value)
     dtype = np.float64 if complex_data.real_dtype(data.dtype) == np.float64 else np.float32
     if complex_data.is_complex(data):
         dtype = complex_data.complex_dtype(dtype)
@@ -328,6 +327,9 @@ def reduce_chunks(
         name=da.name,
     )
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
+    if key == "sum" and str(da.attrs.get("units", "")).strip().casefold() in ANGLE_UNITS:
+        result.data_array.attrs["units"] = ""  # a sum of angles is no angle
+        rename_quantity(result.data_array.attrs, "sum")
     return _with_record(
         result,
         {
@@ -404,17 +406,27 @@ def _region_by_chunk(
         raise ValueError(f"Layer {layer} is outside 0..{stack.n_images - 1}.")
     data = np.asarray(stack.data)
     period = region_angle_period(stack, statistic, part)
-    rows, before = [], None
+    of_part = part is not None and complex_data.is_complex(data)
+    rows, between, moved = [], None, []
+    if of_part and part.unwrap:
+        between = complex_data.TurnsBetweenImages(degrees=part.degrees)
     for t in range(stack.n_chunks):
         chunk = data[t] if layer is None else data[t, int(layer)]
-        if part is not None and complex_data.is_complex(chunk):
+        weights = complex_data.phase_weights(chunk) if between is not None else None
+        if of_part:
             chunk = part.values(chunk)  # unwrapping needs whole images
-            if part.part == "phase" and part.unwrap:  # on the turns of the chunk before
-                images = chunk if layer is None else chunk[np.newaxis]
-                before = complex_data.join_turns(images, degrees=part.degrees, before=before)
-        values = chunk[:, mask] if layer is None else chunk[mask]
-        rows.append(_region_statistic(np.asarray(values, dtype=np.float64), statistic, period))
-    return np.stack(rows)
+        pixels = np.s_[:, mask] if layer is None else mask
+        values = np.asarray(chunk[pixels], dtype=np.float64)
+        rows.append(_region_statistic(values, statistic, period))
+        if between is not None:
+            between.add(*((chunk, weights) if layer is None else (chunk[np.newaxis], weights[np.newaxis])))
+            # What one turn more of this image adds to its mean or sum.
+            one_more = np.where(np.isnan(values), np.nan, between.turn * (weights[pixels] > 0))
+            moved.append(_region_statistic(one_more, statistic))
+    result = np.stack(rows)
+    if between is not None:  # all on the turns of their neighbours, as complex_data.join_turns
+        result += between.turns().reshape(result.shape) * np.stack(moved)
+    return result
 
 
 def t_profile(

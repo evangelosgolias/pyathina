@@ -584,16 +584,36 @@ def composite_record(channels: list[dict], *, mode: str, palette: str) -> dict:
 
 
 # ---------------------------------------------------------------- window
+class _LevelSpinBox(CompactDoubleSpinBox):
+    """A level or a threshold of a map, kept as it was worked out or typed and
+    shown with five digits: what the box rounded, or cut off at its range, put
+    pixels on the wrong side. Only a step of its arrows is rounded (0.1 + 0.2)."""
+
+    def __init__(self) -> None:
+        super().__init__(significant_digits=5)
+        self.setRange(-1e99, 1e99)
+        self.setDecimals(60)  # Qt rounds the number to them, not only its text
+        self.step_decimals = 9
+
+    def stepBy(self, steps: int) -> None:  # noqa: N802 (Qt API)
+        with signals_blocked(self):
+            before = self.value()
+            super().stepBy(steps)
+            value = round(self.value(), self.step_decimals)
+            self.setValue(before)
+        self.setValue(value)
+
+
 @dataclass
 class _Row:
     chip: QLabel
     combo: RefreshingComboBox
     layer: QSpinBox
-    low: CompactDoubleSpinBox
-    high: CompactDoubleSpinBox
+    low: _LevelSpinBox
+    high: _LevelSpinBox
     gamma: QDoubleSpinBox
     method: QComboBox
-    threshold: CompactDoubleSpinBox
+    threshold: _LevelSpinBox
     levels_typed: bool = False  # by the user, or a saved composite's: not worked out from the map
 
 
@@ -690,12 +710,8 @@ class RGBCompositeWindow(QMainWindow):
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
             )
             combo.setMinimumContentsLength(12)  # under the 170 px minimum
-            low = CompactDoubleSpinBox(significant_digits=5)
-            high = CompactDoubleSpinBox(significant_digits=5)
-            threshold = CompactDoubleSpinBox(significant_digits=5)
+            low, high, threshold = (_LevelSpinBox() for _ in range(3))
             for spin in (low, high, threshold):
-                spin.setRange(-1e15, 1e15)
-                spin.setDecimals(9)
                 spin.setKeyboardTracking(False)
                 spin.setMinimumWidth(92)
             gamma = QDoubleSpinBox()
@@ -1032,16 +1048,13 @@ class RGBCompositeWindow(QMainWindow):
 
     @staticmethod
     def _set_steps(row: _Row, span: float) -> None:
-        """Arrow steps of about a hundredth of the map's range, and decimals
-        that show a millionth of it (currents of 1e-12 A all became 0). Never
-        fewer decimals: they would round a threshold typed for this map."""
+        """Arrow steps of about a hundredth of the map's range."""
         span = abs(float(span))
         step = 10.0 ** np.floor(np.log10(span / 100.0)) if np.isfinite(span) and span > 0 else 1.0
         decimals = 4 - int(np.floor(np.log10(step)))
         for spin in (row.low, row.high, row.threshold):
             spin.setSingleStep(float(step))
-            with signals_blocked(spin):
-                spin.setDecimals(max(spin.decimals(), decimals))
+            spin.step_decimals = max(9, decimals)
 
     def _fit_layer_boxes(self, channels) -> None:
         """A stack that lost layers since it was picked, or got some: the
@@ -1081,9 +1094,7 @@ class RGBCompositeWindow(QMainWindow):
         row = self.rows[index]
         method = row.method.currentData()
         if method == "otsu":
-            # Decimals for this image: the map can have got other values in
-            # place (pA made A), whose level the box rounded to 0.
-            low, high = auto_levels(image)
+            low, high = auto_levels(image)  # the map can have got other values in place
             self._set_steps(row, high - low)
             self._set_spin(row.threshold, otsu_threshold(image))
         elif method == "low":

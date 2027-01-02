@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyathina import sum_rules as sr
 from pyathina.app_xmcd import ImageCalculationDialog
+from pyathina.experiment import Experiment
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
 from pyathina.image_operations import (
     angle_period,
@@ -33,7 +34,9 @@ from pyathina.image_operations import (
 )
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import DatasetScalingDialog, ImageFilterDialog
+from pyathina.scripting import PyAthinaSession
 from pyathina.sum_rules_window import SumRulesWindow
+from pyathina.wave_console import WaveConsole
 from pyathina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveImageCalculationWindow,
@@ -74,6 +77,25 @@ class CombinationsTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "The 6 pairs of the 4 layers would take"),
         ):
             calculate_xmcd_combinations(stack)
+
+    def test_all_chunks_together_must_fit_too(self) -> None:
+        # One chunk fitted, and the pairs of all four were begun.
+        values = np.arange(1.0, 5.0)[:, None, None] * np.ones((4, 4, 10, 20))
+        one_chunk = 6 * 200 * 8
+        for memory, fits in ((2 * 4 * one_chunk, True), (2 * 4 * one_chunk - 1, False)):
+            with (
+                self.subTest(fits=fits),
+                patch("pyathina.xmcd.physical_memory", return_value=memory),
+                patch("pyathina.models.physical_memory", return_value=memory),
+            ):
+                stack = ImageStack(values, name="series")
+                if fits:
+                    self.assertEqual(stack.map_chunks(calculate_xmcd_combinations).data.shape, (4, 6, 10, 20))
+                    continue
+                with self.assertRaisesRegex(ValueError, "for all 4 chunks would take"):
+                    stack.map_chunks(calculate_xmcd_combinations)
+                # A result no larger than the data is never refused.
+                self.assertEqual(stack.map_chunks(lambda chunk: chunk).data.shape, values.shape)
 
 
 class SumRulesEnergyUnitTests(unittest.TestCase):
@@ -566,6 +588,37 @@ class CombinationLabelTests(unittest.TestCase):
             named = [entry["z_values"] for entry in made.data_array.attrs[XMCD_COMBINATION_PAIRS_METADATA_KEY]]
             all_pairs = [(10.0 + a, 10.0 + b) for a in range(4) for b in range(a + 1, 4)]
             self.assertEqual(named, [all_pairs[layer] for layer in layers])
+
+    def test_a_line_that_gives_layers_the_values_of_others(self) -> None:
+        # pairs[:] = pairs[::-1] left the labels of before on the other values.
+        for mode, line, known in (
+            ("python", "pairs[:] = pairs[::-1]", False),
+            ("python", "pairs[0] = pairs[2]", False),
+            ("python", "pairs[:] = pairs[[1, 2, 0]]", False),
+            ("igor", "pairs = pairs[p][q][2-r]", False),
+            ("python", "pairs = Reverse(pairs)", True),
+            ("python", "pairs -= 0.01", True),
+            ("python", "pairs[pairs > 0.3] = np.nan", True),
+            ("python", "pairs[0] = 0", True),
+            ("igor", "pairs *= 100", True),
+            ("igor", "Variable a = 2; pairs = pairs*a", True),
+            ("python", "pairs = np.arcsin(pairs)", True),
+            ("python", "pairs = pairs[:, ::-1]", True),
+            ("python", "pairs = pairs[:, 1:3, 1:3] * 2", True),
+            ("python", "pairs[:, 1:3] = pairs[::-1, 1:3]", False),
+            ("python", "pairs = pairs[:, ::-1][::-1]", True),  # (the names go along)
+        ):
+            with self.subTest(line=line):
+                experiment = Experiment()
+                stack = ImageStack(np.array([9.0, 6.0, 2.0])[:, None, None] + np.arange(12.0).reshape(3, 4) / 9)
+                item = experiment.add_stack(calculate_xmcd_combinations(stack, name="pairs"))
+                before = item.stack.data.copy()
+                WaveConsole(PyAthinaSession(experiment), mode=mode).push(line)
+                self.assertFalse(np.array_equal(item.stack.data, before))
+                found = item.stack.data_array.attrs.get(XMCD_COMBINATION_PAIRS_METADATA_KEY)
+                self.assertEqual(found is not None, known)
+                if "Reverse" in line:
+                    self.assertEqual([entry["source_layers"] for entry in found], [(1, 2), (0, 2), (0, 1)])
 
 
 class FitOfAChunkTests(_FitWindow):

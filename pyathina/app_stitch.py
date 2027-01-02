@@ -35,7 +35,7 @@ from pyathina.stitch_spectra import MOST_WINDOWS, Stitched, Window
 from pyathina.stitch_window import StartVoltagesDialog, StitchSource, StitchWindow, places_before
 from pyathina.ui_features import run_dialog
 from pyathina.window_placement import place_beside
-from pyathina.xpsprofile import XPSProfileWindow, xps_axis_label, xps_binding_energy_axis
+from pyathina.xpsprofile import XPS_DEFAULTS, XPSProfileWindow, xps_axis_label, xps_binding_energy_axis
 
 TITLE = "Stitch Spectra"
 TOO_MANY = f"{{}}. Stitching is for {MOST_WINDOWS} windows or fewer, one for each start voltage."
@@ -186,6 +186,26 @@ class StitchMixin:
         profile.typed_start_voltages = dict(zip(profile.typed_layers, dialog.voltages()))
         return True
 
+    def _number_of_every_layer(self, profile: XPSProfileWindow, item: ExperimentItem, key: str) -> list[float]:
+        """A number of the energy scale for each layer, as the XPS profile has
+        it when that layer is shown. Binding energies need the work function."""
+        spin, layers = profile.energy_spins[key], range(item.stack.n_images)
+        if key in profile.typed_energies:  # stays for every layer
+            return [spin.value() for _layer in layers]
+        found = [self._xps_number_of_layer(profile, item, layer, key)[0] for layer in layers]
+        needed = key in profile.xps_scale().numbers()
+        if None in found and needed:
+            raise ValueError(
+                f"No {key.replace('_', ' ')} is recorded for {self._layers_named(found, None)}, and other layers have "
+                "different ones. Type it in the XPS profile: it then holds for all layers."
+            )
+        return [round(XPS_DEFAULTS[key] if value is None else value, spin.decimals()) for value in found]
+
+    @staticmethod
+    def _layers_named(values: list, wanted) -> str:
+        layers = [str(layer) for layer, value in enumerate(values) if value == wanted]
+        return f"layer{'s' * (len(layers) > 1)} {', '.join(layers)}"
+
     def _layers_to_stitch(self, profile: XPSProfileWindow) -> StitchSource:
         """The spectra of all layers along the line of an XPS profile window."""
         item = self.experiment.get(self._profile_window_source_id(profile))
@@ -199,18 +219,20 @@ class StitchMixin:
         stack = self._values_stack(item, self._display_for_profile_window(profile))
         count = stack.n_images
         width = self._window_profile_width(profile)
-        shown = min(profile.spin_layer.value(), count - 1)
-        recorded = [self._xps_photon_energy(item, layer) for layer in range(count)]
-        # One typed for the layer shown stays for every layer.
-        own = recorded[shown] is not None and math.isclose(recorded[shown], scale.photon_energy, rel_tol=1e-9)
-        photon = [value if own and value is not None else scale.photon_energy for value in recorded]
-        scales = [replace(scale, start_voltage=v, photon_energy=hv) for v, hv in zip(voltages, photon)]
+        mode = scale.normalized_mode()
+        photon = self._number_of_every_layer(profile, item, "photon_energy")  # 0 where there is none
+        per_pixel = self._number_of_every_layer(profile, item, "energy_per_pixel")
+        work = self._number_of_every_layer(profile, item, "work_function")
+        scales = [
+            replace(scale, start_voltage=v, photon_energy=hv, energy_per_pixel=step, work_function=wf)
+            for v, hv, step, wf in zip(voltages, photon, per_pixel, work)
+        ]
         samples = [
             sample_xps_profile_from_points(stack, layer, *profile._line_points, width_px=width, scale=one)
             for layer, one in enumerate(scales)
         ]
         notes = [note] if note else []
-        energies, mode = [sample.kinetic_energy for sample in samples], scale.normalized_mode()
+        energies = [sample.kinetic_energy for sample in samples]
         if mode == "BE":
             energies = [
                 xps_binding_energy_axis(kinetic, photon_energy=one.photon_energy, work_function=one.work_function)
@@ -218,7 +240,11 @@ class StitchMixin:
             ]
             if min(float(np.min(one)) for one in energies) < XPS_MIN_BINDING_ENERGY_EV:
                 energies, mode = [sample.kinetic_energy for sample in samples], "KE"
-                notes.append(f"Kinetic energies: binding energies would go below {XPS_MIN_BINDING_ENERGY_EV:g} eV.")
+                why = (
+                    f"no photon energy is recorded for {self._layers_named(photon, 0.0)}" if 0.0 in photon
+                    else f"binding energies would go below {XPS_MIN_BINDING_ENERGY_EV:g} eV"
+                )
+                notes.append(f"Kinetic energies: {why}.")
         places = np.linspace(-1.0, 1.0, energies[0].size)
         windows = [
             Window(energy, sample.profile, f"Layer {layer} ({voltage:.6g} V)", places)
@@ -230,8 +256,9 @@ class StitchMixin:
             {
                 "start_voltages_V": [float(value) for value in voltages],
                 "photon_energies_eV": [float(value) for value in photon],
-                "energy_per_pixel_eV": float(scale.energy_per_pixel),
-                "work_function_eV": float(scale.work_function),
+                # One number where all layers have the same.
+                "energy_per_pixel_eV": per_pixel if len(set(per_pixel)) > 1 else per_pixel[0],
+                "work_function_eV": work if len(set(work)) > 1 else work[0],
             },
             (item.item_id, mode, scales, samples, self._part_name(item, self._display_for_profile_window(profile))),
             layer_ids(item.stack),
@@ -292,6 +319,7 @@ class StitchMixin:
             f"{names[0]} and {len(names) - 1} more" if len(names) > 2 else " and ".join(names),
             windows, f"{label} (eV)", photon, keep=[item.item_id for item in items],
             ids=[item.item_id for item in items],
+            units=[str(item.profile.attrs.get("units") or "").strip() for item in items],
         )
 
     def _save_stitched_spectra(self, source: StitchSource, result: Stitched, record: dict) -> str:

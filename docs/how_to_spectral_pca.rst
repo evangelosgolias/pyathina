@@ -17,7 +17,8 @@ actual Z coordinates, including nonuniform energy spacing.
 * **As supplied / already normalized** analyzes values directly. Use this for
   suitably normalized PEEM data or data already converted to optical density.
 * **Normalize each pixel by its spectral mean** removes each pixel's average
-  intensity scale over the selected layers. Zero-mean spectra are excluded.
+  intensity scale over the selected layers. Spectra whose mean is zero, to the
+  rounding errors of the sum, are excluded.
 * **Optical density** calculates ``ln(I0) - ln(I)``. This conversion is intended
   for transmission measurements with a meaningful incident-flux reference;
   it is not applied automatically to PEEM data.

@@ -551,6 +551,147 @@ class PeakFitMemberTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.ptp(window._y)), float(np.ptp(spectra["B"][1])) / 500.0, delta=0.1)
         self.assertAlmostEqual(window.model.components[0].height.value, share)
 
+    def test_a_spectrum_that_ends_before_the_post_edge_point(self) -> None:
+        x, y = self.xas()["A"]
+        spectra = {
+            "A": (x, y), "B": (x, np.where(x > 721.0, np.nan, y)), "C": (x, np.where(x == 735.0, np.nan, y)),
+            "D": (x, np.where(x < 707.0, np.nan, y)),
+        }
+        window = self.open(spectra, "Photon energy (eV)")
+        window.apply_template("l23_edge")
+        window.model.edge_steps.average = 0.02
+        window.model.edge_steps.pre, window.model.edge_steps.post = 700.5, 735.0
+        window.set_normalized(True)
+        window.range_region.setRegion((704.0, 712.0))
+        window.fit_set()
+        fits = window._set_fits
+        # B was normalized by its white line at 721, and came out at half the height.
+        self.assertEqual([name for name in spectra if fits[name].result is None], ["B", "D"])
+        self.assertIn("no level at 735", fits["B"].error)
+        self.assertIn("no level at 700.5", fits["D"].error)
+        whole, gap = (fits[name].result.model.components[0].height.value for name in "AC")
+        self.assertAlmostEqual(gap / whole, 1.0, places=3)
+
+    def test_the_ones_after_a_spectrum_too_short_are_normalized(self) -> None:
+        spectra = self.xas()
+        x, y = spectra["B"]
+        spectra["B"] = x[x <= 733.5], y[x <= 733.5]  # on the flat part, before the post-edge point
+        for background in ("edge_steps", "linear"):
+            window = self.open(spectra, "Photon energy (eV)")
+            window.apply_template("l23_edge")
+            window.model.edge_steps.pre, window.model.edge_steps.post = 700.5, 735.0
+            if background == "linear":
+                window.set_background("linear")
+                window._norm_regions = {"pre": (698.0, 703.0), "post": (734.0, 738.0)}
+            window.set_normalized(True)
+            window.run_fit()
+            height = window.model.components[0].height.value
+            with self.subTest(background=background):
+                self.show(window, "B")
+                reason = window.lbl_norm.text()
+                self.assertFalse(window.chk_normalize.isChecked())
+                np.testing.assert_array_equal(window._y, spectra["B"][1])
+                self.assertNotIn("Edge step", reason)
+                window.run_fit()  # (without a level there are no edge steps to fit on)
+                self.assertEqual(window._fitted, background == "linear")
+                if background == "linear":
+                    notes = window.set_results()[1][1][1][-1]
+                    self.assertIn("as measured: " + reason.rstrip("."), notes)
+                self.show(window, "A")
+                self.show(window, "B")  # as it was left
+                self.assertEqual((window.lbl_norm.text(), window._fitted), (reason, background == "linear"))
+                self.show(window, "C")
+                self.assertTrue(window.chk_normalize.isChecked())
+                self.assertNotIn(reason, window.lbl_norm.text())
+                window.run_fit()
+                self.assertAlmostEqual(window.model.components[0].height.value / height, 1.0, delta=0.01)
+                for shown in "CB":
+                    self.show(window, shown)
+                    self.assertEqual(window.fit_set(), 2)
+                    fits = window._set_fits
+                    self.assertEqual((fits["B"].result, fits["B"].error), (None, reason))
+                    for name in "AC":
+                        self.assertTrue(fits[name].normalized)
+                        found = fits[name].result.model.components[0].height.value
+                        self.assertAlmostEqual(found / height, 1.0, delta=0.01)
+                # With its point moved onto B, B is fitted with the others.
+                if background == "edge_steps":
+                    window.model.edge_steps.post = 733.0
+                    self.assertEqual(window.fit_set(), 3)
+                    self.assertTrue(window.chk_normalize.isChecked())
+                    found = window.model.components[0].height.value
+                    self.assertAlmostEqual(found / height, 1.0, delta=0.01)
+
+    def test_normalize_taken_off_stays_off_after_a_spectrum_too_short(self) -> None:
+        spectra = self.xas()
+        x, y = spectra["B"]
+        spectra |= {"B": (x[x <= 730.0], y[x <= 730.0]), "D": spectra["A"]}
+        window = self.open(spectra, "Photon energy (eV)")
+        window.apply_template("l23_edge")
+        window.model.edge_steps.pre, window.model.edge_steps.post = 700.5, 735.0
+        self.show(window, "C")  # as measured
+        self.show(window, "A")
+        window.set_normalized(True)
+        self.show(window, "B")
+        self.assertIn("no level at 735", window.lbl_norm.text())
+        self.show(window, "C")  # as it was left: not asked for
+        self.assertTrue(window.lbl_norm.text().startswith("Off:"))
+        self.show(window, "D")
+        self.assertFalse(window.chk_normalize.isChecked())
+        self.assertTrue(window.lbl_norm.text().startswith("Off:"))
+        self.assertEqual(window.fit_set(), 3)  # (B ends before the edge steps, too)
+        self.assertFalse(any(fit.normalized for fit in window._set_fits.values()))
+
+    def test_normalize_refused_after_a_click_is_off_for_all(self) -> None:
+        spectra = self.xas()
+        x, y = spectra["B"]
+        spectra = {"B": (x[x <= 731.0], y[x <= 731.0]), "A": spectra["A"], "C": spectra["C"]}
+        window = self.open(spectra, "Photon energy (eV)")
+        window.apply_template("l23_edge")
+        window.set_background("linear")
+        window._norm_regions = {"pre": (699.0, 703.0), "post": (733.0, 737.0)}
+        for _click in range(2):
+            window.chk_normalize.click()
+            self.assertFalse(window.chk_normalize.isChecked())
+            self.assertIn("733 – 737 holds fewer", window.lbl_norm.text())
+        self.assertEqual(window.fit_set(), 3)
+        self.assertFalse(any(fit.normalized for fit in window._set_fits.values()))
+        self.assertIn("733 – 737 holds fewer", window.lbl_norm.text())
+        # The reason goes with the region; the box stays as it was left.
+        window.post_region.setRegion((728.0, 730.5))
+        window._normalization_regions_changed()
+        self.assertTrue(window.lbl_norm.text().startswith("Off:"))
+        self.assertEqual(window.fit_set(), 3)
+        self.assertFalse(any(fit.normalized for fit in window._set_fits.values()))
+        window.chk_normalize.click()
+        self.assertTrue(window.chk_normalize.isChecked())
+
+    def test_a_point_moved_onto_a_spectrum_too_short_normalizes_it(self) -> None:
+        for clicked in (False, True):
+            spectra = self.xas()
+            x, y = spectra["B"]
+            spectra["B"] = x[x <= 731.0], y[x <= 731.0]
+            window = self.open(spectra, "Photon energy (eV)")
+            window.apply_template("l23_edge")
+            window.model.edge_steps.pre, window.model.edge_steps.post = 700.5, 735.0
+            window.set_normalized(True)
+            window.run_fit()
+            height = window.model.components[0].height.value
+            self.show(window, "B")
+            self.assertIn("no level at 735", window.lbl_norm.text())
+            if clicked:  # here: the empty box is the user's then
+                window.chk_normalize.click()
+                self.assertIn("no level at 735", window.lbl_norm.text())
+            window._move_edge_point(3, 730.0)
+            with self.subTest(clicked=clicked):
+                self.assertNotIn("no level", window.lbl_norm.text())
+                self.assertEqual(window.chk_normalize.isChecked(), not clicked)
+                self.assertEqual(window.fit_set(), 3)
+                self.assertEqual({fit.normalized for fit in window._set_fits.values()}, {not clicked})
+                if not clicked:
+                    found = window.model.components[0].height.value
+                    self.assertAlmostEqual(found / height, 1.0, delta=0.03)
+
     def test_one_shown_but_not_fitted_is_on_its_own_normalization(self) -> None:
         window = self.open(self.xas(), "Photon energy (eV)")
         window.apply_template("l23_edge")

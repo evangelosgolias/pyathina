@@ -80,8 +80,17 @@ class RoundParticlesOnOblongPixels(unittest.TestCase):
         self.assertEqual(self._count((3.1, 3.03), (4.8, 3.03), (8.4, 2.1), (8.4, 3.8)), 4)
 
     def test_axes_of_two_units_count_in_pixels(self) -> None:
-        # deg against eV: 0.2 of one is not longer than 0.05 of the other.
-        self.assertGreater(self._count((3.1, 2.03), one_unit=False), 1)
+        # deg against eV: 0.2 of one is not longer than 0.05 of the other. The
+        # labels are those of the same pixels without axes.
+        x, y = 0.2 * np.arange(60), 0.05 * np.arange(160)
+        image = ((x - 8.4) ** 2 + (y[:, None] - 2.1) ** 2 <= 1.0) | ((x - 8.4) ** 2 + (y[:, None] - 3.8) ** 2 <= 1.0)
+
+        def labels(x, y, **settings) -> np.ndarray:
+            return analyze_particles(image.astype(float), x_coords=x, y_coords=y, gaussian_sigma=0.0, **settings).labels
+
+        pixels = labels(np.arange(60.0), np.arange(160.0))
+        np.testing.assert_array_equal(labels(x, y, one_unit=False), pixels)
+        self.assertFalse(np.array_equal(labels(x, y), pixels))
 
 
 class MapsOfNumbersTurned(MainWindowTestCase):

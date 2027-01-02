@@ -134,7 +134,9 @@ Error bars and checks
    spectrum changes least, and the analysis is
    repeated on 200 copies of the spectra with as much noise again added
    (the points kept). A w2 at energies of its own is put on those of w1; its
-   noise is taken and added at its own energies. It does not hold the systematic errors: the points,
+   noise is taken and added at its own energies. An energy measured several
+   times counts once, with the mean of its readings and the noise of that
+   mean. It does not hold the systematic errors: the points,
    n\ :sub:`h`, P\ :sub:`c` and θ. It is the point-to-point noise only: slow
    changes of the light (ring current, beam position) are not in it and can
    be 10 times larger, so divide both spectra by I₀ first. Take the spectra
@@ -146,7 +148,8 @@ Error bars and checks
 ``Post-edge point ± 2 eV``
    The summary line under the moments says how much they change when the
    post-edge point moves by 2 eV either way: a large change means the
-   steps or the range need care.
+   steps or the range need care. Where the scan goes that far on one side
+   only, the line has − or + for ±.
 ``Remarks``
    A line in the warning colour says when r is negative, when the edge step is
    hardly more than its noise, when the region of a line through the pre-edge
@@ -255,7 +258,11 @@ In the dialog:
    pixels (the size the maps will have is shown). A pixel that has a value at
    an energy in only one of w1 and w2, as at the border after a drift
    correction, is left out of both there, and the message at the end counts
-   them; so it is in the spectra of a region. Maps need images of 2 × 2 pixels or more.
+   them; so it is in the spectra of a region. (∞, as after a division by an
+   I₀ of 0, is no value either.) Where the camera pixels that have a value are
+   not the same at all energies, uneven light between them can pass for a line
+   in the spectrum of the bin: the status bar counts these pixels of the maps, too.
+   The ± takes into account how many camera pixels there are at each energy. Maps need images of 2 × 2 pixels or more.
 ``Match w2`` (only for the integrals)
    When **Match w2 to w1** is ticked in the window. *In each pixel* is right
    also where the light of the two helicities differs over the image, but it

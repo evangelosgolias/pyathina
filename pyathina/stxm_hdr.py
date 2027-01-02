@@ -76,6 +76,10 @@ def _scalar(word: str) -> Any:
         return word
 
 
+class UncountedList(list):
+    """A list of a header that does not begin with the number of its other items."""
+
+
 class _Parser:
     def __init__(self, text: str) -> None:
         self.tokens = _tokens(text)
@@ -134,14 +138,17 @@ class _Parser:
                 if token[1] == ")":
                     self.index += 1
                     break
-                if token[1] == ",":
+                if token[1] == ",":  # nothing before it: a place that was left empty
                     self.index += 1
+                    values.append(None)
                     continue
                 values.append(self.value())
+                if (token := self.peek()) is not None and token[1] == ",":
+                    self.index += 1
             # The first item is the number of items that follow.
             if values and isinstance(values[0], int) and values[0] == len(values) - 1:
                 return values[1:]
-            return values
+            return UncountedList(values)
         raise ValueError(f"STXM header: unexpected {text!r}.")
 
 
@@ -229,9 +236,20 @@ class StxmScan:
 def _axis(item: Any, what: str) -> StxmAxis:
     if not isinstance(item, dict):
         raise ValueError(f"The STXM header has no {what}.")
-    values = np.asarray(item.get("Points", []), dtype=np.float64).ravel()
-    if values.size == 0:
+    points = item.get("Points", [])
+    points = points if isinstance(points, list) else [points]
+    if not points:
         raise ValueError(f"The STXM header's {what} has no points.")
+    try:
+        values = np.asarray(points, dtype=np.float64).ravel()
+    except (TypeError, ValueError):
+        values = None
+    # A whole number in front that is no end of the axis is a count, and a wrong one.
+    # (It became the first point then, and every other one moved up.)
+    if values is None or None in points or (
+        isinstance(points, UncountedList) and values[0] % 1 == 0 and values[0] not in (item.get("Min"), item.get("Max"))
+    ):
+        raise ValueError(f"The points of {what} in the STXM header are not as many numbers as it says.")
     units = str(item.get("Unit", "") or "")
     if units == "um":
         units = "µm"
@@ -259,10 +277,7 @@ def read_stxm_header(path: str | Path) -> StxmScan:
     region = regions[0]
     x_axis = _axis(region.get("PAxis"), "PAxis")
     y_axis = _axis(region.get("QAxis"), "QAxis")
-    stack_axis = definition.get("StackAxis") or {}
-    energies = np.asarray(stack_axis.get("Points", []), dtype=np.float64).ravel()
-    if energies.size == 0:
-        raise ValueError(f"{path.name} has no energies (StackAxis).")
+    energies = _axis(definition.get("StackAxis"), "StackAxis (the energies)").values
     channels = [
         dict(channel) for channel in (definition.get("Channels") or [])
         if isinstance(channel, dict)

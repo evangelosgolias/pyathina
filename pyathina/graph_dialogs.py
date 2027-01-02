@@ -36,6 +36,7 @@ from pyqtgraph.GraphicsScene.exportDialog import ExportDialog
 from pyqtgraph.GraphicsScene.GraphicsScene import GraphicsScene
 
 from pyathina import plot_options
+from pyathina.plot_options import transformed
 from pyathina.tiff_export import replaced_when_whole
 
 logger = logging.getLogger(__name__)
@@ -339,6 +340,7 @@ def _average_with_curve(plot, curve) -> None:
     if not plot.avgCurves:
         line = PlotDataItem()
         line.is_an_average = True
+        line.mean_drawn = _mean_spectrum
         line.setPen(plot.avgPen)
         line.setShadowPen(plot.avgShadowPen)
         line.setZValue(100)
@@ -361,6 +363,25 @@ def _average_again(curve) -> None:
         _draw_average(plot)
 
 
+def _averaged_curves(plot) -> list[tuple]:
+    data = [(curve, *curve.getOriginalDataset()) for curve in plot.curves if _is_averaged(curve) and curve.isVisible()]
+    return [(curve, x, y) for curve, x, y in data if x is not None and len(y)]
+
+
+def _mean_spectrum(line, modes: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Average with Power Spectrum (FFT) on: the mean of the magnitudes shown. A
+    magnitude is not linear: of the mean of two waves half a period apart it
+    was 0, where both curves have their peak."""
+    view = line.getViewBox()
+    plot = view.parentItem() if view is not None else None
+    curves = [
+        transformed(x, y, modes, line.opts["logMode"][0])
+        for _curve, x, y in (_averaged_curves(plot) if isinstance(plot, PlotItem) else ())
+    ]
+    curves = [(x, y) for x, y in curves if x.size]
+    return _mean_curve(curves) if curves else (np.empty(0), np.empty(0))
+
+
 def _draw_average(plot) -> None:
     if not plot.avgCurves or not plot.ctrl.averageGroup.isChecked():
         return
@@ -370,8 +391,7 @@ def _draw_average(plot) -> None:
     line = plot.avgCurves[()][1]
     if line not in plot.items:  # (the graph is being emptied)
         return
-    data = [(curve, *curve.getOriginalDataset()) for curve in plot.curves if _is_averaged(curve) and curve.isVisible()]
-    data = [(curve, x, y) for curve, x, y in data if x is not None and len(y)]
+    data = _averaged_curves(plot)
     try:
         period = _common_period(plot, [curve for curve, _x, _y in data])
         energies = over_energies(plot.getAxis("bottom").labelText)

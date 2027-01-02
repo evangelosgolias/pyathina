@@ -106,14 +106,22 @@ def _watch_log_mode(window) -> None:
 
 def scale_still_holds(x, before) -> bool:
     """Whether a scale set from two cursors on the x values ``before`` is one
-    for ``x`` too: the same points as far apart (moved together, perhaps, by an
-    energy calibration). How far another number of points was apart is not
+    for ``x`` too: the same points as far apart (moved together, or mirrored).
+    Each within a fiftieth of a step, which single precision and values written
+    with few decimals take. How far another number of points was apart is not
     known: it is taken to hold."""
     x, before = np.asarray(x, dtype=np.float64), np.asarray(before, dtype=np.float64)
     if x.size != before.size:
         return True
-    step, step_before = (np.nansum(np.abs(np.diff(values))) for values in (x, before))
-    return bool(np.isclose(step, step_before, rtol=1e-4, atol=0.0))
+    there = np.isfinite(before)
+    if not np.array_equal(np.isfinite(x), there):
+        return False
+    if np.count_nonzero(there) < 2:
+        return True
+    x, before = x[there] - x[there][0], before[there] - before[there][0]
+    lengths = [np.sum(np.abs(np.diff(values))) for values in (x, before)]
+    off = min(np.max(np.abs(x - before)), np.max(np.abs(x + before)))
+    return bool(np.isclose(*lengths, rtol=1e-4, atol=0.0) and off <= 0.02 * lengths[1] / (before.size - 1))
 
 
 # Decimals of the fields for known distances, whatever their unit: with six, a

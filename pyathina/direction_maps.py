@@ -22,7 +22,7 @@ The map of the size that belongs to the directions has a mark too
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 import math
 from numbers import Integral, Real
 import re
@@ -39,7 +39,7 @@ from pyathina.image_frame import (
     NEGLIGIBLE_TURN, Frame, Image, _after, _own_chunks, _records, _runs_backwards, folded_turn, lie_alike,
     turned_by_drift,
 )
-from pyathina.image_operations import ANGLE_UNITS, RADIAN_UNITS, fitted_directions, is_angle_map
+from pyathina.image_operations import ANGLE_UNITS, RADIAN_UNITS, fitted_directions, is_angle_map, is_numbered_map
 from pyathina.models import ImageStack
 
 DIRECTION_MAP_KEY = "pyathina_direction_map"
@@ -56,7 +56,7 @@ _KEEP_ANGLES = frozenset({
     "rotate_image", "rotate_image_from_metadata", "rotate_axes", "flip_stack", "set_dataset_scaling",
     "image_binning", "image_resampling", "partition_region", "partition_wave", "partition_layer",
     "equal_lateral_dimensions", "save_layer", "extract_images", "extract_image_to_folder", "remove_images",
-    "extract_chunks", "split_chunks", "remove_chunks", "arrow_map_blocks",
+    "extract_chunks", "split_chunks", "remove_chunks", "arrow_map_blocks", "save_current_view",
     "apply_image_filter", "average_stack", "average_delete_stack", "mean_of_chunks", "swap_z_and_t", "slice",
     "drift_correction", "apply_saved_drift_corrections", "global_reference_drift", "linear_drift_correction",
     "manual_drift_image", "manual_cascade_drift", "manual_click_drift", "edit_data",
@@ -262,6 +262,76 @@ def maps_lie_alike(first: ImageStack, second: ImageStack) -> bool | None:
     return same_directions(*(
         directions_on_image(stack, SIZE if mark_of(stack, SIZE) is not None else DIRECTION) for stack in (first, second)
     ))
+
+
+# ------------------------------------------------- the maps that belong together
+def calculation_of(stack: ImageStack) -> str:
+    """What the maps of one XMLD fit, or of one calculation of the
+    magnetization, share, whatever was done to them since; "" for other data."""
+    mark = mark_of(stack) or mark_of(stack, SIZE) or {}
+    return str(mark.get("map_id") or (_fit_of(stack) or {}).get("fit_id") or "")
+
+
+def _fit_of(stack: ImageStack) -> Mapping | None:
+    """The record of the XMLD fit that ``stack`` comes from."""
+    fits = [record for record in _records(stack.data_array.attrs) if record.get("operation") == "xmld_map_fit"]
+    return fits[-1] if fits and fits[-1].get("fit_id") else None
+
+
+def is_map_of(stack: ImageStack, quantity: str) -> bool:
+    """Whether ``stack`` is the map of a ``quantity``: one of an XMLD fit, or
+    the SIZE of directions. Smoothed, scaled or cut it still is one, but not
+    the numbers of the particles found in it."""
+    if complex_data.is_complex(stack) or is_numbered_map(stack):
+        return False
+    if quantity == SIZE:
+        return mark_of(stack, SIZE) is not None
+    return quantity == ((_fit_of(stack) or {}).get("output_quantity") or stack.data_array.attrs.get("quantity"))
+
+
+def partner_of(angle, quantity: str, items: Iterable, named: str = "") -> tuple[object | None, str]:
+    """The dataset among ``items`` that is the map of a ``quantity`` of the
+    same calculation as the dataset ``angle``, and ""; or None and why none
+    can be told: "none" is there, it has another "size", it lies "turned", or
+    there are "several". ``named``: the name it has where neither of the two
+    says what calculation it is of (made outside athina)."""
+    made, place = calculation_of(angle.stack), angle.stack.data_array.coords
+    own = [
+        item for item in items
+        if item.stack is not None and item.item_id != angle.item_id and calculation_of(item.stack) == made
+        and (is_map_of(item.stack, quantity) if made else item.name == named and not is_numbered_map(item.stack))
+    ]
+    if not own:
+        return None, "none"
+    own = [item for item in own if item.kind != "backup"] or own
+    own = [item for item in own if item.stack.shape2d == angle.stack.shape2d]
+    if not own:
+        return None, "size"
+    lying = [(item, maps_lie_alike(angle.stack, item.stack)) for item in own]
+    if all(alike is False for _item, alike in lying):
+        return None, "turned"
+    own = [item for item, alike in lying if alike] or [item for item, alike in lying if alike is None]
+    for rather in (  # of several: that of the same region, that beside the angles, that as it was calculated
+        lambda item: all(np.array_equal(item.stack.data_array.coords[axis], place[axis]) for axis in "yx"),
+        lambda item: item.parent_id == angle.parent_id,
+        lambda item: not _steps_since_calculated(item.stack),
+    ):
+        own = [item for item in own if rather(item)] or own
+    first = own[0].stack.data
+    if not all(np.array_equal(item.stack.data, first, equal_nan=True) for item in own[1:]):  # (copies are one)
+        return None, "several"
+    return own[0], ""
+
+
+def _steps_since_calculated(stack: ImageStack) -> list:
+    """The steps of the history after the XMLD fit, or after the calculation
+    of the magnetization, that ``stack`` comes from."""
+    records, mark = _records(stack.data_array.attrs), mark_of(stack, SIZE)
+    if mark is None:
+        fit = _fit_of(stack)
+        return records[next((index + 1 for index, record in enumerate(records) if record is fit), 0):]
+    # (Its own record may be written after the mark.)
+    return [record for record in records[mark["steps_before"]:] if record.get("operation") != "magnetization_map"]
 
 
 def joined_mark(stacks: Sequence[ImageStack]) -> dict | None:

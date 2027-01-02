@@ -133,6 +133,69 @@ class FFTFilterValueTests(unittest.TestCase):
         np.testing.assert_allclose(editor.apply_filtering(), wave, atol=1e-12)
         self.assertNotIn("no direction", editor.status.text())
 
+    def test_what_is_filtered_says_whether_it_wraps(self) -> None:
+        # A wrapped phase in another layer, or an infinite pixel, changed the
+        # filtered image of a phase that does not wrap.
+        thin = np.tile([0.0, 0.0, 0.0, 1.5], (16, 4))
+        wrapped = np.tile([-3.1, 3.1], (16, 8))
+        broken = thin.copy()
+        broken[3, 2] = np.inf
+        for layers, layer, mean in (
+            ([thin], 0, 0.375), ([thin, thin], 1, 0.375), ([thin, wrapped], 0, 0.375), ([wrapped, thin], 1, 0.375),
+            ([thin, wrapped], 1, np.pi), ([broken], 0, broken[np.isfinite(broken)].mean()),
+        ):
+            stack = ImageStack(np.stack(layers), name="phase")
+            stack.data_array.attrs["units"] = "rad"
+            editor = FFTFilterWindow("source", stack, initial_layer=layer)
+            self.addCleanup(editor.close)
+            editor.cmb_effect.setCurrentIndex(editor.cmb_effect.findData("allow"))
+            editor._add_shape({"type": "circle", "center": (0.0, 0.0), "radius": 0.01})
+            filtered = editor.apply_filtering()
+            np.testing.assert_allclose(np.abs(filtered[np.isfinite(filtered)]), mean, atol=1e-12)
+            self.assertEqual(int(np.isnan(filtered).sum()), int(layers[layer] is broken))
+
+    def test_a_layer_of_an_unwrapped_phase_is_filtered_as_numbers(self) -> None:
+        # Its layers go on beyond one turn together; one alone lies within it
+        # and was taken for directions: its mean of 43.9° came out as 352.5°.
+        sample = np.zeros((32, 32))
+        sample[9:24, 9:24] = 1.0
+        layers = np.arange(100.0, 600.0, 100.0)[:, None, None] * sample
+        for units, scale in (("deg", 1.0), ("rad", np.pi / 180.0)):
+            stack = ImageStack(scale * layers, name="phase")
+            stack.data_array.attrs["units"] = units
+            for layer, values in enumerate(scale * layers):
+                with self.subTest(units=units, layer=layer):
+                    editor = FFTFilterWindow("source", stack, initial_layer=layer)
+                    self.addCleanup(editor.close)
+                    editor.cmb_effect.setCurrentIndex(editor.cmb_effect.findData("allow"))
+                    editor._add_shape({"type": "circle", "center": (0.0, 0.0), "radius": 0.01})
+                    np.testing.assert_allclose(editor.apply_filtering(), values.mean(), atol=1e-9)
+
+    def test_a_mask_is_drawn_again_when_the_axis_has_another_unit(self) -> None:
+        # 0.125 per nm became 0.125 per µm, another frequency, without a word.
+        def stack(step, unit, scale=1.0):
+            made = ImageStack(scale * np.cos(2 * np.pi * np.arange(32) / 8) * np.ones((1, 32, 1)), name="wave")
+            x = ("x", step * np.arange(32), {"units": unit})
+            return ImageStack.from_xarray(made.data_array.assign_coords(x=x), name="wave")
+
+        for step, unit, kept in (
+            (1.0, "nm", True), (1.0, "µm", False), (1.0, "eV", False), (0.5, "nm", False), (0.0, "nm", False),
+        ):
+            with self.subTest(step=step, unit=unit):
+                present = [stack(1.0, "nm")]
+                editor = FFTFilterWindow("source", present[0], stack_provider=lambda: present[0])
+                self.addCleanup(editor.close)
+                saved = []
+                editor.save_requested.connect(lambda *given: saved.append(given))
+                editor._add_shape({"type": "circle", "center": (0.125, 0.0), "radius": 0.01})
+                editor.apply_filtering()
+                present[0] = stack(step, unit, 2.0)
+                editor.save_image()
+                self.assertEqual(len(saved), int(kept))
+                self.assertEqual(len(editor._shapes), int(kept))
+                if not kept:
+                    self.assertIn("Draw the mask again", editor.status.text())
+
     def test_frequency_labels_say_per_pixel_only_for_pixel_axes(self) -> None:
         # x: steps of 0.2 without a unit (Igor's SetScale with ""), per x
         # unit; y: 0, 1, 2 ... without a unit, per pixel.
@@ -313,6 +376,21 @@ class FFTShapeTests(unittest.TestCase):
         self.assertEqual(len(x_data), 1)
         self.assertAlmostEqual(float(x_data[0]), -5 * step, delta=0.5 * step)
         self.assertAlmostEqual(float(y_data[0]), -5 * step, delta=0.5 * step)
+
+    def test_an_outline_begun_on_one_layer_is_not_closed_on_another(self) -> None:
+        # The first click on the new spectrum closed it, and removed a signal.
+        self.editor._show_stack(ImageStack(np.repeat(self.editor.stack.data, 2, axis=0), name="shapes"))
+        self._select("freehand")
+        step = self._step()
+        self._send(QEvent.Type.MouseButtonPress, (2 * step, 2 * step))
+        self._send(QEvent.Type.MouseMove, (8 * step, 4 * step), Qt.MouseButton.NoButton)
+        self._send(QEvent.Type.MouseMove, (8 * step, 9 * step), Qt.MouseButton.NoButton)
+        self.editor.spin_layer.setValue(1)
+        self.assertFalse(self.editor._drawing)
+        self.assertEqual(self.editor.status.text(), "This layer is shown unfiltered. Draw the mask again.")
+        self._send(QEvent.Type.MouseButtonPress, (2 * step, 9 * step))
+        self.assertEqual(self.editor._shapes, [])  # it begins one
+        self.assertEqual(len(self.editor._drawing_points), 1)
 
     def test_escape_cancels_a_freehand_shape(self) -> None:
         self._select("freehand")

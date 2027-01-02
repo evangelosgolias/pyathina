@@ -8,6 +8,7 @@ from scipy import ndimage
 import xarray as xr
 from skimage.filters import threshold_yen
 
+from pyathina import complex_data
 from pyathina.chunks import reduce_chunks
 from pyathina.image_operations import (
     _range_without_strays,
@@ -36,6 +37,8 @@ from pyathina.image_operations import (
     rotate_axes,
     IMAGE_OPERATIONS_METADATA_KEY,
     angle_period,
+    angles_wrap,
+    average_layers,
     circular_block_mean,
     is_angle_map,
     period_text,
@@ -44,6 +47,7 @@ from pyathina.image_operations import (
     rotated_shape,
     interpolation_for,
     layer_images,
+    on_one_turn,
     remove_stack_layers,
     select_stack_layers,
     threshold_image_stack,
@@ -156,6 +160,73 @@ class ImageOperationTests(unittest.TestCase):
         self.assertEqual(attrs["note"], "kept")
         self.assertEqual(attrs["signal_name"], "FFT magnitude")
         self.assertIn("pyathina_measurements", source.data_array.attrs)  # source unchanged
+
+    def test_fft_of_a_layer_without_a_value_has_none(self):
+        # It was 0 everywhere, as of an image of zeros, and halved the average.
+        for dtype in (np.float32, np.float64, np.complex64):
+            for nothing in (np.nan, np.inf):
+                values = np.full((3, 8, 8), 2.0, dtype)
+                values[1], values[2, 0, 0] = nothing, nothing
+                result = fft_magnitude_stack(ImageStack(values, name="Fe"), source_name="Fe")
+                with self.subTest(dtype=dtype, nothing=nothing):
+                    self.assertTrue(np.isnan(result.data[1]).all())
+                    np.testing.assert_allclose(result.data[[0, 2], 4, 4], 128.0)
+                    self.assertAlmostEqual(float(average_layers(result).data[0, 4, 4]), 128.0)
+
+    def test_fft_magnitudes_are_no_directions_whatever_was_transformed(self):
+        # Those of complex values in degrees averaged 5 and 355 to 0.
+        for dtype in (np.float64, np.complex64, np.complex128):
+            for part in ("", "real"):
+                values = np.zeros((2, 8, 8), dtype)
+                values[:, 0, 0] = 5.0, 355.0
+                source = ImageStack(values, name="Fe")
+                source.data_array.attrs["units"] = "deg"
+                if part and dtype is not np.float64:
+                    source = complex_data.part_stack(source, part)
+                result = fft_magnitude_stack(source, source_name="Fe")
+                with self.subTest(dtype=dtype, part=part):
+                    self.assertFalse(is_angle_map(result))
+                    np.testing.assert_allclose(average_stack(result).data, 180.0)
+
+    def test_an_axis_without_a_mean_step_has_frequencies_per_pixel(self):
+        # Sixteen images at 700 eV gave a period of 4 eV.
+        wave = np.cos(2 * np.pi * np.arange(16) / 4) * np.ones((1, 16, 1))
+        for energies, unit, peak in (
+            (np.full(16, 700.0), "1/px", 0.25),
+            (np.r_[np.arange(8.0), np.arange(7.0, -1.0, -1.0)], "1/px", 0.25),
+            (np.r_[np.arange(0.0, 0.75, 0.1), np.arange(0.7, -0.05, -0.1)], "1/px", 0.25),  # its steps add up to 1e-16
+            (700.0 + 0.5 * np.arange(16), "1/eV", 0.5),
+        ):
+            source = ImageStack(wave, name="Fe")
+            source = ImageStack.from_xarray(
+                source.data_array.assign_coords(x=("x", energies, {"units": "eV"})), name="Fe"
+            )
+            result = fft_magnitude_stack(source, source_name="Fe")
+            self.assertEqual(result.axis_units("x"), unit)
+            self.assertAlmostEqual(abs(result.x_coords[np.argmax(result.data[0, 8])]), peak)
+
+    def test_infinite_values_do_not_tell_whether_numbers_are_directions(self):
+        # Of a phase that goes on beyond one turn, one made a map of angles:
+        # the mean of 0, 180 and 400 in another column came out at 40.
+        def degrees(values):
+            stack = ImageStack(np.asarray(values, dtype=np.float64), name="phase")
+            stack.data_array.attrs["units"] = "deg"
+            return stack
+
+        for gap in (np.nan, np.inf, -np.inf):
+            with self.subTest(gap=gap):
+                ramp = np.zeros((3, 2, 2))
+                ramp[:] = np.array([0.0, 180.0, 400.0])[:, None, None]
+                ramp[1, 0, 0] = gap
+                self.assertIsNone(angle_period(degrees(ramp)))
+                np.testing.assert_allclose(average_stack(degrees(ramp)).data[0, 1], 580.0 / 3.0)
+                smooth, wrapped = np.tile([0.0, 20.0, 40.0], (1, 3, 1)), np.tile([0.0, 179.0, -179.0], (1, 3, 1))
+                smooth[0, 1, 1] = wrapped[0, 1, 0] = gap
+                self.assertFalse(angles_wrap(degrees(smooth)))
+                self.assertTrue(angles_wrap(degrees(wrapped)))
+                # Maps from -180 to 180 and from 0 to 360 still come onto one turn.
+                joined = on_one_turn([degrees(wrapped), degrees(np.tile([10.0, 200.0, 359.0], (1, 3, 1)))])
+                np.testing.assert_allclose(joined[1].data[0, 0], [10.0, -160.0, -1.0])
 
     def test_fft_frequencies_of_scaled_axes_without_units_are_not_per_pixel(self):
         # 8 cycles over 64 pixels of 0.05 (no unit, as Igor's SetScale with
@@ -873,6 +944,18 @@ class ImageOperationTests(unittest.TestCase):
             result.data_array.attrs["BinnedSourceLayers"],
             [["layer 0", "layer 1"], ["layer 2", "layer 3"]],
         )
+
+    def test_a_gap_beside_a_bright_pixel_adds_nothing(self) -> None:
+        # Its place was filled from the bright pixel, and the new energies lie 1e-13 eV beside the old:
+        # 0.001 came out as 0.00119.
+        for step in (0.001, 0.0006, -0.0006):
+            values = np.full((5, 2, 2), 0.001)
+            values[1] = [[np.nan, 1e6], [1e6, 0.001]]
+            stack = ImageStack(values)
+            stack.data_array.coords["z"] = ("z", 700.0 + np.arange(5) * step, {"units": "eV"})
+            result = resample_stack(stack, (9, 2, 2), source_name="Fe").data[:, 0, 0]
+            np.testing.assert_array_equal(np.isnan(result), [False] + [True] * 3 + [False] * 5)
+            np.testing.assert_allclose(result[[0, 4, 5, 6, 7, 8]], 0.001, rtol=1e-8)
 
     def test_resample_stack_preserves_axis_endpoints(self) -> None:
         stack = ImageStack(

@@ -187,6 +187,36 @@ class AppTests(MainWindowTestCase):
         rows = self.window.task_center._rows
         self.assertTrue(any("Finished" == bar.format() for _title, bar in rows.values()))
 
+    def test_changing_camera_pixels_are_told_in_the_status_bar(self) -> None:
+        stack = self.window.experiment.get(self.plus).stack
+        stack.data[40:60, 0, 0] = np.nan  # the rim after a drift correction
+        rules = self.open_rules()
+        for fitted in (False, True):
+            options = MomentMapOptions(2, 0.2, ("spin",), "maps", fitted=fitted)
+            with self.subTest(fitted=fitted), patch.object(QMessageBox, "information") as box:
+                self.make_maps(rules, options)
+                self.app.processEvents()
+                said = self.window.statusBar().currentMessage()
+                self.assertIn("1 pixel of the maps is not of the same camera pixels at all energies", said)
+                self.assertNotIn("camera pixels", str(box.call_args))
+
+    def test_the_dialog_names_the_split_set_just_before(self) -> None:
+        rules = self.open_rules()
+        rules.set_split(714.0)
+        rules.refresh()
+        rules.set_split(708.0)
+        self.assertEqual(rules.result.split, 714.0)  # (the result follows a moment later)
+        said = []
+
+        def refuse(dialog):
+            dialog.cmb_each_pixel.setCurrentIndex(1)  # integrated
+            said.append(dialog.lbl_about.text())
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(MomentMapsDialog, "exec", refuse):
+            rules.btn_maps.click()
+        self.assertIn("(708 eV)", said[0])
+
     def test_islands_are_kept_and_the_substrate_left_out(self) -> None:
         # Most of the image has no iron and the light falls: the median edge
         # step was that of the falling light, and all the iron came out empty.

@@ -845,6 +845,19 @@ def _loess_smooth(
     return result
 
 
+def _savitzky_golay(y: np.ndarray, window: int, order: int) -> np.ndarray:
+    """``y`` with each point on the polynomial fitted to the ``window`` points
+    around it; at the ends, on that of the first and the last window. By an
+    orthonormal basis of the polynomials: scipy's savgol_filter takes the
+    powers of the point numbers, which are lost in rounding for wide windows
+    (101 points, order 10: a flat 100 came out as 6e-9)."""
+    half = window // 2
+    basis, _ = np.linalg.qr(np.polynomial.chebyshev.chebvander(np.linspace(-1.0, 1.0, window), order))
+    first, last = basis.T @ y[:window], basis.T @ y[-window:]
+    middle = np.convolve(y, (basis @ basis[half])[::-1], mode="valid")
+    return np.concatenate([basis[:half] @ first, middle, basis[half + 1 :] @ last])
+
+
 def _loess(x_values, y, span_percent, robust_iterations, energies: bool) -> tuple[np.ndarray, dict]:
     result = _loess_smooth(
         np.arange(len(y), dtype=np.float64) if x_values is None else x_values,
@@ -905,7 +918,6 @@ def smooth_profile(
     ``angle_period``: that of a profile of angles. The algorithms that take
     means smooth their unit vectors then, as the filters of a map of angles do
     (the mean of 88° and -88° was 0°)."""
-    from scipy.signal import savgol_filter
     algorithm_key = str(algorithm)
     y = np.asarray(y_values, dtype=np.float64)
     if y.ndim != 1:
@@ -976,13 +988,7 @@ def smooth_profile(
                 "Savitzky-Golay polynomial order must be smaller than the window."
             )
         filled = _fill_missing_by_interpolation(y)
-        result = savgol_filter(
-            filled,
-            effective_window,
-            effective_order,
-            mode="interp",
-        )
-        result = np.asarray(result, dtype=np.float64)
+        result = _savitzky_golay(filled, effective_window, effective_order)
         result[~np.isfinite(y)] = np.nan
         details["window"] = effective_window
         details["polynomial_order"] = effective_order

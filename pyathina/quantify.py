@@ -131,27 +131,24 @@ def populations_from_model(
         element, line = found if found else ("", "")
         lines: tuple[str, ...] = (line,) if line else ()
         name = component.name
-        area = areas[component.uid, False]
         low, high = sorted(model.fit_range)
         inside = [low <= centre <= high for centre in pf.line_centres(model, component)]
         if not any(inside):
             continue
+        # The lines there, whatever their names say: these are for the σ.
+        area = sum(areas[component.uid, partner] for partner, there in zip((False, True), inside) if there)
         if component.doublet:
-            first, second = inside
             partner = parse_line(component.partner_name())
             own_level = bool(line and partner and partner[0] == element and partner[1] != line)
             levels = (line, partner[1]) if own_level else _doublet_levels(line)
-            if second and not first and levels:  # the partner alone
-                name, lines = component.partner_name(), (levels[1],)
-                area = areas[component.uid, True]
-            elif second:
-                area += areas[component.uid, True]
-                if own_level:
-                    lines = levels  # Fe 2p3/2 and Fe 2p1/2
-                elif line:
-                    lines = (_subshell(line),)  # a partner without its own level
-            elif levels:  # the main line alone
-                lines = (levels[0],)
+            if not inside[0]:  # the partner alone
+                name, lines = component.partner_name(), (levels[1],) if levels else lines
+            elif not inside[1]:  # the main line alone
+                lines = (levels[0],) if levels else lines
+            elif own_level:
+                lines = levels  # Fe 2p3/2 and Fe 2p1/2
+            elif line:
+                lines = (_subshell(line),)  # a partner without its own level
         populations.append(
             Population(
                 source=source,
@@ -182,6 +179,14 @@ def _doublet_levels(line: str) -> tuple[str, str] | None:
     upper, lower = f"{2 * l + 1}/2", f"{2 * l - 1}/2"
     j = line[2:] or upper
     return _subshell(line) + j, _subshell(line) + (lower if j == upper else upper)
+
+
+def main_level(component: pf.Component) -> tuple[str, str] | None:
+    """The element and core level of the line at the component's position: of
+    a doublet named by its subshell ("Fe 2p") the 2p3/2, else as named."""
+    found = parse_line(component.name)
+    levels = _doublet_levels(found[1]) if found and component.doublet else None
+    return (found[0], levels[0]) if levels else found
 
 
 def _single_lines(line: str) -> tuple[str, ...]:

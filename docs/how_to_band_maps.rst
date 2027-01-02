@@ -49,7 +49,13 @@ Good to know
   value twice has no step there and is refused, and so is one that turns back (a scan
   up and down again): crop it to one way first. The two-axis methods take
   derivatives per pixel (on an uneven axis per mean step), so that an energy
-  and a momentum weigh alike.
+  and a momentum weigh alike. Where the steps are finer than the others, the
+  noise counts more: smooth it, or measure longer there.
+* For the two-axis methods, points much closer together than the steps beside
+  them (within a quarter of a step) are one place, read several times: an energy
+  that creeps to its value, or readings that scatter. They are averaged and all
+  get the value of their place. An axis that turns back (a scan up and down
+  again) is taken per pixel. The message after **Apply** and the history say so.
 * The curvature is that of P. Zhang et al., *Rev. Sci. Instrum.* **82**, 043712
   (2011); the 2D form here gives both axes the same weight. ``C₀`` is taken
   over each layer; for a method along the layers it is taken over the whole
@@ -86,8 +92,9 @@ have its window in front).
 4. Read the line **It reads**: the angles and kinetic energies the choices take
    from the data, and the k range they give. It turns red, with the reason,
    when an axis does not look like angles in degrees (another unit, or a span
-   of a few degrees only), when most energies would lie above the Fermi level
-   (counted the other way), or when the numbers cannot be.
+   of a few degrees only), or when more than twice as many energies would lie
+   above the Fermi level as below it (counted the other way). When the
+   conversion cannot be made, the line says why and **Convert** is gray.
 5. Press **Convert**. The result is a new dataset ``<name>_k``.
 
 The formulas, with ``K = 0.5123167 Å⁻¹ eV^-½``, α the first angle and β the
@@ -122,7 +129,14 @@ Good to know
 * The k axes are even and the same for all energies: at lower energies the
   measured angles reach less far, so the edges of the result are empty there.
   **Points along k** sets how many points the first k axis gets; without it, as
-  many as there were angles.
+  many as there were angles. A single angle at normal emission stays one point
+  at k = 0.
+* The k axes hold normal emission when it lies between two measured angles, also
+  when no angle was measured there.
+* No electron leaves the sample at 90° or more from normal emission. Where the
+  two angles of a deflector map reach that together (``η``), as in the corners of
+  a very wide map, the result is empty; the dialog, the message and the history
+  say how large that part is.
 * Each point of the result is looked up at the angle (and photon energy) it
   came from, linearly between the measured values. Outside them it is empty.
 * Intensities are not rescaled for the change of the axes (no Jacobian).

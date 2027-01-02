@@ -136,10 +136,12 @@ edge is left out with it, before the separation: a stripe as a whole, but also
 whole particles that touch one at the edge.) A **Manual** threshold counts itself in, as in
 **Threshold** and **Segment**: bright particles are the pixels at it and above,
 dark ones those at it and below. Pixels that touch at a side or at a corner
-belong to one particle, before the watershed separation cuts it where it is
-narrow (by lengths on the image where the pixels are not square or an axis is uneven,
-and x and y have one unit, so round particles stay whole there). The ball rolls under bright particles and over dark ones; a **Manual**
-threshold counts from the background then. For balls larger than 10 pixels the
+belong to one particle, before the watershed separation cuts it at a neck that is
+narrower than both sides of it by more than one pixel, half a pixel at each edge, as
+ImageJ's **Watershed** does: a rod stays whole at any angle. (Where the pixels are not
+square or an axis is uneven, and x and y have one unit, it counts lengths on the image, so
+round particles stay whole there; of a pixel it takes the longer side.) The ball rolls
+under bright particles and over dark ones; a **Manual** threshold counts from the background then. For balls larger than 10 pixels the
 rolling-ball background is computed on a shrunken image and interpolated back
 (as ImageJ's Subtract Background does), which is tens of times faster. The ball's
 radius is as many grey levels as pixels. An image whose values span 255 or more is
@@ -159,7 +161,8 @@ itself be counted as a particle.
 
 Validation: on the BBBC039 nucleus benchmark (50 held-out test images, 5,720
 hand-annotated nuclei) with settings chosen on the training images (Li
-threshold, no smoothing, watershed peak distance 12, minimum area 60 px),
+threshold, no smoothing, watershed peak distance 12, minimum area 60 px;
+measured with athina 1.81.7, which cut touching nuclei at smaller necks too),
 the average object F1 over IoU 0.50-0.90 is 0.82 (F1 0.90 at IoU 0.5),
 against 0.79-0.81 for the CellProfiler pipelines and 0.86-0.90 for the deep
 learning models published by Caicedo et al., *Cytometry A* 95 (2019) 952.

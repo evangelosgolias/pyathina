@@ -5,6 +5,7 @@ of the reference region, and scatter as much as their errors say."""
 from __future__ import annotations
 
 import json
+import math
 import unittest
 from unittest import mock
 
@@ -155,6 +156,41 @@ class MomentFitTests(unittest.TestCase):
                 self.assertAlmostEqual(maps[1].orbital[0, 2], -maps[1].orbital[0, 0], places=6)
                 for key in ("orbital", "spin", "jump"):
                     np.testing.assert_allclose(maps[1].get(key), maps[0].get(key), rtol=1e-9, atol=1e-9)
+
+    def test_a_layer_of_w2_that_no_energy_uses(self) -> None:
+        # One pixel missing in an image beyond the energies of w1 left that pixel empty.
+        w1, w2 = (stack.reshape(X.size, 2, 2) for stack in stacks([iron()] * 4))
+        for beside in (0.0, 0.05):
+            x2, longer = np.r_[X + beside, X[-1] + 5.0], np.concatenate([w2, w2[-1:]])
+            truth = mf.fit_moments(X, w1, longer, reference(), x2=x2)
+            longer[-1, 0, 0] = np.nan
+            maps = mf.fit_moments(X, w1, longer, reference(), x2=x2)
+            np.testing.assert_array_equal(maps.spin, truth.spin)
+            self.assertTrue(maps.kept.all())
+            binned = mf.fit_moments(X, w1, longer, reference(), x2=x2, binning=2)
+            self.assertEqual((binned.changing, binned.unpaired), (0, 0))
+
+    def test_the_errors_of_bins_of_more_and_fewer_pixels(self) -> None:
+        # One camera pixel of four under the peaks: the ± was 30 % too small there (and too large elsewhere).
+        count = 400
+        clean = stacks([iron()] * (4 * count), counts=1000.0)
+        peaks = (np.abs(X - 708.0) < 2.0) | (np.abs(X - 721.0) < 2.0)
+        for missing in (peaks, ~peaks):
+            rng = np.random.default_rng(16)
+            pair = [rng.poisson(stack).astype(float).reshape(X.size, 2, 2 * count) for stack in clean]
+            for stack in pair:
+                stack[missing, 1] = np.nan
+                stack[missing, 0, 1::2] = np.nan
+            maps = mf.fit_moments(X, *pair, reference(counts=1000.0), binning=2)
+            self.assertEqual((maps.changing, maps.unpaired), (count, 0))
+            self.assertEqual(mf.maps_record(maps, {})["pixels_of_changing_camera_pixels"], count)
+            self.assertNotIn("camera pixels", " ".join(maps.remarks()))  # (no message box for it)
+            self.assertLess(maps.others, 0.02 * count)
+            for key in ("orbital", "spin"):
+                told = math.sqrt(np.mean(maps.errors[key] ** 2))
+                self.assertAlmostEqual(told / np.std(maps.get(key), ddof=1), 1.0, delta=0.12)
+            one = mf.fit_pixel(X, *pair, maps.reference, 0, 5, binning=2)
+            self.assertAlmostEqual(one.errors["spin"], maps.errors["spin"][0, 5], places=12)
 
     def test_w2_measured_beside_the_energies_of_w1(self) -> None:
         # Interpolated, w2 is rounded and w1 was not: the same difference in

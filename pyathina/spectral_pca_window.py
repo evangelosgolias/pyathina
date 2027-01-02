@@ -340,7 +340,7 @@ class SpectralPCAWindow(QMainWindow):
                     # Column names without "#" (athina's own Profile as TXT),
                     # semicolons, decimal commas: read as the reference fit
                     # reads spectra.
-                    table = np.column_stack(read_reference_file(path, missing=True))
+                    table = np.column_stack(read_reference_file(path))
             if table.ndim == 2 and table.shape[1] == 1:
                 if table.shape[0] != self.source.n_images:
                     raise ValueError("A one-column I₀ file needs one value per source layer.")

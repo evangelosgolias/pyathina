@@ -4,8 +4,10 @@ detector curve that is only noise, and what the window says of the ticked ones."
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtCore import Qt
 
 from pyathina.settings import use_isolated_settings
@@ -259,6 +261,28 @@ class StitchedInTheWindowTests(MainWindowTestCase):
         self.assertTrue(np.isnan(window.result.values[1]))
         window.btn_save.click()
         self.assertTrue(np.isnan(saved[0][0].values[1]))
+
+    def test_spectra_in_other_units_are_told(self) -> None:
+        energy = np.arange(700.0, 713.0, 0.1)
+        ids = []
+        for name, part, unit in (("A", energy[:60], "pA"), ("B", energy[40:100], "pA"), ("C", energy[80:], "nA")):
+            curve = xr.DataArray(
+                100.0 + 50.0 * np.exp(-((part - 706.0) ** 2) / 4.0), dims=("x",),
+                coords={"x": ("x", part, {"long_name": "Photon energy", "units": "eV"})}, attrs={"units": unit},
+            )
+            ids.append(self.window.experiment.add_profile(curve, name=name, kind="profile").item_id)
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=ids):
+            self.window.open_stitch_spectra()
+        window = self.window.stitch_windows[-1]
+        said = "The spectra have different units (pA, nA): their values are not converted."
+        self.assertIn(said, window.lbl_agreement.text())
+        window.table.item(2, 0).setCheckState(Qt.CheckState.Unchecked)
+        self.assertNotIn("units", window.lbl_agreement.text())
+        window.table.item(2, 0).setCheckState(Qt.CheckState.Checked)
+        for unit in ("pA", "", "a.u."):
+            self.window.experiment.get(ids[2]).profile.attrs["units"] = unit
+            window.refresh()
+            self.assertNotIn("units", window.lbl_agreement.text())
 
     def test_the_photon_energies_are_those_of_the_ticked_spectra(self) -> None:
         energy = np.arange(60.0)

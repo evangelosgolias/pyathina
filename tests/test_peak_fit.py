@@ -214,8 +214,9 @@ class LineShapeTests(unittest.TestCase):
 
         with patch.object(pf, "doniach_sunjic", counted):
             result = pf.fit_model(model, x, y)
-        # Three lines, and one more for each of their 12 values but heights.
-        self.assertLessEqual(len(calls), 15 * (result.evaluations + 1) + 6)
+        # Three lines, and one more for each of their 12 values but heights; two
+        # more for each of those at the end, for the errors.
+        self.assertLessEqual(len(calls), 15 * (result.evaluations + 1) + 2 * 12)
         np.testing.assert_allclose(result.evaluation.total, pf.evaluate(result.model, x).total, rtol=1e-12)
 
     def test_doniach_sunjic_is_accurate_at_its_top(self) -> None:
@@ -1230,7 +1231,7 @@ class PeakFitWindowTests(unittest.TestCase):
         window = PeakFitWindow(hv - x[::-1], y[::-1], source_name="Au4f", x_label="Energy (eV)")
         self.assertEqual(window.axis_mode(), "binding")  # guessed from the name
         doublet = window.add_element_line("Au", "4f")
-        single = window.add_component("gaussian")  # no partner: no ΔE to turn
+        single = window.add_component("gaussian")  # no partner for now: its ΔE turns as well
         single.splitting.value = 2.0
         card = window.cards[doublet.uid]
         self.assertEqual(doublet.splitting.value, 3.67)
@@ -1240,7 +1241,7 @@ class PeakFitWindowTests(unittest.TestCase):
                 doublet = window.model.find(doublet.uid)
                 self.assertEqual(doublet.splitting.value, expected)
                 self.assertEqual(card.rows["splitting"].spin.value(), expected)
-                self.assertEqual(window.model.find(single.uid).splitting.value, 2.0)
+                self.assertEqual(window.model.find(single.uid).splitting.value, math.copysign(2.0, expected))
         self.assertEqual(window.add_element_line("Au", "4f").splitting.value, -3.67)  # the same now
         window.undo()  # the line added
         window.undo()  # the axis and its ΔE in one step

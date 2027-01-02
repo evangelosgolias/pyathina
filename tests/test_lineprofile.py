@@ -19,8 +19,31 @@ from pyathina.lineprofile import (
     DistanceCalibrationDialog,
     LineCalibrationDialog,
     LineProfileWindow,
+    scale_still_holds,
 )
 from tests.qt_cleanup import dispose
+
+
+class ScaleHoldsTests(unittest.TestCase):
+    def test_only_the_same_points_as_far_apart(self) -> None:
+        # The whole span was compared: uneven steps made even under it kept it.
+        before = np.array([0.0, 1.0, 2.0, 6.0, 10.0])
+        for x, holds in (
+            (before, True), (before + 700.0, True), (before[::-1], False), (-before, True), (before * 1.1, False),
+            (np.linspace(20.0, 30.0, 5), False), (np.linspace(20.0, 10.0, 5), False), (np.arange(7.0), True),
+        ):
+            with self.subTest(x=x):
+                self.assertIs(scale_still_holds(x, before), holds)
+        times = 1.7e9 + 0.025 * np.arange(200)  # (each step rounded by 1e-7 s)
+        self.assertTrue(scale_still_holds(times - 1.7e9, times))
+        # Energies kept in single precision, or written with three decimals.
+        for step in (0.05, 0.1, 0.152):
+            single = np.float32(700.0 + step * np.arange(200))
+            with self.subTest(step=step):
+                self.assertTrue(scale_still_holds(single + np.float32(20.0), single))
+                self.assertTrue(scale_still_holds(np.round(700.0 + step * np.arange(200), 3) + 20.0, single))
+                self.assertFalse(scale_still_holds(700.0 + 1.001 * step * np.arange(200), single))
+        self.assertTrue(scale_still_holds(np.array([0.0, np.nan, 2.0]), np.array([1.0, np.nan, 3.0])))
 
 
 class LineProfileMeasurementTests(unittest.TestCase):

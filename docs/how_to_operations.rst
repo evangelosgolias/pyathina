@@ -78,7 +78,12 @@ Sorting
    they are when you type only the pixel size or a unit. Drawings, marks,
    the area and the line on the image, the areas of saved profiles and the
    Measure cursors stay on their pixels, and a zoomed view on its part of the
-   image; a calibrated mark or Measure keeps the value it reads.
+   image; a calibrated mark or Measure keeps the value it reads. What a saved
+   profile of the :doc:`Slice viewer <basics/slice_viewer>` says of its place
+   follows the energies of the layers too. Where uneven steps
+   become even ones, a slanted line, a polygon or an ellipse does not fit its
+   pixels any more: the mark of such a saved profile goes off the image, the
+   status bar says so, and it is back after **Restore**.
 
 ``Remove``
    Removes the selected item from the in-memory experiment.
@@ -238,6 +243,7 @@ rest.
    last N points. Linear is the straight line through the two, each at the mean
    energy of its points, so it removes a straight slope for any N; Shirley and
    Tougaard take them for the first and the last energy: on a steep slope take few.
+   An energy measured more than once counts as one point, the mean of its readings.
    When a fit on the **Auto** tab has too few points or does not find a curve, or when no
    scale B brings a Tougaard background to the other end, the window says so and
    there is nothing to save. Without **Pre-smooth**, a hull goes below (above, with
@@ -452,6 +458,10 @@ feature of the sample that is clear of it, and look at the result.
    Layers that they only move are moved by their shift, interpolated as
    **Preferences > Interpolation** sets (as **Correlation** and **Phase**
    moved them); layers that they turn, scale or skew, linearly.
+   Where each pixel takes the nearest one (a map of angles or numbers, or **Nearest** in
+   **Preferences > Interpolation**), layers can only move by whole pixels. Both are saved then:
+   the shifts that were measured, and the whole pixels moved. A stack that is interpolated is
+   moved by the first, one that takes the nearest pixels by the second, as the one before it was.
 
 Manual drift correction
 -----------------------
@@ -579,7 +589,9 @@ Processing operations
    image, then make its map. The status bar says so. An energy per pixel in
    the metadata (``EPP``)
    goes with the pixels, here and in **Resampling**: twice as much after 2 × 2.
-   With other factors for x than for y it becomes ``EPP x`` and ``EPP y``.
+   With other factors for x than for y it becomes ``EPP x`` and ``EPP y``, and
+   ``Pixel width to height`` is added to the metadata: an XPS profile askew to
+   the detector's axes needs it.
    Pixels and layers that fill no whole bin are left out: those at the highest
    x, y and z (of binding energies at the lowest), also of a dataset stored
    from high to low, so that two datasets still lie on each other. Layers that
@@ -631,7 +643,8 @@ Processing operations
    stack** does. Pixels where the
    divisor is zero become NaN.
    The result of all three is a ratio: it has no unit, whatever that of the
-   source.
+   source. The values are not converted: when two images or stacks are in different
+   units (nA and pA), the status bar says so.
 
    Layer by layer, two scans in opposite directions (energies from 700 to
    720 eV, and from 720 to 700 eV) are paired by energy: the second is
@@ -751,7 +764,9 @@ Processing operations
    whose steps are uneven go by its mean step, and the axis says so. Of a map
    of angles that wrap (179° beside −179°), such as a phase, the directions
    are filtered: their cosines and sines, whose transform the window shows.
-   A phase that does not wrap is filtered as other values are.
+   A phase that does not wrap in the layer shown is filtered as other values are.
+   A mask belongs to its layer and its axes: after a change of the layer, the
+   pixel size or the unit, draw it again.
 
 ``Edges``
    Runs edge detection on the selected image. The two thresholds of **Canny**
@@ -776,10 +791,11 @@ Processing operations
    image, only the marked region is transformed, cropped to even sizes as
    ``Partition region`` does; the marquee stays. As Igor athina's FFT, the
    magnitude is not normalised; values that are not finite count as the
-   layer's mean. An axis whose steps are uneven (energies with finer steps at
+   layer's mean, and a layer without any value stays empty. An axis whose steps are uneven (energies with finer steps at
    an edge) counts with its mean step, and the status bar says so: its
    frequencies are right only after **Resampling** to another size, which
-   makes the steps even. For 4D data: the chunk shown, or every chunk with
+   makes the steps even. Along an axis without a mean step (images taken one
+   after the other at one energy) the frequencies are per pixel. For 4D data: the chunk shown, or every chunk with
    **All chunks**.
 
 ``Rotate image…``
@@ -797,7 +813,11 @@ Processing operations
    interpolated one, and a map of numbered particles, domains or classes the
    nearest pixel's number, as ``Rotate (meta)`` does. An image whose x and y are in
    different units (a band map's deg and eV) can only be flipped or turned by
-   180°: ``Rotate axes`` exchanges its axes. For 4D data, Save copy
+   180°: ``Rotate axes`` exchanges its axes. An energy per pixel in the
+   metadata (``EPP``) is turned with the image. Where the pixels are not
+   square (by more than 1 %) it is kept only when the image is turned by a
+   multiple of 90°; the status bar says so, and the XPS profile of such an image
+   says that none is recorded. For 4D data, Save copy
    rotates the chunk shown (or every chunk with **All chunks**); Overwrite
    rotates every chunk.
 
@@ -1092,7 +1112,8 @@ Magnetism and ferroelectric tools
    coefficients, χ² and whether the fit succeeded (the Data Browser's
    History). Closing the window removes the cursor; removing the cursor
    (⌘I, or the × of its bar) closes the window, and so does turning its
-   image. The fit is the one of the
+   image, or moving its pixels in the console. Cut, reversed or given another
+   scale, the image keeps the window. The fit is the one of the
    selected dataset, else of the image in front; otherwise athina asks.
 
 STXM

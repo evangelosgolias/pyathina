@@ -290,6 +290,30 @@ class StxmScanTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "2 spatial regions"):
                 load_stack_auto(header)
 
+    def test_a_list_of_points_that_does_not_add_up_is_refused(self) -> None:
+        # The number of points became the first of them: a peak went from 708 to 711 eV.
+        energies = [713.0, 711.0, 708.0, 707.0]
+        with TemporaryDirectory() as tmp:
+            header = Path(tmp) / "scan_014.hdr"
+            write_stxm_header(header, x=self.x, y=self.y, energies=energies, flags="Image Stack")
+            for number in range(4):
+                write_xim(Path(tmp) / f"scan_014_a{number:03d}.xim", np.full((3, 4), number + 1))
+            text = header.read_text(encoding="latin-1")
+            self.assertEqual(load_stack_auto(header).z_coords.tolist(), energies)
+            for old, new, axis in (
+                ("708.0000", "", "StackAxis"), ("(4, 713", "(5, 713", "StackAxis"), ("(4, 713", "(4.0, 4, 713", "StackAxis"),
+                ("707.0000)", "708.0000, 707.0000)", "StackAxis"), ("708.0000", "N/A", "StackAxis"),
+                (f"{self.x[1]:.4f}", "", "PAxis"), (f"(3, {self.y[0]:.4f}", f"(4, {self.y[0]:.4f}", "QAxis"),
+            ):
+                with self.subTest(old=old, new=new):
+                    self.assertEqual(text.count(old), 1)
+                    header.write_text(text.replace(old, new), encoding="latin-1")
+                    with self.assertRaisesRegex(ValueError, f"The points of {axis}.* are not as many numbers as it says"):
+                        load_stack_auto(header)
+            # Without a count, from an end of the axis on: nothing is missing.
+            header.write_text(text.replace("(4, 713", "(713"), encoding="latin-1")
+            self.assertEqual(load_stack_auto(header).z_coords.tolist(), energies)
+
     def test_headers_are_listed_for_import(self) -> None:
         self.assertIn(".hdr", IMPORTABLE_SUFFIXES)
         self.assertIn(".hdr", MATCHABLE_IMAGE_SUFFIXES)
@@ -361,6 +385,36 @@ class SoftimaxPtychographyTests(unittest.TestCase):
             stack.data_array.attrs["ptycho_point_counts"], self.counts
         )
 
+    def test_the_units_the_file_names(self) -> None:
+        # nm were taken for µm, keV for eV and ms for s.
+        with TemporaryDirectory() as tmp:
+            main = self._write_scan(Path(tmp))
+            wanted = load_stack_auto(main)
+            for units, said in (
+                (("um", "um", "eV", "s"), ""),
+                (("nm", "mm", "keV", "ms"), ""),
+                (("micrometer", "µm", "electron_volt", "s"), ""),
+                (("furlong", "um", "eV", "s"), "sample_x_path is in furlong: taken as µm"),
+                (("um", "um", "Ry", "min"), "energy is in Ry: taken as eV; count_time is in min: taken as s"),
+            ):
+                sizes = {"nm": 1000.0, "mm": 0.001, "keV": 0.001, "ms": 1000.0}
+                with h5py.File(main, "a") as handle:
+                    counter = handle["entry1/counter0"]
+                    for name, values, unit in zip(
+                        ("sample_x_path", "sample_y_path", "energy", "count_time"),
+                        (wanted.data_array.attrs["ptycho_point_x_um"], wanted.data_array.attrs["ptycho_point_y_um"],
+                         wanted.z_coords, [wanted.data_array.attrs["ptycho_count_time_s"]]),
+                        units,
+                    ):
+                        counter[name][...] = np.asarray(values) * sizes.get(unit, 1.0)
+                        counter[name].attrs["units"] = unit
+                with self.subTest(units=units):
+                    stack = load_stack_auto(main)
+                    for axis in "xyz":
+                        np.testing.assert_allclose(getattr(stack, f"{axis}_coords"), getattr(wanted, f"{axis}_coords"))
+                    self.assertAlmostEqual(stack.data_array.attrs["ptycho_count_time_s"], 0.08)
+                    self.assertEqual(import_remarks([stack]), said and f"; {main.name}: {said}")
+
     def test_points_measured_twice_count_with_their_mean(self) -> None:
         # The interpolation took one of the two counts, now this, now that.
         from pyathina.softimax_ptycho import grid_points
@@ -394,6 +448,67 @@ class SoftimaxPtychographyTests(unittest.TestCase):
         expected = 1000 + 200 * (gx - self.x0) / self.d + 30 * (gy - self.y0) / self.d
         np.testing.assert_allclose(stack.data[0], expected, rtol=1e-6)
         self.assertIn("8 of 11 frames are in the file", import_remarks([stack]))
+
+    def _map_of_ten(self, folder: Path, name: str, *, positions=10, tiles=20, last=100, source: str = "", fill: int = 0):
+        """A 3 × 3 grid of frames of 1600 counts, and a tenth at the first place:
+        ``positions`` of x are written, ``tiles`` halves of the frames, its
+        pixels hold ``last``. With a ``source`` the tenth is in that file."""
+        folder = folder / name
+        folder.mkdir()
+        places = np.array([(i, j) for j in range(3) for i in range(3)] + [(0, 0)], dtype=float)
+        frames = np.full((10, 4, 4), 100, dtype=np.uint32)
+        frames[9] = last
+        with h5py.File(folder / "ptycho_014_eiger.hdf5", "w") as h5:
+            if source:
+                layout = h5py.VirtualLayout((10, 4, 4), "u4")
+                layout[:9] = h5py.VirtualSource("first.h5", "counts", (9, 4, 4))
+                layout[9:] = h5py.VirtualSource("last.h5", "counts", (1, 4, 4))
+                h5.create_virtual_dataset("data", layout, fillvalue=fill)
+            else:
+                ds = h5.create_dataset("data", frames.shape, "u4", chunks=(1, 2, 4), fillvalue=fill)
+                for number in range(tiles):
+                    rows = np.s_[number // 2, number % 2 * 2 : number % 2 * 2 + 2]
+                    ds[rows] = frames[rows]
+        for file, part in (("first.h5", frames[:9]), ("last.h5", frames[9:])) if source else ():
+            if file in source.split():
+                with h5py.File(folder / file, "w") as h5:
+                    h5["counts"] = part
+        main = folder / "ptycho_014.hdf5"
+        with h5py.File(main, "w") as h5:
+            entry = h5.create_group("entry1")
+            entry["definition"] = np.array([b"NXstxm"])
+            counter = entry.create_group("counter0")
+            x = counter.create_dataset("sample_x_path", (10,), "f8", chunks=(1,), fillvalue=fill)
+            x[:positions] = places[:positions, 0]
+            counter["sample_y_path"] = places[:, 1]
+            counter.create_dataset("energy", (1,), "f8")  # made, and never written
+            entry.create_group("eiger")["data"] = h5py.ExternalLink("ptycho_014_eiger.hdf5", "data")
+        return load_stack_auto(main)
+
+    def test_a_point_that_was_not_measured_whole_is_left_out(self) -> None:
+        # Each was counted as the second measurement of the first point.
+        whole = np.iinfo(np.uint32).max
+        with TemporaryDirectory() as tmp:
+            for number, (given, value, said) in enumerate((
+                ({}, 1600.0, ""),
+                ({"last": 0}, 800.0, ""),  # no light is a measurement
+                ({"positions": 9}, 1600.0, "1 of 10 points are left out: they have no position"),
+                ({"positions": 9, "fill": 5}, 1600.0, "1 of 10 points are left out: they have no position"),
+                ({"tiles": 18}, 1600.0, "9 of 10 frames are in the file (the others were never written)"),
+                ({"tiles": 19}, 1600.0, "1 of 10 frames are left out: only a part of them was written"),
+                ({"tiles": 19, "fill": 700}, 1600.0, "1 of 10 frames are left out: only a part of them was written"),
+                ({"last": whole}, 1600.0, "1 of 10 frames are left out: they have no valid pixel"),
+                ({"source": "first.h5 last.h5", "last": 0}, 800.0, ""),
+                ({"source": "first.h5"}, 1600.0,
+                 "1 of 10 frames are left out: last.h5 is not there or cannot be read"),
+            )):
+                with self.subTest(given=given):
+                    stack = self._map_of_ten(Path(tmp), f"scan_{number}", **given)
+                    self.assertEqual((stack.data[0, 0, 0], stack.x_coords.max() < 2.01), (value, True))
+                    self.assertEqual(import_remarks([stack]), said and f"; ptycho_014.hdf5: {said}")
+                    self.assertEqual(stack.axis_units("z"), "index")  # not 0 eV
+            with self.assertRaisesRegex(ValueError, "first.h5 and 1 more are not there"):
+                self._map_of_ten(Path(tmp), "nothing", source="neither")
 
     def test_a_dataset_asked_for_by_path_opens_as_itself(self) -> None:
         with TemporaryDirectory() as tmp:

@@ -28,6 +28,7 @@ from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
+from pyathina.xas_edges import _sorted as each_energy_once
 
 
 XPS_BACKGROUND_METHODS: tuple[tuple[str, str], ...] = (
@@ -41,7 +42,11 @@ def _finite_region(
     x_values,
     y_values,
     bounds: tuple[float, float] | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
+    """The finite points inside ``bounds`` in order of x, an energy that was
+    read more than once with the mean of its readings: a background is a curve
+    over the energies, and with each reading a point of its own it hung on
+    which of them came first."""
     x = np.asarray(x_values, dtype=np.float64)
     y = np.asarray(y_values, dtype=np.float64)
     if x.ndim != 1 or y.shape != x.shape:
@@ -50,12 +55,9 @@ def _finite_region(
     if bounds is not None:
         low, high = sorted(float(value) for value in bounds)
         finite &= within(x, low, high)  # as the fit takes its range (peak_fit.in_range)
-    indices = np.flatnonzero(finite)
-    if indices.size < 2:
+    if np.count_nonzero(finite) < 2:
         raise ValueError("Select at least two finite points.")
-    order = np.argsort(x[indices])
-    ordered_indices = indices[order]
-    return x[ordered_indices], y[ordered_indices], ordered_indices
+    return each_energy_once(x[finite], y[finite])
 
 
 def _edge_average(values: np.ndarray, edge_points: int, *, start: bool) -> float:
@@ -113,7 +115,7 @@ def linear_xps_background(
     their number. (At the first and the last energy, as until 1.80.1, the means
     of a slope lay beside it.) With all points in both means there were no two
     to draw it through: one less then."""
-    region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
+    region_x, region_y = _finite_region(x_values, y_values, bounds)
     count = min(int(edge_points), region_x.size - 1)
     left = _edge_average(region_y, count, start=True)
     right = _edge_average(region_y, count, start=False)
@@ -145,7 +147,7 @@ def shirley_xps_background(
     tolerance: float = 1e-5,
     max_iterations: int = 50,
 ) -> tuple[np.ndarray, dict]:
-    region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
+    region_x, region_y = _finite_region(x_values, y_values, bounds)
     left = _edge_average(region_y, edge_points, start=True)
     right = _edge_average(region_y, edge_points, start=False)
     x_work = region_x.copy()
@@ -216,11 +218,13 @@ def tougaard_xps_background(
 ) -> tuple[np.ndarray, dict]:
     """``scale``, ``c`` and ``d`` are in eV²: ``ev_per_unit`` is what one
     unit of x is in eV (1000 in keV)."""
-    region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
+    region_x, region_y = _finite_region(x_values, y_values, bounds)
     left = _edge_average(region_y, edge_points, start=True)
     right = _edge_average(region_y, edge_points, start=False)
     endpoint = right if integrate_to_high_x else left
     signal = region_y - endpoint
+    if region_x.size < 2:
+        raise ValueError("A Tougaard background needs points at two energies at least.")
     energies = region_x * float(ev_per_unit)
     spacing = np.gradient(energies)
     shape = np.zeros(region_y.shape, dtype=np.float64)
@@ -282,8 +286,8 @@ def tougaard_xps_background(
 
 def end_blocks(size: int, edge_points: int) -> list[np.ndarray]:
     """The points (1, the others 0) of the first end and of the last, in the
-    order of x; where the two overlap, those of the first alone, of the last
-    alone and of both, so that no reading is in two of them."""
+    order of x (each energy once); where the two overlap, those of the first
+    alone, of the last alone and of both, so that no reading is in two of them."""
     points = max(1, min(int(edge_points), size))
     first = np.arange(size) < points
     last = first[::-1]
@@ -299,10 +303,8 @@ def moved_by_its_ends(
     those of its last are (or of each of :func:`end_blocks`): exact for small
     changes. Not the ends in proportion only: the line above the background,
     from which it is found, changes as well."""
-    order = np.argsort(np.asarray(x_values, dtype=np.float64), kind="stable")
-    x = np.asarray(x_values, dtype=np.float64)[order]
-    curve = np.asarray(background, dtype=np.float64)[order]
-    above = np.asarray(y_values, dtype=np.float64)[order] - curve
+    x, curve = each_energy_once(x_values, background)
+    above = each_energy_once(x_values, y_values)[1] - curve
     points = min(int(details["edge_points"]), x.size)
     blocks = np.column_stack(end_blocks(x.size, points))
     # What they do to the means of the two ends.
@@ -349,7 +351,7 @@ def moved_by_its_ends(
     if not np.all(np.isfinite(moved)):
         # Nothing above the background: a straight line between the ends.
         moved = at_last + np.outer(np.linspace(1.0, 0.0, x.size), at_first - at_last)
-    return list(moved[np.argsort(order, kind="stable")].T)
+    return list(moved[np.searchsorted(x, x_values, side="right") - 1].T)
 
 
 def xps_background(

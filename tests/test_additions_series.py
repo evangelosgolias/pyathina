@@ -27,9 +27,10 @@ from scipy.ndimage import gaussian_filter
 
 from pyathina import stxm_fit as sf
 from pyathina.analysis import ANALYSIS_METADATA_KEY
+from pyathina.direction_maps import mark_direction_map, mark_size_map
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
-from pyathina.operation_dialogs import XMLDFitDialog
+from pyathina.operation_dialogs import ImageFilterDialog, XMLDFitDialog
 from pyathina.spectral_pca import fit_spectral_pca, pca_outputs, reconstruct_pca
 from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.stxm import STXM_METADATA_KEY
@@ -401,8 +402,15 @@ class XMLDFitWindowTests(MainWindowTestCase):
             histogram.show_dataset_series()
         self.assertEqual(len(histogram.series_windows), 1)
         self.assertIn("Fe_100K_xmld_angle has no map of its significance", box.call_args.args[2])
+        # Nor is the map shown counted by it: none is chosen, and it says so.
         self.show(angles[0])
-        self.assertEqual(only.currentText(), "Fe_300K_xmld_significance")
+        histogram.refresh()
+        self.assertEqual((only.currentIndex(), only.currentText()), (-1, ""))
+        self.assertIsNone(histogram.histogram)
+        self.assertIn("Fe_100K_xmld_angle has no map of its significance", histogram.lbl_error.text())
+        only.setCurrentIndex(only.findText("Fe_300K_xmld_significance"))  # by hand it may be
+        histogram.refresh()
+        self.assertEqual(histogram.histogram.total, expected(second, number.value()))
         # "All pixels" stays when it is chosen, and the window opens with it.
         self.show(angles[1])
         only.setCurrentIndex(0)
@@ -413,6 +421,214 @@ class XMLDFitWindowTests(MainWindowTestCase):
         histogram.close()
         self.window.show_angle_histogram()
         self.assertEqual((histogram.target.item_id, only.currentText()), (angles[1], "All pixels"))
+
+    def test_arrows_are_weighted_by_their_own_fit_only(self) -> None:
+        """The amplitude map of another fit was taken for its name when the
+        own was gone: every arrow turned towards the other fit's domains."""
+        def maps(name, weights):
+            size = np.tile(weights, 8)[None, None, :] * np.ones((1, 16, 1))
+            angles = np.tile([10.0, 70.0], 8)
+            return self.fit(self.add(10.0 + size * np.cos(2.0 * np.deg2rad(LIGHT[:, None, None] - angles)), name))
+
+        first, second = maps("Fe", [4.0, 1.0]), maps("Co", [1.0, 4.0])
+        angle, own, other = first["XMLD angle"], first["XMLD amplitude"], second["XMLD amplitude"]
+        display = self.show(angle.item_id)
+
+        name = own.name
+        self.window.rename_experiment_item(own.item_id, "strength")
+        self.window.rename_experiment_item(other.item_id, name)
+        choices = self.window._arrow_map_choices(display)
+        settings = self.window._default_arrow_map_settings(angle, display, *choices)
+        self.assertEqual(settings.weight_item_id, own.item_id)
+        self.window.experiment.remove(own.item_id)
+        self.window.open_arrow_map_dialog()
+        dialog = self.window._arrow_map_dialog_for(display)
+        dialog.spin_block.setValue(4)
+        settings = dialog.settings()
+        self.assertFalse(settings.weight_item_id)
+        self.assertAlmostEqual(float(self.window._arrow_map_field(display, settings).angle[0, 0]), 40.0, places=3)
+        self.assertIn("No amplitude map of this fit was found: every pixel counts the same.", dialog.status_lines)
+
+    def test_particle_numbers_are_no_sizes(self) -> None:
+        """The labels of Save keep the history of the size map they come from,
+        and weighted the arrows once that map was gone."""
+        def add(name, values, mark) -> ImageStack:
+            stack = ImageStack(values[None], name=name)
+            mark(stack.data_array.attrs, zero=0.0, map_id="one")
+            return self.window.experiment.get(self.window.add_stack_to_experiment(stack))
+
+        sizes, degrees = np.ones((16, 16)), np.zeros((16, 16))
+        sizes[2:14, 2:8], degrees[:, 8:] = 4.0, 90.0
+        angle, size = add("Fe", degrees, mark_direction_map), add("Fe_size", sizes, mark_size_map)
+        angle.stack.data_array.attrs["units"] = "deg"
+        self.show(size.item_id)
+        self.window.open_particle_analysis()
+        particles = self.window.particle_analysis_windows[-1]
+        particles.chk_watershed.setChecked(False)
+        particles.update_analysis()
+        particles.save_particle_map()
+        particles.close()
+        display = self.show(angle.item_id)
+
+        def weight() -> str | None:
+            choices = self.window._arrow_map_choices(display)
+            return self.window._default_arrow_map_settings(angle, display, *choices).weight_item_id
+
+        self.assertEqual(weight(), size.item_id)
+        self.window.experiment.remove(size.item_id)
+        self.assertFalse(weight())
+
+    def python(self, *lines: str) -> None:
+        """Lines typed in the console."""
+        console = self.window._console_window()
+        console.set_mode("python")
+        for line in lines:
+            with console.around_line():
+                console.console.push(line)
+        self.app.processEvents()
+
+    def unsharp(self, item) -> None:
+        """Filter image on ``item`` in place: its values of before are its backup."""
+        self.show(item.item_id)
+        with patch(f"{ImageFilterDialog.__module__}.ImageFilterDialog.filter_method", return_value="unsharp"), patch(
+            "pyathina.app_image_operations.run_dialog", return_value=True
+        ):
+            self.window.filter_active_image()
+        self.assertIsNotNone(self.window.experiment.backup_for(item.item_id))
+
+    def view(self, item):
+        """Save current view of a part of ``item``, as a new dataset."""
+        self.show(item.item_id)
+        return self.window._partition_region(
+            item.item_id, QRectF(0.2, 0.2, 1.5, 1.2), even=False, suffix="_view", operation="save_current_view"
+        )
+
+    def test_the_maps_of_a_fit_stay_together(self) -> None:
+        """After a filter the backup weighted the arrows and picked the pixels;
+        after Save current view, a cut or a factor in the console none did,
+        and the rose counted every pixel."""
+        def filtered(maps) -> list:
+            for quantity in ("XMLD amplitude", SIGNIFICANCE):
+                self.unsharp(maps[quantity])
+            return maps
+
+        def viewed(maps) -> dict:
+            return {quantity: self.view(item) for quantity, item in maps.items()}
+
+        def typed(line):
+            def run(maps) -> dict:
+                self.window.experiment.set_current_folder(maps["XMLD angle"].parent_id)
+                for quantity, item in maps.items():
+                    if "*" not in line or quantity != "XMLD angle":
+                        self.python(line.format(item.name))
+                return maps
+            return run
+
+        def both(maps) -> dict:
+            return viewed(filtered(maps))
+
+        for name, change in (
+            ("filter", filtered), ("view", viewed), ("filter, view", both), ("cut", typed("{0} = {0}[:, 4:24, 4:30]")),
+            ("factor", typed("{0} = {0} * 1.0001")), ("reversed", typed("{0} = {0}[:, ::-1]")),
+        ):
+            with self.subTest(change=name):
+                maps = self.fit(self.add(series()))
+                maps = {quantity: maps[quantity] for quantity in ("XMLD angle", "XMLD amplitude", SIGNIFICANCE)}
+                self.show(maps["XMLD angle"].item_id)
+                self.window.show_angle_histogram()
+                histogram = self.window.angle_histogram_window
+                histogram._fill_only_where()
+                histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(maps[SIGNIFICANCE].item_id))
+                maps = change(maps)
+                angle, significance = maps["XMLD angle"], maps[SIGNIFICANCE]
+                display = self.show(angle.item_id)
+                settings = self.window._default_arrow_map_settings(angle, display, *self.window._arrow_map_choices(display))
+                self.assertEqual(settings.weight_item_id, maps["XMLD amplitude"].item_id)
+                histogram.refresh()
+                self.assertEqual(histogram.cmb_only.currentData(), significance.item_id)
+                self.assertEqual(
+                    histogram.histogram.total,
+                    np.count_nonzero(np.isfinite(angle.stack.data[0]) & (significance.stack.data[0] >= 99.0)),
+                )
+                self.assertFalse(histogram.lbl_error.text())
+                histogram.close()
+
+    def test_why_no_map_of_a_fit_is_chosen(self) -> None:
+        """It said that there is none, or counted every pixel without a word."""
+        maps = self.fit(self.add(series()))
+        angle, amplitude, significance = (maps[name] for name in ("XMLD angle", "XMLD amplitude", SIGNIFICANCE))
+        self.show(angle.item_id)
+        self.window.show_angle_histogram()
+        histogram = self.window.angle_histogram_window
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(significance.item_id))
+
+        def said() -> tuple[str, str]:
+            histogram.set_target(self.show(angle.item_id))
+            histogram.refresh()
+            self.assertIsNone(histogram.histogram)
+            self.assertEqual(histogram.cmb_only.currentIndex(), -1)
+            weight, note = self.window._own_weight(angle)
+            self.assertEqual(weight, "")
+            return note, histogram.lbl_error.text()
+
+        whole = angle.stack
+        cut = self.view(angle).stack
+        self.window.experiment.update_stack(angle.item_id, cut, update_name=False, whole=True)
+        weight, only = said()
+        self.assertIn("The amplitude map of this fit has more or fewer pixels", weight)
+        self.assertIn(f"The significance of {angle.name} has more or fewer pixels", only)
+        self.window.experiment.update_stack(angle.item_id, whole, update_name=False, whole=True)
+        # Two others that were changed, and none as it was calculated.
+        for quantity, item in (("XMLD amplitude", amplitude), (SIGNIFICANCE, significance)):
+            self.window.experiment.set_current_folder(item.parent_id)
+            for name, factor in (("first", 2), ("second", 3)):
+                twin = self.window.experiment.add_stack(item.stack.copy(deep=True), name=f"{name}_{factor}", parent_id=item.parent_id)
+                self.python(f"{twin.name} *= {factor}")
+            self.window.experiment.remove(item.item_id)
+        weight, only = said()
+        self.assertIn("There is more than one amplitude map of this fit", weight)
+        self.assertIn(f"{angle.name} has more than one map of its significance", only)
+
+    def test_another_map_for_only_where_that_does_not_fit_is_said(self) -> None:
+        mask = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 40, 40)), name="mask"))
+        first = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 40, 40)), name="first"))
+        small = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 8, 8)), name="small"))
+        self.show(first)
+        self.window.show_angle_histogram()
+        histogram = self.window.angle_histogram_window
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(mask))
+        for item_id, total, said in (
+            (first, 1600, ""), (small, 64, "mask has other pixels or layers than this image: all pixels count."),
+            (mask, 1600, "mask does not pick its own pixels: all count."), (first, 1600, ""),
+        ):
+            self.show(item_id)
+            histogram.refresh()
+            self.assertEqual((histogram.histogram.total, histogram.lbl_error.text()), (total, said))
+        self.window.experiment.remove(mask)
+        histogram._fill_only_where()
+        histogram.refresh()
+        self.assertIn("no longer in the experiment: all pixels count", histogram.lbl_error.text())
+
+    def test_the_maps_keep_the_unit_of_the_measured_values(self) -> None:
+        """The offset and the amplitude had none, but the saved fit of one of
+        their pixels had."""
+        wave = "K0 + K1*cos(2*(x - K2))"
+        for function, region, offset in (
+            (wave, None, "counts"), ("K0 - K1*sin(2*(x - K2))", None, "counts"), (wave, "0, 0, 15, 40", ""),
+            ("K0*(1 + K1*cos(2*(x - K2)))", None, ""),  # its K1 is a part of K0
+        ):
+            with self.subTest(function=function, region=region):
+                def change(dialog) -> None:
+                    dialog.edit_fit_function.setText(function)
+                    if region:
+                        self.divide(region)(dialog)
+
+                maps = self.fit(self.add(series()[:, :12, 14:26] if not region else series()), change)
+                for quantity, unit in (("XMLD offset", offset), ("XMLD amplitude", offset)):
+                    self.assertEqual(maps[quantity].stack.data_array.attrs["units"], unit, quantity)
+                    self.assertEqual(self.record(maps[quantity])["output_units"], unit)
 
     def test_the_map_for_only_where_must_lie_as_the_image(self) -> None:
         """The angle map alone turned by 180°, of the same size: the

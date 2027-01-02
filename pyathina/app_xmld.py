@@ -603,8 +603,7 @@ class XMLDFitMixin:
                 return
             shown = display.stack
             if shown is not checked:
-                then, now = image_frame(first_shown), image_frame(shown)
-                if then is not None and now is not None and not then.agrees(now):
+                if self._was_turned(first_shown, shown):
                     # What is under the cursor lies elsewhere on the stack.
                     self.statusBar().showMessage("Interactive fit closed: its image was turned.")
                     defer_call(window, window.close)
@@ -741,7 +740,10 @@ class XMLDFitMixin:
             "coefficients": coefficients,
             "chi_square": float(fit["chi_square"]),
             "fit_success": bool(fit["success"]),
-            **({"coefficient_errors": fit["errors"]} if fit["errors"] else {}),
+            # (without that of an angle that could be any)
+            **({"coefficient_errors": known} if (known := {
+                name: error for name, error in fit["errors"].items() if np.isfinite(error)
+            }) else {}),
         }
         if "K2" in coefficients:
             record["K2_degrees"] = float(np.rad2deg(coefficients["K2"]))
@@ -872,11 +874,17 @@ class XMLDFitMixin:
         doubts = settings["doubts"] = doubts_about_the_waves(
             fitted_data, np.deg2rad(settings["angles_degrees"]), result, settings["fit_function"]
         )
+        # The offset and the size of a wave are in the unit of its values; those
+        # divided by the light have none, and of another formula only its
+        # writer knows them.
+        of_values = str(source.stack.data_array.attrs.get("units", "") or "")
+        if light is not None or not is_wave(settings["fit_function"]):
+            of_values = ""
         output_items = []
         for index, parameter_name in enumerate(result.parameter_names):
             values = np.asarray(result.coefficients[index])
             label = parameter_name
-            units = ""
+            units = of_values if parameter_name in ("K0", "K1") else ""
             suffix = parameter_name.casefold()
             if parameter_name == "K0":
                 label, suffix = "XMLD offset", "xmld_offset"

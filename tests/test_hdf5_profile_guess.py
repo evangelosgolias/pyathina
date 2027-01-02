@@ -329,6 +329,27 @@ class DialogTests(unittest.TestCase):
             paths = [entry.child(row).text(3) for row in range(entry.childCount())]
             self.assertEqual(paths, ["/entry/energy", "/entry/images", "/entry/up"])
 
+    def test_a_value_that_was_never_written_is_not_shown_as_zero(self) -> None:
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan_014.h5"
+            with h5py.File(path, "w") as h5:
+                h5["entry/images"] = np.ones((3, 4, 5))
+                h5.create_dataset("entry/temperature", (), "f8").attrs["units"] = "K"
+                h5["entry/zero"] = 0.0
+            dialog = HDF5ImportProfileDialog(path)
+            self.addCleanup(dispose, dialog)
+            entry = dialog.tree.topLevelItem(0).child(0)
+            rows = [[entry.child(row).text(column) for column in range(4)] for row in range(entry.childCount())]
+            self.assertIn("never written", " ".join(rows[1]))
+            self.assertNotIn("never written", " ".join(rows[2]))
+            row = dialog.metadata_table.rowCount()
+            dialog._add_metadata_row("/entry/temperature", "Temperature", "K")
+            self.assertEqual(dialog.metadata_table.rowCount(), row + 1)
+            dialog._update_preview()
+            self.assertIn("Temperature: never written\n", dialog.preview.toPlainText() + "\n")
+
     def test_reopening_with_an_active_profile_fills_the_form(self) -> None:
         from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 

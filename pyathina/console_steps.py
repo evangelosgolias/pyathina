@@ -565,10 +565,12 @@ def commands(console) -> list[Callable]:
             done = drift.chunk_with_saved_drift(corrected._own().attrs) if stack.is_4d else None
             if done is None:
                 raise ValueError(f"{name} has these corrections already: ApplyDrift(another stack, {name}).")
-        whole = whole_pixel_shifts_from_transforms(transforms) if whole_pixels else None
         nearest = moved_by_nearest_pixels(stack)
         ranks = drift.saved_drift_ranks(saved, transforms, models)
         spline = 0 if nearest else _spline(order)
+        measured = transforms
+        shifts, transforms = drift.corrections_to_apply(saved, measured, shifts, ranks, spline, nearest or whole_pixels)
+        whole = whole_pixel_shifts_from_transforms(transforms) if whole_pixels else None
         def moved(chunk: ImageStack, told) -> ImageStack:
             if done is not None and chunk.chunk_info is not None and chunk.chunk_info.index == done:
                 return chunk.copy(deep=True)  # it has them
@@ -601,8 +603,11 @@ def commands(console) -> list[Callable]:
         attrs = dict(result.data_array.attrs)
         # Its own from now on, after those it had.
         if not drift.add_to_saved_drift(
-            attrs, result.data.shape[-3:], own_shifts, own, applied_models,
+            attrs, result.data.shape[-3:],
+            *drift.corrections_in_own_rows(result, measured_on, measured if whole is None else applied), applied_models,
             {"method": str(saved.get("method", "")) if whole is None else "shift"},
+            applied=None if whole is not None
+            else drift.applied_in_own_rows(result, measured_on, applied, ranks, spline, nearest),
             moved=[chunk for chunk in range(result.n_chunks) if chunk != done] if result.is_4d else None,
         ):
             print(f"{drift.NOT_SAVED}.")
@@ -740,7 +745,7 @@ def commands(console) -> list[Callable]:
             )))
             if percent:
                 print(left_out.dark_text(percent))
-            say_by_number(wave, by)
+            say_by_number(wave, by, values=True)
             return with_step(
                 result, wave, "normalise_by_image", "normalize_stack_by_image", others=(by,), reference=operand(by),
                 **left_out.dark_record(percent),
@@ -754,17 +759,17 @@ def commands(console) -> list[Callable]:
         )
         if note := empty.note():
             print(f"Normalise: {note.removeprefix('; ')} in {by.name}.")
-        say_by_number(wave, by, layers=layers is None)
+        say_by_number(wave, by, layers=layers is None, values=True)
         return with_step(
             result, wave, "normalise_by_stack", "normalize_stack_by_stack", others=(by,),
             reference=operand(by), reference_layers=list(layers) if isinstance(layers, tuple) else layers,
         )
 
-    def say_by_number(wave, by, *, layers: bool = True) -> None:
+    def say_by_number(wave, by, *, layers: bool = True, values: bool = False) -> None:
         """As the window's status line: that the axes say something else."""
         stacks = [console._stack_of(one) for one in (wave, by)]
         names = (wave.name or "the first", by.name or "the second")
-        said = by_number_note(*(one.chunk(0) if one.is_4d else one for one in stacks), names, layers=layers)
+        said = by_number_note(*(one.chunk(0) if one.is_4d else one for one in stacks), names, layers=layers, values=values)
         if said:
             print(said.strip())
 
@@ -906,7 +911,7 @@ def commands(console) -> list[Callable]:
         ))
         if percent:
             print(left_out.dark_text(percent))
-        say_by_number(first, second)
+        say_by_number(first, second, values=True)
         if np.min(factor) > 0 and (count := beyond_one(result)):
             print(beyond_one_text(count, result.data_array.size))
         wave = Wave(first._own(), name=f"{first.name or 'w1'}_xmcd", item_id=first.item_id)._made_of(first, second)
@@ -921,17 +926,22 @@ def commands(console) -> list[Callable]:
         an_image(w1, "Formula")
         second = w1 if w2 is None else w2
         an_image(second, "Formula")
-        from pyathina.xmcd import calculate_image_expression_stack
+        from pyathina.xmcd import attrs_of_all_chunks, calculate_image_expression_stack, masks_with_unit
 
         a, b = console._stack_of(w1), console._stack_of(second)
         if a.data.shape != b.data.shape:
             raise ValueError(f"Formula needs two of the same size, not {_size(a)} and {_size(b)}.")
-        numbers = iter(range(a.n_chunks))
-        result = session.long_work("Formula", lambda progress: a.map_chunks(
-            lambda stack: calculate_image_expression_stack(
-                stack, b.chunk(next(numbers)) if b.is_4d else b, expression=str(text)
-            ), progress=progress
-        ))
+        numbers, masks, kept = iter(range(a.n_chunks)), masks_with_unit(a, b), []
+
+        def calculate(stack):
+            made = calculate_image_expression_stack(
+                stack, b.chunk(next(numbers)) if b.is_4d else b, expression=str(text), masks=masks
+            )
+            kept.append(dict(made.data_array.attrs))
+            return made
+
+        result = session.long_work("Formula", lambda progress: a.map_chunks(calculate, progress=progress))
+        result.data_array.attrs = attrs_of_all_chunks(kept)
         say_by_number(w1, second)
         wave = Wave(w1._own(), name=f"{w1.name or 'w1'}_calc", item_id=w1.item_id)._made_of(w1, second)
         return with_step(

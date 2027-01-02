@@ -2764,6 +2764,67 @@ class OperationsUITests(MainWindowTestCase):
         self._wait_until(lambda: editor._thread is None)
         self.assertEqual(recorded(), (2.5, 7, 7))
 
+    def test_rpca_cancelled_in_its_last_step_gives_no_result(self) -> None:
+        # Only the next step looked whether it was cancelled.
+        from threading import Event
+
+        import pyathina.pca_background as module
+
+        for iterations, image in ((1, np.arange(480.0).reshape(20, 24)), (300, np.full((20, 24), 3.0))):
+            with self.subTest(iterations=iterations):
+                editor = PCABackgroundWindow("rpca-last", ImageStack(image[np.newaxis], name="rpca-last"))
+                self.addCleanup(editor.close)
+                editor.spin_iterations.setValue(iterations)
+                inside, go_on, threshold = Event(), Event(), module._singular_value_threshold
+
+                def held(*args, **kwargs):
+                    inside.set()
+                    go_on.wait(20)
+                    return threshold(*args, **kwargs)
+
+                with patch.object(module, "_singular_value_threshold", side_effect=held):
+                    editor.update_preview()
+                    self._wait_until(inside.is_set)
+                    QTest.mouseClick(editor.btn_cancel, Qt.MouseButton.LeftButton)
+                    go_on.set()
+                    self._wait_until(lambda: editor._thread is None)
+                self.assertIn("cancelled", editor.status.text())
+                self.assertIsNone(editor._background)
+                self.assertFalse(editor.btn_save_background.isEnabled())
+
+    def test_rpca_says_what_is_not_reached(self) -> None:
+        rng = np.random.default_rng(1)
+        data = 1000.0 * np.ones((12, 32, 32)) + rng.normal(0.0, 30.0, (12, 32, 32))
+        editor = PCABackgroundWindow("rpca-stopped", ImageStack(data, name="rpca-stopped"))
+        self.addCleanup(editor.close)
+
+        def said(iterations: int) -> str:
+            editor.spin_iterations.setValue(iterations)
+            editor.update_preview_synchronously()
+            return editor.status.text()
+
+        self.assertIn("do not add up to the data yet. More iterations help.", said(2))
+        finished = said(1000)
+        self.assertTrue(finished.startswith("Converged"), finished)
+        self.assertNotIn("Not finished", finished)
+        needed = editor._result_parameters["iterations"]
+        self.assertIn("are not yet well separated. More iterations help.", said(needed - 1))
+
+    def test_rpca_says_what_it_used_instead(self) -> None:
+        editor = PCABackgroundWindow("rpca-used", ImageStack(np.ones((1, 8, 24)), name="rpca-used"))
+        self.addCleanup(editor.close)
+        editor.spin_patch_size.setValue(16)
+        self.assertEqual(editor.spin_patch_size.value(), 8)
+        editor.cmb_solver.setCurrentIndex(editor.cmb_solver.findData("truncated"))
+        editor.spin_rank_cap.setValue(0)
+        editor.update_preview_synchronously()
+        self.assertIn("The full SVD was used", editor.status.text())
+        self.assertEqual(editor._result_parameters["svd_solver"], "truncated")
+        self.assertTrue(editor._result_parameters["solver"].startswith("full"))
+        editor.cmb_solver.setCurrentIndex(editor.cmb_solver.findData("full"))
+        editor.update_preview_synchronously()
+        self.assertNotIn("The full SVD was used", editor.status.text())
+
     def test_rpca_panel_runs_decomposition_in_worker_thread(self) -> None:
         image = np.arange(20 * 24, dtype=np.float64).reshape(20, 24)
         editor = PCABackgroundWindow(
@@ -3973,6 +4034,38 @@ class OperationsUITests(MainWindowTestCase):
         self.window.fft_active_stack()
         whole = [i for i in self.window.experiment.items() if i.name.startswith("fft-marquee_fft")]
         self.assertEqual(whole[-1].stack.data.shape, (3, 10, 10))
+
+    def test_fft_tells_of_the_pixels_it_transformed(self) -> None:
+        # A ninth column, which is trimmed off, told of uneven steps (or hid them).
+        def fft_of(name, x, region=None, values=None):
+            stack = ImageStack(np.ones((2, 8, 9)) if values is None else values, name=name)
+            stack.data_array = stack.data_array.assign_coords(x=("x", x, {"units": "eV"}))
+            item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(stack.data_array, name=name))
+            display = self.window.display_experiment_item(item_id)
+            if region is not None:
+                display.viewer.marquee.set_marquee(QRectF(*region))
+            self.window.fft_active_stack()
+            made = next(i for i in self.window.experiment.items() if i.name == f"{name}_fft")
+            record = made.stack.data_array.attrs["pyathina_image_operations"][-1]
+            return made.stack, record.get("mean_step_of_uneven_axes", []), self.window.statusBar().currentMessage()
+
+        even = np.arange(9.0)
+        end, inside = even.copy(), even.copy()
+        end[8] = 10.0
+        inside[6:8] = 6.019, 6.981
+        for name, x, told in (("Fe", even, []), ("Co", end, []), ("Ni", inside, ["x"])):
+            made, uneven, message = fft_of(name, x, (-0.5, -0.5, float(x[-1]) + 1.0, 8.0))
+            with self.subTest(name):
+                self.assertEqual(made.shape2d, (8, 8))
+                self.assertEqual(uneven, told)
+                self.assertEqual("uneven" in message, bool(told))
+        # An energy that does not change, and a layer without a value.
+        values = np.ones((2, 8, 9))
+        values[1] = np.nan
+        made, uneven, message = fft_of("Cu", np.full(9, 700.0), values=values)
+        self.assertEqual((uneven, made.axis_units("x")), ([], "1/px"))
+        self.assertIn("no mean step along x: kx per pixel", message)
+        self.assertIn("layer 1 has no values", message)
 
     def test_domain_polar_plot_uses_prompted_equal_shape_datasets(self) -> None:
         angles = np.arange(20, dtype=float).reshape(1, 4, 5)

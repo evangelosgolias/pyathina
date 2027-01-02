@@ -81,6 +81,7 @@ from pyathina.graph_look import GraphLook
 from pyathina.models import ev_in
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
+from pyathina.quantify import main_level
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
 from pyathina.shortcut_cheatsheet import native_shortcut_text
@@ -129,6 +130,7 @@ class _State:
     energy_shift: float = 0.0  # added to the measured energies
     calibration: int = 0  # the last calibration made from this window
     flat: bool = False  # normalized with a flat pre-edge level
+    refused: str = ""  # why it is as measured although Normalize was asked for
 
 
 @dataclass
@@ -154,6 +156,7 @@ class _SetFit:
     normalizing: tuple[str, ...] = ()
     flat: bool = False  # normalized with a flat pre-edge level
     unit: str = ""  # of its energies
+    refused: str = ""  # why it is as measured although Normalize was asked for
 
     def outdated(self) -> bool:
         return self.result is not None and (
@@ -628,6 +631,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self.result: pf.FitResult | None = None
         self._fitted = False
         self._normalization: dict | None = None
+        # Why a spectrum of a set is as measured after one that was normalized:
+        # the next one is normalized again. ("" when it failed after a change
+        # made here: the box that it emptied holds for all then.)
+        self._refused = ""
         self._norm_regions = pf.default_normalization_regions(
             self._x_raw, self._y_raw, ev_per_unit=self._ev_per_unit()
         )
@@ -1102,6 +1109,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             energy_shift=self._energy_shift,
             calibration=self._calibration,
             flat=self._norm_flat,
+            refused=self._refused,
         )
 
     def _snapshot(self) -> None:
@@ -1168,12 +1176,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         for region, key in ((self.pre_region, "pre"), (self.post_region, "post")):
             with signals_blocked(region):
                 region.setRegion(self._norm_regions[key])
-        error = self._normalize_data(state.normalized and state.axis == "xas")
+        wanted = state.normalized or bool(state.refused)
+        self._refused = self._normalize_data(wanted and state.axis == "xas") or ""
         with signals_blocked(self.chk_normalize):
             self.chk_normalize.setChecked(self._normalization is not None)
+        self.lbl_norm.setText(self._refused)
         self._update_normalization_widgets()
-        if error:
-            self.lbl_norm.setText(error)
         self._label_left()
         self._sync_model_widgets()
         self._rebuild_cards()
@@ -1309,6 +1317,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             if not component.is_step
         ]
 
+    def line_levels(self) -> list[tuple[str, str] | None]:
+        """The element and core level of each of :meth:`line_positions`."""
+        return [main_level(c) for c in self.model.components if not c.is_step] if self._fitted else []
+
     def _sync_model_widgets(self) -> None:
         """Show the model's background and fit range."""
         with signals_blocked(self.cmb_background, self.range_region):
@@ -1347,10 +1359,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if (mode == "kinetic") != (self._axis_mode == "kinetic"):
             # A partner lies ΔE toward higher binding (and photon) energy,
             # which on a kinetic axis is the other way: it was left on the
-            # wrong side of its line.
+            # wrong side of its line. (Also of one whose Doublet is off for now:
+            # its ΔE is the one that comes back with the tick.)
             for component in self.model.components:
-                if component.doublet:
-                    component.splitting.value = -float(component.splitting.value)
+                component.splitting.value = -float(component.splitting.value)
             for card in self.cards.values():
                 card.refresh()
         self._apply_axis_mode(mode)
@@ -1361,6 +1373,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         """The Axis box, the axis direction and the XAS controls for
         ``mode`` (the model is left alone)."""
         self._axis_mode = mode
+        if mode != "xas":
+            self._refused = ""
         if self.cmb_axis.currentData() != mode:
             with signals_blocked(self.cmb_axis):
                 self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(mode)))
@@ -1383,10 +1397,6 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             self._initialize_background()
             self._sync_model_widgets()
         self._update_normalization_widgets()
-
-    def named_unit(self) -> str:
-        """The unit the energy axis names; "" when it names none."""
-        return _named_unit(self._x_label)
 
     def energy_unit(self) -> str:
         """The energy axis's unit, from its name ("Photon energy (keV)");
@@ -1425,12 +1435,18 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         steps = model.edge_steps
         return None if steps is None else (steps.pre, steps.post, steps.average)
 
+    def _wants_normalized(self) -> bool:
+        return self._normalization is not None or bool(self._refused)
+
     def set_normalized(self, on: bool) -> None:
         on = bool(on) and self.axis_mode() == "xas"
         if self.chk_normalize.isChecked() != on:
             with signals_blocked(self.chk_normalize):
                 self.chk_normalize.setChecked(on)
         if on == (self._normalization is not None):
+            if self._refused:  # no longer asked for
+                self._refused = ""
+                self._update_normalization_widgets()
             return
         self._snapshot()
         self._apply_normalization(on)
@@ -1471,6 +1487,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         # measured) ÷ the new one, with its sign (a falling edge flips).
         old = self._normalization
         error = self._normalize_data(on)
+        self._refused = ""
         if error:
             with signals_blocked(self.chk_normalize):
                 self.chk_normalize.setChecked(False)
@@ -1503,6 +1520,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         }
         if self._normalization is not None:
             self._apply_normalization(True, keep_fixed=True)
+        else:
+            self._check_refusal()
 
     def set_norm_flat(self, on: bool) -> None:
         """The pre-edge level flat (the mean of its region), or a line."""
@@ -1512,6 +1531,24 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._norm_flat = bool(on)
         if self._normalization is not None:
             self._apply_normalization(True, keep_fixed=True)
+        else:
+            self._check_refusal()
+
+    def _check_refusal(self) -> None:
+        """The points or regions were changed with the spectrum as measured:
+        the reason under the box may be gone. One that is as measured only for
+        that reason is normalized then, like the spectrum before it."""
+        self.lbl_norm.setText("")
+        if self._refused:
+            try:
+                self._normalized(self._x_raw, self._y_raw)
+            except ValueError as exc:
+                self._refused = str(exc)
+            else:
+                with signals_blocked(self.chk_normalize):
+                    self.chk_normalize.setChecked(True)
+                self._apply_normalization(True, keep_fixed=True)
+        self._update_normalization_widgets()
 
     def _update_normalization_widgets(self) -> None:
         on = self._normalization is not None
@@ -1535,10 +1572,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 f"{self._edge_step_text()}. Drag the pre-edge "
                 "(blue) and post-edge (green) regions."
             )
+        elif xas and self._refused:
+            self.lbl_norm.setText(self._refused)
         elif xas and (self._norm_step_shown or not self.lbl_norm.text()):
             self.lbl_norm.setText("Off: the fit uses the spectrum as measured.")
         if on or xas:  # (hidden on another axis, it still gives the old one)
-            self._norm_step_shown = on
+            self._norm_step_shown = on or bool(self._refused)
         said = self._normalization.get("remarks", []) if on else []
         if said:
             self.lbl_norm.setText(" ".join([*said, self.lbl_norm.text()]))
@@ -1559,6 +1598,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if self._normalization is not None:
             # By the points with edge steps, else by the regions.
             self._apply_normalization(True)
+        else:
+            self._check_refusal()
         self._sync_model_widgets()
         self._update_normalization_widgets()
         self._model_edited()
@@ -1706,7 +1747,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         """Normalize again after the pre- or post-edge point (or the
         averaging) moved; the components keep their place on the data."""
         old = self._normalization
-        if old is None or old.get("method") != "points":
+        if old is None:
+            self._check_refusal()
+            return
+        if old.get("method") != "points":
             return
         error = self._normalize_data(True)
         if error or self._normalization is None:
@@ -2114,6 +2158,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             xe.update_levels(model.edge_steps, self._x, self._y)
             self._update_normalization_widgets()
             self._label_left()
+        else:
+            self._check_refusal()
         names = model.edge_steps.names()
         peaks = []
         for _name in names:
@@ -2234,7 +2280,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             fitted=fit is not None and not outdated,
             result=fit,
             axis=self._axis_mode if fit is None else stored.axis,
-            normalized=self._normalization is not None if fit is None else stored.normalized,
+            normalized=self._wants_normalized() if fit is None else stored.normalized,
+            refused="" if fit is None else stored.refused,
             regions=regions if stored is None else stored.regions,
             flat=self._norm_flat if stored is None else stored.flat,
             energy_shift=stored.offset if stored is not None else 0.0,
@@ -2270,7 +2317,9 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if stored is not None and fit is None:
             # The model that came along is put on its axis and normalization.
             self.set_axis_mode(stored.axis)
-            self.set_normalized(stored.normalized)
+            wanted = stored.normalized or bool(stored.refused)
+            if not (wanted and self._refused):
+                self.set_normalized(wanted)
         elif stored is None and other_energies:
             # A spectrum on kinetic energies after one on binding energies:
             # its background and partners lie the other way round.
@@ -2296,6 +2345,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             rescaled=self.dataset_rescaled,
             normalizing=tuple((self._normalization or {}).get("remarks", ())),
             unit=self.energy_unit(),
+            refused=self._refused,
         )
 
     def _kept(self, item_id: str) -> _SetFit | None:
@@ -2358,13 +2408,15 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if spectrum_set is None or self.spectrum_source is None:
             return 0
         self._take_typed()
+        if self._refused:
+            self._check_refusal()
         start = self.model.copy()
         start.ev_per_unit = self._ev_per_unit()
         start.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if not start.components and start.background in ("none",):
             self.lbl_stats.setText("Add a component first.")
             return 0
-        normalized = self._normalization is not None
+        normalized = self._wants_normalized()
         made_on = self._axis_mode, dict(self._norm_regions)
         shown, shown_on = self.member_id, self._x_label
         reached: set[str] = set()  # the spectra fitted before Stop
@@ -2382,6 +2434,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             scale = 1.0
             try:
                 if item_id == shown:
+                    if self._refused:
+                        raise ValueError(self._refused)
                     x, y = self._x, self._y
                     offset, changed, rescaled = self.spectrum_offset(), self.dataset_changed, self.dataset_rescaled
                     normalizing = tuple((self._normalization or {}).get("remarks", ()))
@@ -2530,6 +2584,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             if entry.normalized:
                 flat = entry.flat and result.model.background != "edge_steps"  # (those: by points)
                 notes.append("normalized, flat pre-edge" if flat else "normalized")
+            elif entry.refused:
+                notes.append("as measured: " + entry.refused.rstrip("."))
             notes += [text.rstrip(".") for text in (*entry.normalizing, *result.remarks())]
             if len(units) > 1:  # the numbers of one column differ by it
                 notes.append(f"position, FWHM and area in {entry.unit}")

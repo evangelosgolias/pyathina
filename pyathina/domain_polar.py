@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.direction_maps import SIZE, is_direction_map, mark_of
+from pyathina.direction_maps import SIZE, is_direction_map, partner_of
 from pyathina.experiment import ExperimentItem
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import displayed_picture
@@ -237,6 +237,9 @@ class DomainPolarDialog(QDialog):
         self.spin_smoothing.setRange(1, 101)
         self.spin_smoothing.setSingleStep(2)
         self.spin_smoothing.setValue(1)
+        # The mean lies round its bin, so it takes an odd number: the one used
+        # is shown (2 typed was used as 3 without a word).
+        self.spin_smoothing.editingFinished.connect(self._odd_smoothing)
         self.chk_absolute = QCheckBox("Use absolute radius values")
         self.chk_absolute.setChecked(True)
         self.chk_normalize = QCheckBox("Normalize maximum radius to 1")
@@ -274,14 +277,17 @@ class DomainPolarDialog(QDialog):
 
     def _take_size_map(self, items: list[ExperimentItem], angle_id: str) -> None:
         """The radius of a map of directions selected alone: the size that
-        belongs to it."""
-        stacks = {str(item.item_id): item.stack for item in items if item.stack is not None}
-        mark = mark_of(stacks[angle_id]) if angle_id in stacks else None
-        for item_id, stack in stacks.items() if mark and mark.get("map_id") else ():
-            size = mark_of(stack, SIZE)
-            if size is not None and size.get("map_id") == mark["map_id"]:
-                self.cmb_radius.setCurrentIndex(self.cmb_radius.findData(item_id))
-                return
+        belongs to it; none, and the reason in its place, when that is not
+        known."""
+        angle = next((item for item in items if str(item.item_id) == angle_id and item.stack is not None), None)
+        if angle is None or not is_direction_map(angle.stack):
+            return
+        size, why = partner_of(angle, SIZE, items)
+        self.cmb_radius.setCurrentIndex(-1 if size is None else self.cmb_radius.findData(str(size.item_id)))
+        self.cmb_radius.setPlaceholderText({
+            "none": "No size map was found", "size": "The size map has more or fewer pixels",
+            "turned": "The size map lies turned", "several": "There is more than one size map",
+        }.get(why, ""))
 
     def _angle_unit_from_dataset(self, *_args) -> None:
         from pyathina.angle_histogram import guess_angle_unit
@@ -296,7 +302,7 @@ class DomainPolarDialog(QDialog):
         if stack is None or np.iscomplexobj(stack.data):
             return  # complex data: refused when plotted
         unit = guess_angle_unit(
-            np.asarray(stack.data[0]), str(stack.data_array.attrs.get("units", "") or "")
+            np.asarray(stack.data), str(stack.data_array.attrs.get("units", "") or "")
         )
         index = self.cmb_angle_unit.findData(unit)
         if index >= 0:
@@ -306,6 +312,9 @@ class DomainPolarDialog(QDialog):
         periodicity = int(self.cmb_periodicity.currentData())
         bins = max(4, int(round(periodicity / float(self.spin_bin_width.value()))))
         self.spin_bin_width.setValue(periodicity / bins)
+
+    def _odd_smoothing(self) -> None:
+        self.spin_smoothing.setValue(self.spin_smoothing.value() | 1)
 
     def _choose_color(self) -> None:
         color = QColorDialog.getColor(QColor(self._color), self)
@@ -332,7 +341,7 @@ class DomainPolarDialog(QDialog):
             "bins": bins,
             "bin_width_degrees": periodicity / bins,
             "statistic": str(self.cmb_statistic.currentData()),
-            "smoothing": int(self.spin_smoothing.value()),
+            "smoothing": int(self.spin_smoothing.value()) | 1,
             "absolute_radius": self.chk_absolute.isChecked(),
             "normalize": self.chk_normalize.isChecked(),
             "fill": self.chk_fill.isChecked(),

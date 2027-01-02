@@ -46,6 +46,7 @@ from pyathina.image_operations import (
     interpolation_for,
     is_numbered_map,
     nearest_pixels_note,
+    only_counts,
     keep_every_layer_marks,
     layer_labels,
     layers_with_values,
@@ -64,6 +65,7 @@ from pyathina.image_operations import (
     rotate_axes,
     rotate_image_from_metadata,
     threshold_image_stack,
+    turned_note,
 )
 from pyathina.models import ImageStack, ev_in, is_uneven, layers_turned_round, runs_one_way, scanned_oppositely, strays_note
 from pyathina.operands import operand_metadata
@@ -78,7 +80,7 @@ from pyathina.operation_dialogs import (
     ask_choice,
 )
 from pyathina.qt_signals import signals_blocked
-from pyathina.region_operations import partition_stack, region_pixels
+from pyathina.region_operations import partition_pixels, partition_stack, region_pixels
 from pyathina.repeat_processing import history
 from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.stack_display import StackDisplayWindow
@@ -154,12 +156,14 @@ class ImageOperationsMixin:
         rect = marquee.marquee() if marquee is not None else None
         region = self._rect_tuple(rect) if rect is not None else None
 
+        empty = EmptyLayers()
+
         def transform(stack: ImageStack, progress) -> ImageStack:
             if region is not None:
                 stack = partition_stack(
                     stack, region, source_name=item.name, even=True
                 )
-            return fft_magnitude_stack(stack, source_name=item.name, progress=progress)
+            return fft_magnitude_stack(empty.seen(stack), source_name=item.name, progress=progress)
 
         try:
             result = self._per_chunk(item, transform, by_layer="FFT")
@@ -176,9 +180,13 @@ class ImageOperationsMixin:
         # The transform goes by the rows and columns: a period is a frequency
         # only where they are evenly spaced.
         x0, y0, width, height = region_pixel or (0, 0, *item.stack.shape2d[::-1])
+        if region is not None:  # as trimmed for the transform
+            width, height = partition_pixels(width, height, even=True)
         steps = {"x": item.stack.x_coords[x0:x0 + width], "y": item.stack.y_coords[y0:y0 + height]}
+        counted = [axis for axis, coords in steps.items() if only_counts(coords)]
         uneven = [
-            axis for axis, coords in steps.items() if is_uneven(coords) or not runs_one_way(coords)
+            axis for axis, coords in steps.items()
+            if axis not in counted and (is_uneven(coords) or not runs_one_way(coords))
         ]
         if uneven:
             details["mean_step_of_uneven_axes"] = uneven
@@ -203,7 +211,9 @@ class ImageOperationsMixin:
             if uneven
             else ""
         )
-        self.statusBar().showMessage(f"FFT of {item.name} as {saved.name}{note}.")
+        if counted:
+            note += f"; no mean step along {' and '.join(counted)}: {' and '.join(f'k{axis}' for axis in counted)} per pixel"
+        self.statusBar().showMessage(f"FFT of {item.name} as {saved.name}{note}{empty.note()}.")
 
     def average_and_delete_active_stack(self, *, asked: bool = False) -> None:
         """``asked``: in the dialog of Image > Average Stack… already."""
@@ -660,8 +670,8 @@ class ImageOperationsMixin:
             return
         # Drawn on the image as it lay (as in app_image_tools.py, Rotate image).
         self._drawing_lost_its_place(item.item_id, result.data_array.attrs)
+        note = turned_note(item.stack, result)
         self._replace_active_processed_stack(item, display, result)
-        note = nearest_pixels_note(item.stack)
         self.statusBar().showMessage(
             f"Turned {item.name} {'to the lab' if to_lab else 'by its FoVRot'}: vertical axis "
             f"flipped, then turned {metadata_rotation:g}° counter-clockwise{f' ({note})' if note else ''}"
@@ -915,7 +925,7 @@ class ImageOperationsMixin:
         )
         # (One of the two tells what is dark in the image divided by.)
         dark = left_out.dark_note(percent) or dark_flat_note(reference.stack, reference.name)
-        apart = by_number_note(item.stack, reference.stack, (item.name, reference.name))
+        apart = by_number_note(item.stack, reference.stack, (item.name, reference.name), values=True)
         self.statusBar().showMessage(f"Normalised {item.name} by {reference.name} as {saved.name}{dark}.{apart}")
 
     @staticmethod
@@ -1097,7 +1107,7 @@ class ImageOperationsMixin:
         self.statusBar().showMessage(
             f"Normalised {item.name} by {reference.name} ({used}) as "
             f"{saved.name}{empty.note()}{f' in {reference.name}' if empty.note() else ''}."
-            f"{by_number_note(item.stack, reference.stack, (item.name, reference.name), layers=layers is None)}"
+            f"{by_number_note(item.stack, reference.stack, (item.name, reference.name), layers=layers is None, values=True)}"
         )
 
     def centre_active_histogram(self) -> None:

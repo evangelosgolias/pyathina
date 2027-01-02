@@ -212,6 +212,13 @@ def same_units(units: dict, others: dict) -> bool:
     return all(same_unit(units.get(axis, ""), others.get(axis, "")) for axis in "xy")
 
 
+def unlike_units(units) -> list[str]:
+    """The ``units`` of signals that are put together, when they are not one;
+    [] when they are. None, and an arbitrary one, do not tell."""
+    named = [unit for unit in units if not no_unit(unit) and not re.match(r"arb|a\.?\s?u\.?$", unit.strip().casefold())]
+    return [] if all(same_unit(unit, named[0]) for unit in named) else list(dict.fromkeys(named))
+
+
 def one_unit_missing(unit: str, wanted: str) -> bool:
     """One of two axes has a unit, the other none (spectra from text files
     often have none): their numbers are taken as they are, and it is said."""

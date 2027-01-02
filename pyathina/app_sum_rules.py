@@ -34,6 +34,7 @@ from pyathina.analysis import (
     area_statistic,
     get_analysis_metadata,
     mask_pixel_bounds,
+    shape_is_lost,
     source_metadata,
     z_profile_data_array,
 )
@@ -543,6 +544,11 @@ class SumRulesMixin:
                     "the areas of a set need aligned stacks of one size."
                 )
         units, image = geometry.get("axis_units") or {}, self.experiment.get(area_source_id(area))
+        if image is not None and shape_is_lost(area, image.metadata):
+            raise ValueError(
+                f"The steps of {image.name} changed unevenly since {area.name} was measured: "
+                "its area has no place on the image. Draw it again."
+            )
         # Drawn on w2: by its axes, whatever scale w1 has. (An area goes with its
         # image: Set scaling takes it to the new axes, and what is cut or binned
         # keeps its place.) Pixel by pixel w2 lies on w1.
@@ -630,6 +636,11 @@ class SumRulesMixin:
                 window, title, "Moment maps need two energy stacks as w1 and w2."
             )
             return
+        # The dialog names the split: that of a change made just now, too.
+        self._finish_sum_rules()
+        if window.result is None:
+            QMessageBox.warning(window, title, f"No maps were made:\n{window.error}")
+            return
         first, second = items
         shape = tuple(int(n) for n in first.stack.data.shape[1:])
         if tuple(int(n) for n in second.stack.data.shape[1:]) != shape:
@@ -658,9 +669,7 @@ class SumRulesMixin:
         dialog.deleteLater()
         if not accepted:
             return
-        if self._sum_rules_timer.isActive():  # the area or a stack changed just now
-            self._update_sum_rules_spectra()
-        window._finish_refresh()
+        self._finish_sum_rules()
         if window.result is None:
             # A number typed last, without Return: its box gave it when the dialog opened.
             QMessageBox.warning(window, title, f"No maps were made:\n{window.error}")
@@ -669,6 +678,12 @@ class SumRulesMixin:
             first, second, deepcopy(window.settings), float(window.result.split), options,
             spectra=window.spectra(), region=window.region_record(), step=float(window.result.jump),
         )
+
+    def _finish_sum_rules(self) -> None:
+        """Take in what changed just now: the area, a stack or a setting."""
+        if self._sum_rules_timer.isActive():
+            self._update_sum_rules_spectra()
+        self.sum_rules_window._finish_refresh()
 
     def _run_moment_maps(
         self,
@@ -768,6 +783,8 @@ class SumRulesMixin:
             )
             if maps.unpaired:
                 empty += f"; {maps.unpaired} camera pixels left out at the energies where only w1 or w2 has a value"
+            if maps.changing:
+                empty += f"; {maps.changing} pixel{' of the maps is' if maps.changing == 1 else 's of the maps are'} not of the same camera pixels at all energies"
             against = (
                 f"; r is negative in {maps.against_the_step} of them, their moments mean nothing "
                 "(a falling background?)"
@@ -919,7 +936,7 @@ class SumRulesMixin:
     @staticmethod
     def _layer_means(data, mask) -> np.ndarray:
         """The mean of each layer of a stack over ``mask`` (or all of it),
-        NaN pixels left out; one layer at a time, and only the rows and
+        pixels without a value left out; one layer at a time, and only the rows and
         columns the mask reaches, so a large stack is not read whole."""
         values = np.empty(int(data.shape[0]), dtype=np.float64)
         rows = columns = slice(None)
@@ -934,7 +951,7 @@ class SumRulesMixin:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # a layer of NaN
             for index in range(values.size):
-                layer = np.asarray(data[index, rows, columns])
+                layer = mm.without_infinities(np.asarray(data[index, rows, columns]))
                 values[index] = np.nanmean(
                     layer[mask] if mask is not None else layer, dtype=np.float64
                 )

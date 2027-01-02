@@ -35,7 +35,7 @@ from pyathina.info_cursor import (
     insert_bar_after,
     label_parts,
 )
-from pyathina.models import pixel_places, place_in_pixels
+from pyathina.models import line_band, pixel_places
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.ui_features import say_in_window
@@ -602,30 +602,6 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     def _update_line_endpoint_labels(self) -> None:
         return
 
-    @staticmethod
-    def _pixel_to_coord_float(values: np.ndarray, pixel_value: float) -> float:
-        vals = np.asarray(values, dtype=np.float64)
-        if vals.size == 0:
-            return 0.0
-        if vals.size == 1:
-            return float(vals[0])
-        coord_edges = _coord_edges(vals)
-        pixel_edges = np.arange(vals.size + 1, dtype=np.float64) - 0.5
-        pixel_value = float(pixel_value)
-        if pixel_value < pixel_edges[0]:
-            slope = (coord_edges[1] - coord_edges[0]) / (
-                pixel_edges[1] - pixel_edges[0]
-            )
-            return float(coord_edges[0] + (pixel_value - pixel_edges[0]) * slope)
-        if pixel_value > pixel_edges[-1]:
-            slope = (coord_edges[-1] - coord_edges[-2]) / (
-                pixel_edges[-1] - pixel_edges[-2]
-            )
-            return float(
-                coord_edges[-1] + (pixel_value - pixel_edges[-1]) * slope
-            )
-        return float(np.interp(pixel_value, pixel_edges, coord_edges))
-
     def _update_line_profile_band(self) -> None:
         if not self.line_roi.isVisible():
             self.line_profile_band.hide()
@@ -641,56 +617,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self.line_profile_band.hide()
             self._hide_line_endpoint_labels()
             return
-        start_px = np.array(
-            [
-                place_in_pixels(self._distance, x1, extrapolate=True),
-                place_in_pixels(self._z_values, y1, extrapolate=True),
-            ],
-            dtype=np.float64,
-        )
-        end_px = np.array(
-            [
-                place_in_pixels(self._distance, x2, extrapolate=True),
-                place_in_pixels(self._z_values, y2, extrapolate=True),
-            ],
-            dtype=np.float64,
-        )
-        width_px = max(1, int(self._line_profile_width_px))
-        delta = end_px - start_px
-        length = float(np.hypot(delta[0], delta[1]))
-        half_width = 0.5 * float(width_px)
-        if length <= 1e-12:
-            cx, cy = start_px
-            corners = np.array(
-                [
-                    [cx - half_width, cy - half_width],
-                    [cx + half_width, cy - half_width],
-                    [cx + half_width, cy + half_width],
-                    [cx - half_width, cy + half_width],
-                ],
-                dtype=np.float64,
-            )
-        else:
-            perp = np.array([-delta[1], delta[0]], dtype=np.float64) / length
-            offset = perp * half_width
-            corners = np.array(
-                [
-                    start_px + offset,
-                    end_px + offset,
-                    end_px - offset,
-                    start_px - offset,
-                ],
-                dtype=np.float64,
-            )
-        polygon = QPolygonF(
-            [
-                QPointF(
-                    self._pixel_to_coord_float(self._distance, px),
-                    self._pixel_to_coord_float(self._z_values, py),
-                )
-                for px, py in corners
-            ]
-        )
+        corners = line_band(self._distance, self._z_values, (x1, y1), (x2, y2), self._line_profile_width_px)
+        polygon = QPolygonF([QPointF(x, y) for x, y in corners])
         self.line_profile_band.setPolygon(polygon)
         self.line_profile_band.show()
 

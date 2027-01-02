@@ -24,6 +24,7 @@ _LATER_COMMANDS = (
 )
 _COMMANDS += "|" + "|".join(name.casefold() for name in _LATER_COMMANDS)
 _CALL = re.compile(r"\b(\w+)\s*\(")
+_OF_ALL_LAYERS = re.compile(r"(?<=\w)\[\s*:\s*,[^\[\]]*\]")  # Python's w[:, rows, columns]
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 # A wave written by its path: W("root:raw:Fe") in Python, root:raw:Fe in Igor's language.
 _BY_PATH = re.compile(r"\bW\(\s*(\"[^\"\\]*\"|'[^'\\]*')\s*\)|\broot(?::(?:\w+|'[^']*'))+")
@@ -41,13 +42,14 @@ AFTER_COMMAND = "after_command"  # in the record of a line: its result came righ
 # takes the axis along, so the window shows the same.
 _OPERATION = re.compile(
     rf"(?:(?:{_COMMANDS.replace('|reverse', '')}|copyscales|deletepoints|imagefilter|imagestats|insertpoints"
-    r"|killwaves|matrixfilter|note|print|rename|setscale|wavestats)\b(?! ?\()"
+    r"|killwaves|matrixfilter|note|print|rename|setscale|variable|wavestats)\b(?! ?\()"
     r"|reverse(?=.*/dim=[23]\b)|reverse(?=.*/dim=[01]\b)(?!.*/p\b)|redimension\b(?!.*/e\b)"
     r"|imagetransform\b(?=.*\b(?:averageimage|flipplanes|getplane|removezplane|sumplanes)\b)).*"
 )
 # Functions of one point, or that make a mean image, a smoothed one, a number.
 _FUNCTION = re.compile(
     rf"\b(?:(?:np|numpy|ndi|ndimage)\.)?(?:{_COMMANDS}|abs|sqrt|ln|log|log2|log10|exp|sin|cos|tan|floor|ceil|round"
+    r"|arcsin|arccos|arctan|asin|acos|atan"
     r"|sign|clip|min|max|limit|where|nan_to_num|isnan|isfinite|numtype|mean|nanmean|median|nanmedian|sum|sumbeams|nansum|std"
     r"|maximum|minimum|wavemax|wavemin|dimsize|gnoise|enoise|float|int|float32|float64|gaussian_filter"
     r"|median_filter|uniform_filter)\("
@@ -71,6 +73,10 @@ _CALCULATES_NOTHING = re.compile(
     r"\s*(?:\w+\s*=\s*(?:load\([^()]*\)|w\(0\)|(?:\w+|w\(0\))\.copy\(\))|(?:copyscales|duplicate|note|rename|setscale)\b(?!\s*\()[^;\n]*)\s*;?\s*",
     re.IGNORECASE,
 )
+
+# Functions that turn an image or move its pixels without a mark in its history
+# (analysis.PIXELS_MOVED_KEY).
+_MOVES_PIXELS = re.compile(r"\b(?:rot90|warp)\s*\(|\brotateaxes\b", re.IGNORECASE)
 
 
 # Functions whose result has no fewer turns than a phase they are given.
@@ -98,6 +104,27 @@ def step_moves_nothing(record: Mapping, *, layers: bool = False) -> bool:
     if operation != "console":
         return "interface" not in record or operation in _SCRIPT_OPERATIONS
     return told_by_its_command(record) or moves_nothing(command_of(record), layers=layers)
+
+
+def layers_stay(record: Mapping) -> bool:
+    """Whether the layers of a stack are after a step the images their names
+    say, whatever became of the rows and columns: pairs[:, 1:3, ::-1] has
+    each layer of pairs at its place."""
+    line = _OF_ALL_LAYERS.sub("", with_plain_names(command_of(record)))
+    of_console = operation_key(record) == "console"
+    return step_moves_nothing(record, layers=True) or of_console and moves_nothing(line, layers=True)
+
+
+def moves_up(record: Mapping) -> bool:
+    """Whether a console step is one of Igor's that put points in or take them
+    out: an axis starts where it did, so the points after them lie elsewhere on it."""
+    return re.search(r"\b(?:deletepoints|insertpoints)\b", _unquoted(command_of(record)), re.IGNORECASE) is not None
+
+
+def moves_pixels(record: Mapping) -> bool:
+    """Whether a console step calls a function that turns an image or moves
+    its pixels. (What NumPy did with them, or an index, its text does not tell.)"""
+    return _MOVES_PIXELS.search(_unquoted(command_of(record))) is not None
 
 
 def calculates_nothing(record: Mapping) -> bool:

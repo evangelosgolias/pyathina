@@ -466,6 +466,97 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         self.assertIn("Fe_od it was fitted on is no longer in the experiment", window.lbl_status.text())
         self.assertFalse(window.btn_fit.isEnabled())
 
+    def test_a_map_of_all_energies_brings_all_back(self) -> None:
+        # It brought the energies that the references covered then, as if they had been chosen.
+        short = self.folder / "short.txt"
+        short.write_text("".join(f"{e} {v:.9e}\n" for e, v in zip(E[:31], FEO[:31])), encoding="utf-8")
+        for chosen in (None, (702.0, 712.0)):
+            with self.subTest(chosen=chosen):
+                window = self.open()
+                window.clear_references()
+                window.add_files([short, self.fe2o3_file])
+                window.table.cellWidget(1, 2).setValue(DENSITY)
+                window.use_all_energies()
+                if chosen:
+                    window.spin_low.setValue(chosen[0])
+                    window.spin_high.setValue(chosen[1])
+                (folder,) = self.fit_all(window)
+                saved = self.window.experiment.items(folder.folder_id)[0]
+                fitted = saved.stack.data_array.attrs[STXM_METADATA_KEY]["energy_range"]
+                self.assertEqual(tuple(fitted), chosen or (700.0, 715.0))
+                window.clear_references()
+                window.spin_low.setValue(705.0)
+                window.set_target(None)
+                self.window.display_experiment_item(saved.item_id)
+                self.activate(saved.item_id)
+                self.open()
+                back = window.energy_range()
+                self.assertEqual(back and tuple(round(end, 2) for end in back), chosen)
+
+    def test_a_map_brings_back_the_energies_at_its_ends(self) -> None:
+        # Read back with more decimals than the boxes show. A map of 1.81.7 says only which were fitted.
+        energies = np.round(E + 0.0101 * np.sin(np.arange(E.size)) + 0.0057, 4)
+        item_id = self.window.add_stack_to_experiment(od_stack("read_back", energies))
+        self.window.display_experiment_item(item_id)
+        self.activate(item_id)
+        for chosen in (None, (energies[5], energies[30])):
+            for old in (False, True):
+                with self.subTest(chosen=chosen, old=old):
+                    self.activate(item_id)
+                    window = self.open_with_references()
+                    window.use_all_energies()
+                    if chosen:
+                        window.spin_low.setValue(chosen[0])
+                        window.spin_high.setValue(chosen[1])
+                    before = window.energy_range()
+                    (folder,) = self.fit_all(window)
+                    saved = self.window.experiment.items(folder.folder_id)[0]
+                    record = saved.stack.data_array.attrs[STXM_METADATA_KEY]
+                    self.assertEqual(record["energies_fitted"], 26 if chosen else 41)
+                    if old:
+                        del record["energies_chosen"]
+                    window.clear_references()
+                    window.spin_low.setValue(705.0)
+                    self.window.display_experiment_item(saved.item_id)
+                    self.activate(saved.item_id)
+                    self.open()
+                    self.assertEqual(window.energy_range(), before)
+                    window.clear_references()
+
+    def test_a_reference_with_a_gap_is_said_and_fitted_without_it(self) -> None:
+        holed = self.folder / "holed.txt"
+        holed.write_text(
+            "".join(f"{e} {'nan' if e == 708.0 else format(v, '.9e')}\n" for e, v in zip(E, FEO)), encoding="utf-8"
+        )
+        window = self.open()
+        window.add_files([holed, self.fe2o3_file])
+        window.table.cellWidget(1, 2).setValue(DENSITY)
+        said = "holed has no value at 708 eV: left out of the fit."
+        self.assertIn(said, window.lbl_status.text())
+        (folder,) = self.fit_all(window)
+        saved = {item.name: item for item in self.window.experiment.items(folder.folder_id)}
+        np.testing.assert_allclose(saved["holed"].stack.data[0], T1, atol=2e-3)
+        # Its map brings the gap back, too.
+        window.clear_references()
+        self.window.display_experiment_item(saved["holed"].item_id)
+        self.activate(saved["holed"].item_id)
+        self.open()
+        self.assertEqual(window.references()[0].missing.tolist(), [708.0])
+
+    def test_a_layer_without_a_value_in_the_roi_is_a_gap(self) -> None:
+        stack = od_stack("holed")
+        stack.data_array.values[16, :, :8] = np.nan
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.display = self.window.stack_display_windows[item_id]
+        self.activate(item_id)
+        window = self.open()
+        self.draw_roi(QRectF(0.5, 0.5, 4.0, 6.0))
+        window.btn_from_roi.click()
+        self.assertIn("has no value at 708 eV: left out of the fit.", window.lbl_status.text())
+        reference = window.references()[0]
+        self.assertEqual(np.flatnonzero(np.isnan(reference.at(E))).tolist(), [16])
+
     def test_maps_that_cannot_be_saved_are_said(self) -> None:
         window = self.open_with_references()
         failing = patch.object(

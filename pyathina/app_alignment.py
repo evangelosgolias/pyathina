@@ -24,9 +24,11 @@ from pyathina.drift import (
     NOT_SAVED,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
     add_to_saved_drift,
+    applied_in_own_rows,
     chunk_with_saved_drift,
     copy_in_decimals,
     corrections_in_own_rows,
+    corrections_to_apply,
     implausible_limit_text,
     implausible_shifts,
     layers_text,
@@ -67,6 +69,7 @@ from pyathina.processing import (
     drift_by_phase_correlation,
     drift_measured,
     drift_uncertain,
+    nearest_pixel_corrections,
     normalize_alignment_roi,
     suggest_alignment_rois,
     translation_transform_from_shift,
@@ -1010,13 +1013,15 @@ class AlignmentMixin:
         moved_by = np.zeros((result.n_images, 2))
         for layer, shift_yx in shifts.items():
             moved_by[layer] = shift_yx
+        transforms = np.stack([translation_transform_from_shift(shift) for shift in moved_by])
         not_saved = self._add_to_saved_drift(
             item,
             result,
             moved_by,
-            np.stack([translation_transform_from_shift(shift) for shift in moved_by]),
+            transforms,
             [WARP_MODEL_TRANSLATION] * result.n_images,
             {"method": operation},
+            applied=None if order else nearest_pixel_corrections(moved_by, transforms)[1],
         )
         details = dict(details)
         details["subpixel_correction"] = not whole_pixels
@@ -1105,17 +1110,20 @@ class AlignmentMixin:
             return None
         return saved_drift_in(item.stack.data_array.attrs, item.stack.data.shape)
 
-    def _add_to_saved_drift(self, item: ExperimentItem, result: ImageStack, *correction, stays: int | None = None) -> str:
+    def _add_to_saved_drift(
+        self, item: ExperimentItem, result: ImageStack, *correction, applied=None, stays: int | None = None
+    ) -> str:
         """The images of ``item`` were moved by hand or as others were, to
         ``result``: the ``correction`` (shifts, matrices, models, details) goes
-        after its saved ones, with Save drift metadata ticked. ``stays``: a
-        chunk that was not moved. Returns what to say where none are saved."""
+        after its saved ones, with Save drift metadata ticked (``applied``: see
+        :func:`store_saved_drift`). ``stays``: a chunk that was not moved.
+        Returns what to say where none are saved."""
         moved = None
         if item.is_4d:
             moved = set(range(item.full_stack.n_chunks) if item.all_chunks else [item.current_chunk]) - {stays}
         attrs = dict(result.data_array.attrs)
         wanted = self.processing.chk_save_drift_metadata.isChecked()
-        saved = add_to_saved_drift(attrs, result.data.shape[-3:], *correction, moved=moved, wanted=wanted)
+        saved = add_to_saved_drift(attrs, result.data.shape[-3:], *correction, applied=applied, moved=moved, wanted=wanted)
         result.data_array.attrs = attrs
         return "" if saved or not wanted else f" {NOT_SAVED}."
 
@@ -1228,9 +1236,14 @@ class AlignmentMixin:
                 "and image dimensions as the active target.",
             )
             return
+        whole_pixels = self.processing.whole_pixels_enabled()
+        ranks = saved_drift_ranks(metadata, transforms, models)
+        angles = self._moved_angles_note(target.full_stack)
+        order = 0 if angles else Preferences.load(self.settings).interpolation_order
+        measured = transforms
+        shifts, transforms = corrections_to_apply(metadata, measured, shifts, ranks, order, whole_pixels or bool(angles))
         # Whole pixels: each saved shift rounded, values copied (order 0);
         # corrections that turn, scale or skew a layer cannot be applied so.
-        whole_pixels = self.processing.whole_pixels_enabled()
         if whole_pixels:
             try:
                 whole_shifts = whole_pixel_shifts_from_transforms(transforms)
@@ -1238,9 +1251,6 @@ class AlignmentMixin:
                 QMessageBox.warning(self, "Apply saved drift corrections", str(exc))
                 return
 
-        ranks = saved_drift_ranks(metadata, transforms, models)
-        angles = self._moved_angles_note(target.full_stack)
-        order = 0 if angles else Preferences.load(self.settings).interpolation_order
         measured_on = source.stack
 
         def corrected(stack: ImageStack) -> ImageStack:
@@ -1269,16 +1279,20 @@ class AlignmentMixin:
         applied_models = [WARP_MODEL_TRANSLATION] * len(applied_transforms) if whole_pixels else models
         turned = turned_axes(result, measured_on)
         own_shifts, own_transforms = corrections_in_own_rows(result, measured_on, applied_transforms)
+        own = corrections_in_own_rows(result, measured_on, applied_transforms if whole_pixels else measured)
+        moved_by = None if whole_pixels else applied_in_own_rows(
+            result, measured_on, applied_transforms, ranks, order, bool(angles)
+        )
         if turned:  # in the rows and columns of the stack that was moved
             applied_shifts, applied_transforms = own_shifts, own_transforms
         # Its own saved corrections from now on, after those it had.
         not_saved = self._add_to_saved_drift(
             target,
             result,
-            own_shifts,
-            own_transforms,
+            *own,
             applied_models,
             {"method": "shift" if whole_pixels else str(metadata.get("method", ""))},
+            applied=moved_by,
             stays=done,
         )
         self._record_image_operation(
@@ -1968,6 +1982,7 @@ class AlignmentMixin:
                 if chunk is not None and changed_meanwhile:  # kept as a stack of its own
                     attrs, chunk = dict(without_drift_of_others(attrs, chunk)), None
                 wanted = self.processing.chk_save_drift_metadata.isChecked()
+                by_nearest = details.get("interpolation_order") == 0
                 if not store_saved_drift(
                     attrs,
                     base_stack.data.shape,
@@ -1979,6 +1994,7 @@ class AlignmentMixin:
                         "reference_mode": str(details.get("reference_mode", "")),
                         "reference_index": int(details.get("reference_index", 0)),
                     },
+                    applied=nearest_pixel_corrections(shifts, transforms)[1] if by_nearest else None,
                     chunk=chunk,
                     wanted=wanted,
                 ) and wanted:

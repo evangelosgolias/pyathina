@@ -488,7 +488,7 @@ class ReferenceFitWindow(QMainWindow):
         """The energies chosen, or None for all of them (an energy that
         the boxes show rounded counts as in the range)."""
         energies = self.stack_energies()
-        low, high = sorted((float(self.spin_low.value()), float(self.spin_high.value())))
+        low, high = self._ends_shown()
         slack = ENERGY_SLACK * 10.0 ** (ENERGY_DECIMALS - self.spin_low.decimals())
         low, high = low - slack, high + slack
         if energies is None or not np.any(np.isfinite(energies)):
@@ -496,6 +496,10 @@ class ReferenceFitWindow(QMainWindow):
         if low <= float(np.nanmin(energies)) and high >= float(np.nanmax(energies)):
             return None
         return (low, high)
+
+    def _ends_shown(self) -> tuple[float, float]:
+        low, high = sorted((float(self.spin_low.value()), float(self.spin_high.value())))
+        return low, high
 
     def folder_name(self) -> str:
         item = self.target_item()
@@ -524,11 +528,13 @@ class ReferenceFitWindow(QMainWindow):
         return [row.reference(stack_units) for row in used]
 
     def fit_options(self) -> dict:
+        span = self.energy_range()
         return {
             "nonnegative": self.chk_nonnegative.isChecked(),
             "offset": self.chk_offset.isChecked(),
             "errors": self.chk_errors.isChecked(),
-            "energy_range": self.energy_range(),
+            "energy_range": span,
+            "energies_chosen": None if span is None else self._ends_shown(),
         }
 
     def _unique_name(self, name: str) -> str:
@@ -567,8 +573,8 @@ class ReferenceFitWindow(QMainWindow):
         cleaned = sf.Reference(str(name) or "reference", energies, values, kind="od")
         row = ReferenceRow(
             name=self._unique_name(name),
-            energies=cleaned.energies,
-            values=cleaned.values,
+            energies=cleaned.points()[0],
+            values=cleaned.points()[1],
             kind=kind,
             density=max(0.0, float(density or 0.0)),
             shift=float(shift or 0.0),
@@ -744,10 +750,14 @@ class ReferenceFitWindow(QMainWindow):
                         f"{Path(path).stem}: energies taken in {units}; in "
                         f"{self.stack_units()} they miss the stack's."
                     )
+                problems.append(self._missing_text(added[-1]))
             except ValueError as exc:
                 problems.append(str(exc))
-        self.show_status(" ".join(problems))
+        self.show_status(" ".join(filter(None, problems)))
         return added
+
+    def _missing_text(self, row: ReferenceRow) -> str:
+        return sf.Reference(row.name, row.energies, row.values).missing_text(row.units)
 
     def _file_units(self, energies) -> str | None:
         """eV or keV when a file's energies meet the stack's only in the
@@ -798,7 +808,7 @@ class ReferenceFitWindow(QMainWindow):
         except ValueError as exc:
             self.show_status(f"The ROI on {item.name} has no spectrum: {exc}")
             return None
-        self.show_status("")
+        self.show_status(self._missing_text(row))
         return row
 
     def _droppable(self, ids: list[str]) -> list[str]:
@@ -810,9 +820,10 @@ class ReferenceFitWindow(QMainWindow):
         for item_id in ids:
             try:
                 added.append(self.add_dataset(item_id))
+                problems.append(self._missing_text(added[-1]))
             except ValueError as exc:
                 problems.append(str(exc))
-        self.show_status(" ".join(problems))
+        self.show_status(" ".join(filter(None, problems)))
         return added
 
     def add_dataset(self, item_id: str) -> ReferenceRow:
@@ -858,8 +869,7 @@ class ReferenceFitWindow(QMainWindow):
         for reference in rows:
             self.add_reference(
                 reference.name,
-                reference.energies,
-                reference.values,
+                *reference.points(),
                 kind=reference.kind,
                 density=float(reference.density or 0.0),
                 shift=reference.shift,
@@ -871,7 +881,9 @@ class ReferenceFitWindow(QMainWindow):
             self.chk_nonnegative.setChecked(bool(record.get("nonnegative", True)))
             self.chk_offset.setChecked(bool(record.get("offset", False)))
             self.chk_errors.setChecked(bool(record.get("errors", False)))
-        span = record.get("energy_range")
+        span = record.get("energies_chosen", record.get("energy_range"))
+        if span is None:
+            self.use_all_energies(refresh=False)
         if isinstance(span, (list, tuple)) and len(span) == 2:
             with signals_blocked(self.spin_low), signals_blocked(self.spin_high), suppress(ValueError):
                 low, high = in_stack_units(span, record.get("z_units"), self.stack_units(), "The fit")

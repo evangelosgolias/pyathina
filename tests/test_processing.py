@@ -855,7 +855,7 @@ class GapsInDriftCorrectionTests(unittest.TestCase):
 
     def test_a_moved_layer_keeps_its_gap_local(self) -> None:
         image = self._image()
-        for order, fractional, whole in ((0, 1, 1), (1, 4, 1), (3, 16, 9)):
+        for order, fractional, whole in ((0, 1, 1), (1, 4, 1), (3, 16, 1)):
             with self.subTest(order=order):
                 self.assertEqual(int(np.isnan(apply_shift(image, (1.5, -2.5), order=order)).sum()), fractional)
                 self.assertEqual(int(np.isnan(apply_shift(image, (2.0, 3.0), order=order)).sum()), whole)
@@ -876,6 +876,30 @@ class GapsInDriftCorrectionTests(unittest.TestCase):
                 apply_shift(full, (1.5, -2.5), order=order),
                 nd_shift(full, (1.5, -2.5), order=order, mode="nearest", prefilter=order > 1),
             )
+
+    def test_whole_pixels_are_copied_whatever_the_type(self) -> None:
+        for kind in ("u1", "i2", "i8", "u8", "f4", "f8", "c8", "c16"):
+            image = (np.random.default_rng(1).normal(size=(6, 7)) * 50).astype(kind)
+            if image.dtype.kind in "fc":
+                image[2, 3], image[4, 1] = np.nan, np.inf
+            for dy, dx in ((0, 0), (1, 0), (-2, 3), (0, -1), (50, -50)):
+                rows, columns = (np.clip(np.arange(size) - by, 0, size - 1) for size, by in zip(image.shape, (dy, dx)))
+                wanted = image[rows][:, columns]
+                moved = [apply_shift(image, (dy, dx), order=order) for order in range(6)]
+                matrix = translation_transform_from_shift((dy, dx))
+                for result in (*moved, apply_warp(image, matrix), apply_warp(image, matrix[:2], order=0)):
+                    self.assertEqual(result.dtype, image.dtype)
+                    self.assertFalse(np.shares_memory(result, image))
+                    np.testing.assert_array_equal(result, wanted, f"{kind} {dy} {dx}")
+
+    def test_a_gap_adds_nothing_to_a_weak_pixel_beside_it(self) -> None:
+        # Filled from the bright pixel, the gap counted with a weight of 1e-10.
+        image = np.full((5, 6), 0.001)
+        image[2, 2], image[1:4, 1] = np.nan, 1e9
+        for by in (1 - 1e-10, 1 + 1e-10):
+            moved = apply_shift(image, (0.0, by), order=1)
+            self.assertEqual(np.argwhere(np.isnan(moved)).tolist(), [[2, 3]])
+            np.testing.assert_allclose(moved[2, 4], 0.001, rtol=1e-8)
 
     def test_a_warped_layer_keeps_its_gap_local(self) -> None:
         # Apply saved drift corrections: a gap grew by a pixel up and to the
