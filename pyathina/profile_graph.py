@@ -813,11 +813,11 @@ class ProfileGraphMixin(OwnTitle):
         ]
         said = [why for curve in shown if (why := self._errors_not_drawn(curve))]
         if len(placed) == 1:
-            said.append(f"{placed[0][0]} is drawn {placed[0][1]}; cursors and exports give its data.")
+            said.append(f"{placed[0][0]} is drawn {placed[0][1]}; cursors on it and exports give its data, Measure the axes.")
         elif placed:
             names = ", ".join(name for name, _text in placed[:3])
             more = f" and {len(placed) - 3} more" if len(placed) > 3 else ""
-            said.append(f"{names}{more} are drawn moved or multiplied; cursors and exports give their data.")
+            said.append(f"{names}{more} are drawn moved or multiplied; cursors on them and exports give their data, Measure the axes.")
         note.setText(" ".join(said))
         note.setVisible(bool(said))
 

@@ -381,12 +381,12 @@ class DrawnTests(CurvesCase):
         window = self.saved()
         self.assertFalse(window.place_note.isVisible())
         styled(window, "dropped:0", place=CurvePlace(y_multiplier=10.0, y_offset=0.2))
-        self.assertEqual(window.place_note.text(), "Co_plus is drawn ×10, moved up by 0.2; cursors and exports give its data.")
+        self.assertEqual(window.place_note.text(), "Co_plus is drawn ×10, moved up by 0.2; cursors on it and exports give its data, Measure the axes.")
         self.assertTrue(window.place_note.isVisible())
         styled(window, "main", place=CurvePlace(x_offset=-1.0))
-        self.assertEqual(window.place_note.text(), "Fe_plus, Co_plus are drawn moved or multiplied; cursors and exports give their data.")
+        self.assertEqual(window.place_note.text(), "Fe_plus, Co_plus are drawn moved or multiplied; cursors on them and exports give their data, Measure the axes.")
         window.show_curves(["dropped:0"], False)
-        self.assertEqual(window.place_note.text(), "Fe_plus is drawn moved left by 1; cursors and exports give its data.")
+        self.assertEqual(window.place_note.text(), "Fe_plus is drawn moved left by 1; cursors on it and exports give its data, Measure the axes.")
         window.graph_look.turn_x(True)
         self.assertIn("moved right by 1", window.place_note.text())
         styled(window, "main", place=AS_IT_IS)
@@ -422,6 +422,16 @@ class NumbersTests(CurvesCase):
         self.assertTrue(any(np.isclose(value, ENERGY[number]) for value in numbers), numbers)
         self.assertTrue(any(np.isclose(value, FE[number]) for value in numbers), numbers)
         self.assertFalse(any(np.isclose(value, 3.0 * FE[number] + 0.7) for value in numbers))
+
+    def test_measure_reads_the_axes_and_the_line_says_so(self) -> None:
+        """Its two crosshairs stand on no curve."""
+        window = self.saved()
+        window.btn_measure.click()
+        before = window.measurement_label.text()
+        styled(window, "main", place=CurvePlace(y_multiplier=10.0))
+        window._redraw_measurement()
+        self.assertEqual(window.measurement_label.text(), before)
+        self.assertTrue(window.place_note.text().endswith("Measure the axes."))
 
     def test_a_region_over_the_peak_is_that_of_its_data(self) -> None:
         results = []

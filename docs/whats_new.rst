@@ -14,7 +14,7 @@ Next release
   curves of a graph, changes several at once, and has markers alone, sticks, bars, opacity, **Fill to zero**, offset and multiplier
   (:ref:`curves-window`).
 * New: **hold the mouse on a curve** and it goes with the mouse; with Option (Alt) it gets higher or lower. The data stay as they are, and so
-  do all numbers that you read, fit or export. A line under the graph says that a curve is moved (:ref:`move-a-curve`).
+  do the numbers of cursors on the curve, fits and exports. A line under the graph says that a curve is moved (:ref:`move-a-curve`).
 * New: a **right axis**: right-click a curve > **Move to Right Axis** (:ref:`right-axis`).
 * New: **error bars** in % of the value, as its square root, constant or from datasets, also as a shading (:ref:`error-bars`).
 * The **right-click menus** of graphs and images are short and depend on what is under the mouse. pyqtgraph's entries are gone: log axes, grid and

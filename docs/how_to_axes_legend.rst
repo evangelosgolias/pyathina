@@ -174,9 +174,9 @@ Hold the mouse still on a curve for about half a second, and the curve goes with
 * **Esc** puts the curve back while you drag, **⌘Z** after that. Right-click the curve > **Remove Offset** does so at any time.
 * On a log axis the drag changes the multiplier: the curve keeps its shape.
 
-**Your data stay as they are.** Cursors on the curve, fits, **Measure**, copied values and exported numbers are those of the data, not
-of the place where the curve is drawn. While a curve is moved or multiplied, a line under the graph says so. A free cursor reads the
-axes.
+**Your data stay as they are.** Cursors on the curve, fits, copied values and exported numbers are those of the data, not of the place
+where the curve is drawn. Free cursors and **Measure** read the axes: of a curve drawn ×10 they give a height ten times too large.
+While a curve is moved or multiplied, a line under the graph says so.
 
 .. _right-axis:
 
