@@ -297,6 +297,7 @@ class DefaultButtonTests(MainWindowTestCase):
         self.addCleanup(dispose, graph)
         return {
             "AxisDialog": ((graph.graph_look,), {}),
+            "TextDialog": ((graph.graph_look,), {}),
             "ImageCalculationDialog": (tuple(items), {}),
             "ArrowMapDialog": (("s", [("a", "s")], [("a", "s")], ArrowMapSettings(angle_item_id="a")), {}),
             "ChoiceDialog": (("Partition", "Of", (("Every layer", True), ("Only the layer shown", True))), {}),

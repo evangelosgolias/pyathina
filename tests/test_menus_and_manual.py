@@ -59,7 +59,7 @@ ORDERED = {
     "Analysis > Magnetism": "XMC(L)D | Interactive XMC(L)D… | Split Stack | Random Sample | Combinations | Pair Labels | - | XMCD Sum Rules… | "
                             "Inspect Moment Maps | - | Fit XMLD Map… | Inspect XMLD Fit | Magnetization Map… | - | Domains ▸",
     "Analysis > Magnetism > Domains": "Segment Domains… | Domain Polar Plot… | Angle Histogram | Arrow Map…",
-    "Graph": "Plot Y vs X… | - | Axes… | Legend | - | Contrast Panel | Display Settings ▸ | - | Info Cursor | Drawing Tools | Measure Distances | - | "
+    "Graph": "Plot Y vs X… | - | Axes… | Text… | Legend | - | Contrast Panel | Display Settings ▸ | - | Info Cursor | Drawing Tools | Measure Distances | - | "
              "Linked View | Overlay | Slice Viewer | - | New Figure | Figures ▸ | - | Duplicate Graph | Save Graph… | Saved Graphs ▸",
     "Graph > Display Settings": "Save View | Apply View | - | Get Settings | Set Settings | - | Square Image",
     "Window": "Close Window | Minimize | Zoom | Window Title… | - | Spaces | Background Tasks | - | "
