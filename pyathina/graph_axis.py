@@ -19,7 +19,7 @@ from PyQt6.QtGui import QFont, QFontInfo, QFontMetricsF
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.formatting import number_texts
-from pyathina.graph_text import typed_html
+from pyathina.graph_text import css, pieces_html, runs, styled_font, taken_style, without
 from pyathina.plot_defaults import GRID_ALPHA
 
 if TYPE_CHECKING:
@@ -29,11 +29,12 @@ MOST_TICKS = 1000  # more are not drawn
 TICK = 9  # pixels
 ROOM = 20  # pixels beside the plot for the number at the end of an axis
 SIDES = {"grid": "Grid lines", "inside": "Inside", "outside": "Outside", "none": "No ticks"}
-KEYS = ("title", "from", "to", "reverse", "step", "minor", "ticks", "labels", "decimals", "size")
+KEYS = ("title", "from", "to", "reverse", "step", "minor", "ticks", "labels", "decimals")  # of the Axis dialog
+STYLES = ("title_style", "numbers_style")  # of the Text window (pyathina.graph_text)
 # What is written at an axis, as the noLabel 0, 1 and 2 of Igor's ModifyGraph.
 LABELS = {"both": "Numbers and title", "title": "Title only", "none": "None"}
 # What can be the same for all axes: a title and a range belong to one.
-FOR_ALL = ("minor", "ticks", "labels", "decimals", "size")
+FOR_ALL = ("minor", "ticks", "labels", "decimals")
 GRAPH_AXES = ("bottom", "left")  # x and y, as pyqtgraph numbers them
 
 
@@ -41,6 +42,8 @@ def taken(key: str, value):
     """What was typed for ``key``, or read from a file; None where it is none."""
     if key == "title":
         return value if isinstance(value, str) and value.strip() else None
+    if key in STYLES:
+        return taken_style(value) or None
     if key in ("ticks", "labels"):
         return value if isinstance(value, str) and value in (SIDES if key == "ticks" else LABELS) else None
     if key == "reverse":
@@ -49,11 +52,21 @@ def taken(key: str, value):
         return None
     if value and not 1e-100 <= abs(value) <= 1e100:  # (also nan)
         return None  # pyqtgraph cannot draw such an axis
-    if key == "size":
-        return float(value) if 4 <= value <= 72 else None
     if key in ("minor", "decimals"):
         return int(value) if value == int(value) and 0 <= value <= (50 if key == "decimals" else MOST_TICKS) else None
     return float(value) if key != "step" or value > 0 else None
+
+
+def own_of(kept: dict) -> dict:
+    """What a file keeps of an axis. athina 1.82.0 and before wrote one
+    "size", of the title and the numbers."""
+    kept = {**dict.fromkeys(STYLES, {"size": kept.get("size")}), **kept}
+    return {key: value for key in (*KEYS, *STYLES) if (value := taken(key, kept.get(key))) is not None}
+
+
+def sized(style: dict) -> bool:
+    """Whether letters in this style can be larger than the usual ones."""
+    return not style.keys().isdisjoint(("size", "font"))
 
 
 def low_to_high(own: dict, turned: bool, on_image: bool) -> dict:
@@ -124,6 +137,7 @@ class LookAxis(pg.AxisItem):
     _step_drawn = 0.0
     width_is_the_least = False  # a fixed width: longer numbers get more
     drawn: tuple = ([], [])  # the places of its ticks, and (place, text) of its numbers
+    one_size = False  # Export graphics gives all its text one size
 
     def __init__(self, *args, **kwargs) -> None:
         self.own: dict = {}
@@ -155,22 +169,32 @@ class LookAxis(pg.AxisItem):
         if self.look is not None and self.scale != before:
             self.look.forget(self)
 
+    def textPen(self):  # noqa: N802 (pyqtgraph API)
+        color = self.own.get("numbers_style", {}).get("color")
+        return pg.mkPen(color) if color else super().textPen()
+
     def labelString(self) -> str:  # noqa: N802 (pyqtgraph API)
-        parts = ("labelText", "labelUnits", "labelUnitPrefix", "autoSIPrefixScale")
-        kept, title = {part: getattr(self, part) for part in parts}, self.own.get("title")
-        if title:
+        parts = ("labelText", "labelUnits", "labelUnitPrefix", "autoSIPrefixScale", "labelStyle")
+        kept, title = {part: getattr(self, part) for part in parts}, runs(self.own.get("title", ""))
+        style = dict(self.own.get("title_style", {}))
+        if self.one_size:
+            title = without(title, "size")
+            style.pop("size", None)
+        if "title" in self.own:
             self.labelText, self.labelUnits = "\0", ""
         if self.labels != "both":  # a factor is that of the numbers
             self.labelUnitPrefix, self.autoSIPrefixScale = "", 1.0
+        self.labelStyle = {**self.labelStyle, **css(style)}
         try:
-            html = super().labelString().replace("\0", typed_html(title or ""))
+            return super().labelString().replace("\0", pieces_html(title))
         finally:
             for part, value in kept.items():
                 setattr(self, part, value)
-        if "size" not in self.own:
-            return html
-        # (The size of the numbers: Export graphics sets another for both.)
-        return f"<span style='font-size: {self.style['tickFont'].pointSizeF():g}pt'>{html}</span>"
+
+    @property
+    def large_title(self) -> bool:
+        """Whether its title can be higher than the usual one."""
+        return sized(self.own.get("title_style", {})) or any(sized(style) for _piece, _level, style in runs(self.own.get("title", "")))
 
     def _updateLabel(self) -> None:  # noqa: N802 (pyqtgraph API)
         super()._updateLabel()
@@ -182,7 +206,7 @@ class LookAxis(pg.AxisItem):
         further out: a large one stood on the numbers, and one without numbers
         on the axis."""
         alone = 3.0 if self.labels == "title" else 0.0
-        if "size" not in self.own or not self.label.isVisible():
+        if not self.label.isVisible() or not self.large_title:
             return alone
         return alone + max(0.0, 0.2 * self.label.boundingRect().height() - 5.0)
 
@@ -214,11 +238,12 @@ class LookAxis(pg.AxisItem):
     @property
     def room(self) -> int:
         """Pixels beside the plot for the number at its end."""
-        return round(ROOM * max(1.0, self.own.get("size", 0.0) / usual_size()))
+        return round(ROOM * max(1.0, self.own.get("numbers_style", {}).get("size", 0.0) / usual_size()))
 
     def typed_numbers(self) -> bool:
         """Whether it may have a number at its very end, which has no room there."""
-        return self.labels == "both" and any(key not in ("title", "reverse", "labels") for key in self.own)
+        others = self.own.keys() - {"title", "reverse", "labels", *STYLES}
+        return self.labels == "both" and (bool(others) or sized(self.own.get("numbers_style", {})))
 
     @property
     def typed_steps(self) -> bool:
@@ -249,13 +274,12 @@ class LookAxis(pg.AxisItem):
         if self.level:  # (2 is pyqtgraph's: 700 ran into the 0 of the left axis)
             style["tickTextOffset"] = 5 if self.typed_numbers() else 2
         style["showValues"] = self.labels == "both"
-        size, before = self.own.get("size"), self.style["tickFont"]
-        if size != (before and before.pointSizeF()):
-            font = None if size is None else QFont(QApplication.font())
-            if font is not None:
-                font.setPointSizeF(size)
+        letters = {key: value for key, value in self.own.get("numbers_style", {}).items() if key != "color"}
+        font = styled_font(QFont(QApplication.font()), letters) if letters else None
+        another = font != self.style["tickFont"]
+        if another:
             self.setTickFont(font)
-        if size != (before and before.pointSizeF()) or not self.own:
+        if another or not self.own:
             self.textWidth, self.textHeight = 30, 18  # as pyqtgraph starts: they only grow
         self.setStyle(**style)
         self.setGrid(self._grid_asked)

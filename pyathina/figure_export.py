@@ -171,7 +171,9 @@ def _axis_items(viewer, histogram: bool) -> list:
     return [axis for axis in axes if axis.isVisible()]
 
 
-def _set_axis_font(axis, tick_font, label_font: QFont) -> None:
+def _set_axis_font(axis, tick_font, label_font: QFont, *, one_size: bool = False) -> None:
+    """``one_size``: also of a title that has a size of its own in the window."""
+    axis.one_size = one_size
     axis.setStyle(tickFont=tick_font)
     axis.label.setFont(label_font)
     axis._updateLabel()
@@ -252,9 +254,10 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
             _thicken_axis_lines(axis)
         if settings.font_pt > 0.0:
             for axis, *_state in axes:
-                font = QFont(axis.label.font())
-                font.setPointSizeF(float(settings.font_pt))
-                _set_axis_font(axis, font, font)
+                fonts = QFont(axis.style["tickFont"] or axis.label.font()), QFont(axis.label.font())
+                for font in fonts:
+                    font.setPointSizeF(float(settings.font_pt))
+                _set_axis_font(axis, *fonts, one_size=True)
         area = figure_area(viewer)
         vb.setAspectLocked(False)
         vb.setRange(rect=area, padding=0.0, update=True, disableAutoRange=True)

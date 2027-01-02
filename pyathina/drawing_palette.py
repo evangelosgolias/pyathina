@@ -33,7 +33,7 @@ from pyathina.drawing import (
     DrawingLayer,
     normalize_style,
 )
-from pyathina.graph_text import TYPE_LIKE
+from pyathina.graph_text import TYPE_LIKE, WAYS, font_families
 from pyathina.icons import set_icon
 from pyathina.plain_text import plain_label
 from pyathina.shortcut_cheatsheet import native_shortcut_text
@@ -54,7 +54,7 @@ _ICON = 18
 _TOOL_SIZE = 30
 
 
-def _swatch_icon(color: str | None, size: int = 14) -> QIcon:
+def swatch_icon(color: str | None, size: int = 14) -> QIcon:
     pixmap = QPixmap(size * 2, size * 2)
     pixmap.setDevicePixelRatio(2)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -91,6 +91,39 @@ def _dash_icon(dash: str, width: int = 34, height: int = 12) -> QIcon:
     painter.drawLine(2, height // 2, width - 2, height // 2)
     painter.end()
     return QIcon(pixmap)
+
+
+def font_box(usual: str) -> QComboBox:
+    """The fonts of this computer, after the ``usual`` one (None)."""
+    box = QComboBox()
+    box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    box.addItem(usual, None)
+    for family in sorted(font_families().values(), key=str.casefold):
+        box.addItem(family, family)
+    return box
+
+
+def show_font(box: QComboBox, family: str | None) -> None:
+    if family and box.findData(family) < 0:  # of another computer
+        box.addItem(family, family)
+    box.setCurrentIndex(box.findData(family) if family else 0)
+
+
+def way_buttons() -> dict[str, QPushButton]:
+    """B, I, U and S, each looking as what it does."""
+    buttons = {}
+    for letter, way in WAYS.items():
+        button = buttons[way] = QPushButton(letter.upper())
+        button.setCheckable(True)
+        set_button_role(button, "toggle", padding="2px 0px", bold=way == "bold")
+        button.setFixedWidth(26)
+        font = button.font()
+        font.setItalic(way == "italic")
+        font.setUnderline(way == "underline")
+        font.setStrikeOut(way == "strikethrough")
+        button.setFont(font)
+        button.setToolTip(way.capitalize())
+    return buttons
 
 
 def rule() -> QFrame:
@@ -211,13 +244,12 @@ class DrawingPalette(QWidget):
         self.spin_font.valueChanged.connect(
             lambda value: self._apply({"font_size": float(value)})
         )
-        self.btn_bold = QPushButton("B")
-        self.btn_bold.setCheckable(True)
-        set_button_role(self.btn_bold, "toggle", padding="2px 8px", bold=True)
-        self.btn_bold.setToolTip("Bold text")
-        self.btn_bold.toggled.connect(
-            lambda checked: self._apply({"bold": bool(checked)})
-        )
+        self.cmb_font = font_box("Usual font")
+        self.cmb_font.setToolTip("Font of the text")
+        self.cmb_font.activated.connect(lambda _index: self._apply({"font": self.cmb_font.currentData()}))
+        self.btn_ways = way_buttons()
+        for way, button in self.btn_ways.items():
+            button.toggled.connect(lambda on, way=way: self._apply({way: on}))
 
         self.pin_group = QButtonGroup(self)
         self.pin_group.setExclusive(True)
@@ -345,14 +377,16 @@ class DrawingPalette(QWidget):
         text_row = QHBoxLayout()
         text_row.setSpacing(4)
         text_row.addWidget(self.spin_font, stretch=1)
-        text_row.addWidget(self.btn_bold)
-        grid.addLayout(text_row, 4, 1)
-        grid.addWidget(QLabel("Pin to"), 5, 0)
+        for button in self.btn_ways.values():
+            text_row.addWidget(button)
+        grid.addWidget(self.cmb_font, 4, 1)
+        grid.addLayout(text_row, 5, 0, 1, 2)
+        grid.addWidget(QLabel("Pin to"), 6, 0)
         pins = QHBoxLayout()
         pins.setSpacing(0)
         pins.addWidget(self.btn_pin_image)
         pins.addWidget(self.btn_pin_window)
-        grid.addLayout(pins, 5, 1)
+        grid.addLayout(pins, 6, 1)
         layout.addLayout(grid)
         layout.addWidget(rule())
         arrange = QGridLayout()
@@ -456,8 +490,8 @@ class DrawingPalette(QWidget):
             *self.tool_buttons.values(),
             self.btn_line_color, self.spin_width, self.cmb_dash,
             self.chk_fill, self.btn_fill_color, self.spin_opacity,
-            self.btn_head_start, self.btn_head_end, self.spin_font,
-            self.btn_bold, self.btn_pin_image, self.btn_pin_window,
+            self.btn_head_start, self.btn_head_end, self.cmb_font, self.spin_font,
+            *self.btn_ways.values(), self.btn_pin_image, self.btn_pin_window,
             self.btn_front, self.btn_back, self.btn_duplicate,
             self.btn_delete, self.btn_undo, self.btn_redo,
             self.btn_add_scale_bar, self.btn_add_color_wheel,
@@ -552,14 +586,14 @@ class DrawingPalette(QWidget):
         )
         if color.isValid():
             self._line_color = color.name()
-            self.btn_line_color.setIcon(_swatch_icon(self._line_color))
+            self.btn_line_color.setIcon(swatch_icon(self._line_color))
             self._apply({"line_color": self._line_color})
 
     def _pick_fill_color(self) -> None:
         color = QColorDialog.getColor(QColor(self._fill_color), self, "Fill color")
         if color.isValid():
             self._fill_color = color.name()
-            self.btn_fill_color.setIcon(_swatch_icon(self._fill_color))
+            self.btn_fill_color.setIcon(swatch_icon(self._fill_color))
             if not self.chk_fill.isChecked():
                 self.chk_fill.setChecked(True)  # applies the colour
             else:
@@ -587,7 +621,7 @@ class DrawingPalette(QWidget):
         self._updating = True
         try:
             self._line_color = style["line_color"]
-            self.btn_line_color.setIcon(_swatch_icon(self._line_color))
+            self.btn_line_color.setIcon(swatch_icon(self._line_color))
             self.spin_width.setValue(float(style["line_width"]))
             index = self.cmb_dash.findData(style["dash"])
             self.cmb_dash.setCurrentIndex(max(0, index))
@@ -595,12 +629,14 @@ class DrawingPalette(QWidget):
             if filled:
                 self._fill_color = style["fill_color"]
             self.chk_fill.setChecked(filled)
-            self.btn_fill_color.setIcon(_swatch_icon(self._fill_color))
+            self.btn_fill_color.setIcon(swatch_icon(self._fill_color))
             self.spin_opacity.setValue(int(round(style["fill_opacity"] * 100)))
             self.btn_head_start.setChecked(bool(style["arrow_start"]))
             self.btn_head_end.setChecked(bool(style["arrow_end"]))
             self.spin_font.setValue(int(round(style["font_size"])))
-            self.btn_bold.setChecked(bool(style["bold"]))
+            show_font(self.cmb_font, style["font"])
+            for way, button in self.btn_ways.items():
+                button.setChecked(style[way])
             pin = self.layer.pin if self.layer is not None else "image"
             if self.layer is not None:
                 pins = {r["pin"] for r in self.layer.selected_records()}
@@ -655,7 +691,7 @@ class DrawingPalette(QWidget):
         )
         for widget in (self.lbl_heads, self.btn_head_start, self.btn_head_end):
             widget.setEnabled(lines)
-        for widget in (self.lbl_text, self.spin_font, self.btn_bold):
+        for widget in (self.lbl_text, self.cmb_font, self.spin_font, *self.btn_ways.values()):
             widget.setEnabled(texts)
         self.cmb_dash.setEnabled(dashes)
         self.chk_fill.setEnabled(fills)

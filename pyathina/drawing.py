@@ -25,7 +25,7 @@ A record::
         "pin": "image" | "window",
         "points": [[x, y], …],   # text: its top-left corner
         "text": "…",             # text only; codes as in pyathina.graph_text
-        "style": {…},            # see DEFAULT_STYLE
+        "style": {…},            # see DEFAULT_STYLE; what is not in it is as there
     }
 
 The scale bar and the color wheel are keys to the image. A scale bar adds
@@ -120,7 +120,7 @@ from pyathina.color_wheel import (
 )
 from pyathina.direction_maps import degrees_text, wheel_turn_fields
 from pyathina.formatting import in_units, plain_number
-from pyathina.graph_text import paint_runs, runs, runs_width
+from pyathina.graph_text import WAYS, paint_runs, runs, runs_width, styled_font, without
 from pyathina.measurement_marks import (
     MARK_COLORS,
     MARK_KINDS,
@@ -183,7 +183,8 @@ DEFAULT_STYLE: dict = {
     "arrow_start": False,
     "arrow_end": False,
     "font_size": 16.0,  # pixels on screen
-    "bold": False,
+    "font": None,  # None: the usual one
+    **dict.fromkeys(WAYS.values(), False),  # bold, italic …
 }
 # A scale bar: line = the bar, fill = the box behind its label. A color
 # wheel: line = its rim.
@@ -286,8 +287,10 @@ def normalize_style(style, base: dict | None = None) -> dict:
     result["fill_opacity"] = _float_in(
         source.get("fill_opacity"), base["fill_opacity"], 0.0, 1.0
     )
-    for key in ("arrow_start", "arrow_end", "bold"):
+    for key in ("arrow_start", "arrow_end", *WAYS.values()):
         result[key] = bool(source.get(key, base[key]))
+    font = source.get("font", base["font"])
+    result["font"] = font if isinstance(font, str) and font.strip() else None
     result["font_size"] = _float_in(
         source.get("font_size"), base["font_size"], 6.0, 200.0
     )
@@ -921,19 +924,23 @@ def _arrow_head(tip: QPointF, tail: QPointF, width: float, pixel: float = 1.0) -
 def text_font(style: dict) -> QFont:
     font = QFont(QApplication.font())
     font.setPixelSize(max(1, int(round(float(style["font_size"])))))
-    font.setBold(bool(style["bold"]))
-    return font
+    return styled_font(font, {key: style[key] for key in ("font", *WAYS.values()) if style[key]})
 
 
-def _written(text: str) -> tuple[list, str | None]:
-    """The lines of a typed text, each in pieces on the line, raised or
-    lowered (graph_text.runs), and the text itself where none is."""
-    lines = [runs(line) for line in str(text).split("\n")]
+def _written(text: str) -> tuple[list[list], str | None]:
+    """The lines of a typed text, each in pieces (graph_text.runs), and the
+    text itself where all of it is on the line and in one style."""
+    lines: list[list] = [[]]
+    for piece, *how in runs(text):
+        first, *others = piece.split("\n")
+        lines[-1].append((first, *how))
+        lines += [[(other, *how)] for other in others]
+    lines = [[one for one in line if one[0]] for line in lines]
     if not any(lines):  # nothing in its braces: as typed, or nobody finds it
         return lines, str(text)
-    if any(level for line in lines for _piece, level in line):
+    if any(level or style for line in lines for _piece, level, style in line):
         return lines, None
-    return lines, "\n".join("".join(piece for piece, _level in line) for line in lines)
+    return lines, "\n".join("".join(piece for piece, _level, _style in line) for line in lines)
 
 
 @dataclass(frozen=True)
@@ -943,7 +950,7 @@ class FigureLook:
     are in the window, but none thinner than the page allows. All in the page's
     own units, of which the drawing's view box is so many wide."""
 
-    font: QFont  # of all text; a bold one stays bold
+    font: QFont  # of all text; what is bold, italic … stays so
     pixel: float  # how many units one pixel of the window is
     small: float  # the size of a small letter, of the text
     least_line: float
@@ -1055,9 +1062,7 @@ class DrawingItem(pg.GraphicsObject):
         figure = self.layer.figure
         if figure is None:
             return text_font(self.style)
-        font = QFont(figure.font)
-        font.setBold(bool(self.style["bold"]))
-        return font
+        return styled_font(figure.font, {way: True for way in WAYS.values() if self.style[way]})
 
     def relayout(self) -> None:
         """Recompute the drawing after the view or the record changed."""
@@ -1111,17 +1116,28 @@ class DrawingItem(pg.GraphicsObject):
         figure = self.layer.figure
         return SMALL if figure is None else figure.small
 
+    def _lines(self) -> tuple[list[list], str | None]:
+        """:func:`_written`; a page has one font and size for all text."""
+        lines, plain = _written(self.record.get("text", ""))
+        return lines if self.layer.figure is None else [without(line, "font", "size") for line in lines], plain
+
+    @staticmethod
+    def _heights(line: list, font: QFont) -> tuple[float, float]:
+        """Of a line: from its top to its base line, and to the next line."""
+        fonts = [QFontMetricsF(font), *(QFontMetricsF(styled_font(font, style)) for _piece, _level, style in line if style)]
+        above = max(one.ascent() for one in fonts)
+        return above, above + max(one.lineSpacing() - one.ascent() for one in fonts)
+
     def _text_box(self, font: QFont, padding: float) -> QRectF:
         """The text in ``font`` from its point to the right and down."""
-        metrics = QFontMetricsF(font)
-        lines, plain = _written(self.record.get("text", ""))
+        lines, plain = self._lines()
         if plain is not None:
-            size = metrics.boundingRect(
+            size = QFontMetricsF(font).boundingRect(
                 QRectF(0.0, 0.0, 100000.0, 100000.0), int(_text_flags()), plain
             ).size()
         else:
-            widest = max(runs_width(line, metrics, self._small()) for line in lines)
-            size = QSizeF(widest, len(lines) * metrics.lineSpacing())
+            widest = max(runs_width(line, font, self._small()) for line in lines)
+            size = QSizeF(widest, sum(self._heights(line, font)[1] for line in lines))
         return QRectF(
             self._points[0],
             QPointF(
@@ -1572,15 +1588,15 @@ class DrawingItem(pg.GraphicsObject):
         painter.setPen(QColor(style["line_color"]))
         padding = self._beside_text(_TEXT_PADDING)
         inside = self._text_rect.adjusted(padding, padding, -padding, -padding)
-        lines, plain = _written(self.record.get("text", ""))
+        lines, plain = self._lines()
         if plain is not None:
             painter.drawText(inside, int(_text_flags()), plain)
             return
-        metrics = QFontMetricsF(self._font())
-        y = inside.top() + metrics.ascent()
+        font, y = self._font(), inside.top()
         for line in lines:
-            paint_runs(painter, inside.left(), y, line, metrics, self._small())
-            y += metrics.lineSpacing()
+            above, step = self._heights(line, font)
+            paint_runs(painter, inside.left(), y + above, line, font, self._small())
+            y += step
 
     def _paint_scale_bar(self, painter: QPainter) -> None:
         style = self.style

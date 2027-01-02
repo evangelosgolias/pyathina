@@ -100,8 +100,9 @@ def type_for(look, axis: str, **typed) -> None:
 def dress(window: SavedProfileWindow) -> None:
     """As the example of the page says."""
     look = window.graph_look
-    type_for(look, "bottom", from_=700.0, to=730.0, step=10.0, minor=1, ticks="inside", size=15.0)
-    type_for(look, "left", title="Electron yield (counts)", from_=1500.0, to=4500.0, step=1000.0, minor=1, ticks="inside", size=15.0)
+    type_for(look, "bottom", from_=700.0, to=730.0, step=10.0, minor=1, ticks="inside")
+    type_for(look, "left", title="Electron yield (counts)", from_=1500.0, to=4500.0, step=1000.0, minor=1, ticks="inside")
+    look.put_styles({f"{axis} {part}": {"size": 15.0} for axis in look.axes for part in ("title", "numbers")})
     look.names = {"main": r"\sigma^{+}, upper domain", "lower": r"\sigma^{+}, lower domain"}
     look.legend_place = [0.95, 0.9]
     look.show_legend(look.rows)

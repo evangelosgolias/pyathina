@@ -276,6 +276,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Cmd("plot_y_vs_x", "Plot Y vs X…"),
         None,
         Cmd("graph_axes", "Axes…"),
+        Cmd("graph_text", "Text…"),
         Cmd("graph_legend", "Legend", checkable=True),
         None,
         Cmd("range_panel", "Contrast Panel"),

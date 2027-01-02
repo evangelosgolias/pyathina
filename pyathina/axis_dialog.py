@@ -31,8 +31,32 @@ ENDS = ("from", "to")
 ALL = "all"  # in place of the name of an axis
 NAMES = {
     "title": "Title", "from": "Range from", "to": "Range to", "step": "Ticks every",
-    "minor": "Minor ticks", "decimals": "Decimals", "size": "Text size",
+    "minor": "Minor ticks", "decimals": "Decimals",
 }
+
+
+def gray(box: QWidget, automatic: bool) -> None:
+    """What is automatic is gray."""
+    style = "automatic" if automatic else "set"
+    if box.property(STYLE_PROPERTY) != style:
+        set_themed_style(box, style)
+
+
+def row(*parts) -> QHBoxLayout:
+    """Boxes and words from the left."""
+    boxes = QHBoxLayout()
+    for part in parts:
+        boxes.addWidget(QLabel(part) if isinstance(part, str) else part)
+    boxes.addStretch(1)
+    return boxes
+
+
+def open_beside(dialog: QDialog, window: QWidget) -> None:
+    if not dialog.isVisible():
+        place_beside(dialog, window.window())
+        dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()
 
 
 class AxisDialog(QDialog):
@@ -106,7 +130,7 @@ class AxisDialog(QDialog):
         self.btn_default.setAutoDefault(False)
         self.btn_default.setToolTip(
             f"New {'images' if look.on_image else 'graphs of this kind'} begin with these ticks, minor ticks, labels, decimals"
-            f"{' and text sizes' if look.on_image else ', text sizes, frame and legend'}.\n"
+            f"{'' if look.on_image else ', frame, legend'} and style of the texts.\n"
             "Not with the title, the range, Reverse and “Ticks every”."
         )
         self.btn_close = QPushButton("Close")
@@ -118,15 +142,13 @@ class AxisDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.addRow("Axis", self.cmb_axis)
         form.addRow("Title", self.edits["title"])
-        form.addRow("Range", self._row("from", self.edits["from"], "to", self.edits["to"], self.units[0]))
+        form.addRow("Range", row("from", self.edits["from"], "to", self.edits["to"], self.units[0]))
         form.addRow("", self.chk_reverse)
-        form.addRow("Ticks every", self._row(self.edits["step"], self.units[1]))
-        form.addRow("Minor ticks", self._row(self.edits["minor"], "between two"))
+        form.addRow("Ticks every", row(self.edits["step"], self.units[1]))
+        form.addRow("Minor ticks", row(self.edits["minor"], "between two"))
         form.addRow("Ticks point", self.cmb_ticks)
         form.addRow("Labels", self.cmb_labels)
-        form.addRow("Decimals", self._row(self.edits["decimals"]))
-        if "size" in self.edits:
-            form.addRow("Text size", self._row(self.edits["size"], "pt"))
+        form.addRow("Decimals", row(self.edits["decimals"]))
         if not self.look.on_image:
             form.addRow("", self.chk_frame)
         return form
@@ -141,14 +163,6 @@ class AxisDialog(QDialog):
         buttons.addWidget(self.btn_close)
         return buttons
 
-    @staticmethod
-    def _row(*parts) -> QHBoxLayout:
-        row = QHBoxLayout()
-        for part in parts:
-            row.addWidget(QLabel(part) if isinstance(part, str) else part)
-        row.addStretch(1)
-        return row
-
     @property
     def axis(self) -> str:
         return self.cmb_axis.currentData()
@@ -159,11 +173,7 @@ class AxisDialog(QDialog):
 
     def open_for(self, name: str) -> None:
         self.show_axis(name)
-        if not self.isVisible():
-            place_beside(self, self.look.window.window())
-            self.show()
-        self.raise_()
-        self.activateWindow()
+        open_beside(self, self.look.window)
 
     def _look_changed(self, *_args) -> None:
         """Another axis, or a look that changed by itself."""
@@ -219,12 +229,12 @@ class AxisDialog(QDialog):
             if edit.text() != text:
                 edit.setText(text)
                 edit.setCursorPosition(0)
-            self._gray(edit, key not in typed)
+            gray(edit, key not in typed)
         for label in self.units:
             label.setText("" if every else self.look.unit(self.axis))
         with signals_blocked(self.chk_reverse):
             self.chk_reverse.setChecked(typed.get("reverse", now.get("reverse", False)))
-        self._gray(self.chk_reverse, "reverse" not in typed)
+        gray(self.chk_reverse, "reverse" not in typed)
         for key, box in (("ticks", self.cmb_ticks), ("labels", self.cmb_labels)):
             value = typed.get(key, now.get(key, ""))
             box.setCurrentIndex(box.findData(value))
@@ -232,18 +242,12 @@ class AxisDialog(QDialog):
                 # As athina draws them on an image, short, is none of the
                 # entries. (Without any text Qt chooses the first entry.)
                 box.setPlaceholderText(SIDES.get(value, " "))
-            self._gray(box, key not in typed)
+            gray(box, key not in typed)
         self.hint.setText(
             "An empty box: the axes differ." if every else f"Gray: automatic. {'White' if is_dark() else 'Black'}: set by you."
         )
         with signals_blocked(self.chk_frame):
             self.chk_frame.setChecked(self.look.framed())
-
-    @staticmethod
-    def _gray(box: QWidget, automatic: bool) -> None:
-        style = "automatic" if automatic else "set"
-        if box.property(STYLE_PROPERTY) != style:
-            set_themed_style(box, style)
 
     def _set(self, key: str, value) -> None:
         self._typing = True  # (it is not what changed by itself)
@@ -260,7 +264,7 @@ class AxisDialog(QDialog):
 
     def _typed(self, key: str, text: str) -> None:
         self._edited = key
-        self._gray(self.edits[key], False)
+        gray(self.edits[key], False)
         if key in ENDS and not self._ends:
             self._ends = {end: self.look.typed(self.axis).get(end) for end in ENDS}
             self._was_reversed = self.chk_reverse.isChecked()

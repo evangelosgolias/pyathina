@@ -250,13 +250,16 @@ def _with_curves_here(record: dict, here: Callable[[str], bool]) -> tuple[dict |
     if first:
         look = record.get("graph_look")
         look = look if isinstance(look, dict) else {}
-        typed, placed = look.get("names"), look.get("legend_order")
+        placed = look.get("legend_order")
         before = ["main", *added_curve_keys(ids[1:])]
         now = ["main", *added_curve_keys([ids[number] for number in order[1:]])]
         keys = {before[number]: key for key, number in zip(now, order)}
-        names = {key: typed[old] for old, key in keys.items() if old in typed} if isinstance(typed, dict) else {}
+        named = {
+            part: {key: typed[old] for old, key in keys.items() if old in typed}
+            for part in ("names", "name_styles") if isinstance(typed := look.get(part), dict)
+        }
         placed = [keys[old] for old in map(str, placed) if old in keys] if isinstance(placed, (list, tuple)) else []
-        record |= {"item_id": ids[first], "graph_look": {**look, "names": names, "legend_order": placed}}
+        record |= {"item_id": ids[first], "graph_look": {**look, **named, "legend_order": placed}}
         record.pop("curve_view", None)  # which part of the first one's complex values
     return record, list(gone.values())
 

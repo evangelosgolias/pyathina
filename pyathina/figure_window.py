@@ -568,7 +568,7 @@ class PanelAxes(QObject):
 
     changed = pyqtSignal()
     kind = None  # no new graph begins like it
-    keys = tuple(key for key in KEYS if key != "size")  # the page has one size of text
+    keys = KEYS
 
     def __init__(self, figure: FigureWindow, key: str) -> None:
         super().__init__(figure)
@@ -673,7 +673,7 @@ class PanelAxes(QObject):
 
     def automatic(self, name: str) -> None:
         def change() -> None:
-            for key in KEYS:  # (the size too: large numbers typed in the window take room there)
+            for key in KEYS:
                 self._set(name, key, None)
             self._set_frame(False)
 

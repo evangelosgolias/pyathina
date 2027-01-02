@@ -42,7 +42,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.drawing_palette import _swatch_icon, rule
+from pyathina.drawing_palette import rule, swatch_icon
 from pyathina.formatting import parse_finite, same_unit
 from pyathina.info_cursor import (
     CURSOR_COLOR,
@@ -960,7 +960,7 @@ class StripCursors(QObject):
                 action = add(
                     colors, name, now == color, lambda color=color, letter=letter: self._choose(letter, color)
                 )
-                action.setIcon(_swatch_icon(color))
+                action.setIcon(swatch_icon(color))
                 action.setIconVisibleInMenu(True)
                 group.addAction(action)
             group.addAction(

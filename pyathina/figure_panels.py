@@ -27,7 +27,6 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
-    QFontDatabase,
     QFontMetricsF,
     QImage,
     QPainter,
@@ -45,7 +44,7 @@ from pyathina.drawing import KIND_STYLES, MARK_KINDS, DrawingLayer, FigureLook, 
 from pyathina.figure_page import Panel
 from pyathina.formatting import MOST_DECIMALS, digits_after_the_first, in_units, no_unit, number_texts, power_of_ten
 from pyathina.graph_axis import LookAxis, shown_now
-from pyathina.graph_text import LOWER, RAISE, paint_runs, runs, runs_width
+from pyathina.graph_text import LOWER, RAISE, Piece, font_families, paint_runs, runs, runs_width, typed_plain, without
 from pyathina.journals import Journal
 from pyathina.profile_style import LINE_STYLE_QT, ProfileCurveStyle
 
@@ -69,12 +68,7 @@ FAR = 1000.0  # how far beyond the plot a line goes on in a file
 @lru_cache(maxsize=1)
 def font_family() -> str:
     """The font of all figures here."""
-    families = {family.casefold(): family for family in QFontDatabase.families()}
-    for name in FONTS:
-        for known, family in families.items():
-            if known == name.casefold() or known.startswith(f"{name.casefold()} ["):
-                return family
-    return QFont().defaultFamily()
+    return next((family for name in FONTS if (family := font_families().get(name.casefold()))), QFont().defaultFamily())
 
 
 @lru_cache(maxsize=4)
@@ -94,57 +88,59 @@ def metrics(bold: bool = False) -> QFontMetricsF:
 
 _RAISED = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789−+"))
 _LOWERED = dict(zip("₀₁₂₃₄₅₆₇₈₉₋₊", "0123456789−+"))
-_LEVELS = {"\ue000": 1, "\ue001": -1}  # before a letter: it is raised, lowered
+Words = str | tuple[Piece, ...]  # as the data have them, or typed
 
 
-def _marked(text: str) -> str:
-    """A typed text with a mark before each small letter, so that it can be
-    cut into lines anywhere."""
-    marks = {level: mark for mark, level in _LEVELS.items()}
-    return "".join(marks[level] + sign if level else sign for piece, level in runs(text) for sign in piece)
+def _styled(text: Words, style: dict) -> tuple[Piece, ...]:
+    """A text in a style of the window. The page has one font and size."""
+    return without(((piece, level, {**style, **own}) for piece, level, own in _pieces(text)), "font", "size")
 
 
-def _word(panel: Panel, key: str, real: str | None, *, typed: bool = False) -> str | None:
+def _word(panel: Panel, key: str, real: str | None, style: dict, *, typed: bool = False) -> tuple[Piece, ...] | None:
     """A title or a name as it is painted. ``real``: as the data have it, or
-    as it was typed in the window (``typed``)."""
+    as it was typed in the window (``typed``), and its ``style`` there."""
     if key in panel.words:
-        return _marked(panel.words[key])
-    return _marked(real) if typed and real else real
+        real, typed = panel.words[key], True
+    return None if real is None else _styled(_own_digits(runs(real)) if typed else real, style)
+
+
+def _own_digits(pieces: Iterable[Piece]) -> tuple[Piece, ...]:
+    """The ready small digits of Unicode are half as high as others, and no font
+    has them all: here they are the font's own digits, smaller."""
+    found: list[list] = []
+    for piece, level, style in pieces:
+        for sign in piece:
+            how = [level or (1 if sign in _RAISED else -1 if sign in _LOWERED else 0), style]
+            sign = _RAISED.get(sign) or _LOWERED.get(sign) or sign
+            if found and found[-1][1:] == how:
+                found[-1][0] += sign
+            else:
+                found.append([sign, *how])
+    return tuple((piece, level, style) for piece, level, style in found)
 
 
 @lru_cache(maxsize=2000)
-def _pieces(text: str) -> tuple[tuple[str, int], ...]:
-    """A text in pieces on the line (0), raised (1) or lowered (-1). The ready
-    small digits of Unicode are half as high as others, and no font has them
-    all: here they are the font's own digits, smaller."""
-    pieces: list[list] = []
-    marked = 0
-    for sign in text:
-        if sign in _LEVELS:
-            marked = _LEVELS[sign]
-            continue
-        level, marked = marked or (1 if sign in _RAISED else -1 if sign in _LOWERED else 0), 0
-        sign = _RAISED.get(sign) or _LOWERED.get(sign) or sign
-        if pieces and pieces[-1][1] == level:
-            pieces[-1][0] += sign
-        else:
-            pieces.append([sign, level])
-    return tuple((piece, level) for piece, level in pieces)
+def _pieces_of(text: str) -> tuple[Piece, ...]:
+    return _own_digits([(text, 0, {})])
 
 
-def text_width(text: str, bold: bool = False) -> float:
-    return runs_width(_pieces(text), metrics(bold), SMALL)
+def _pieces(text: Words) -> tuple[Piece, ...]:
+    return _pieces_of(text) if isinstance(text, str) else text
 
 
-def _drop(text: str) -> float:
+def text_width(text: Words, bold: bool = False) -> float:
+    return runs_width(_pieces(text), page_font(bold), SMALL)
+
+
+def _drop(text: Words) -> float:
     """How far a subscript in ``text`` reaches below the other letters."""
-    lowered = any(level < 0 for _piece, level in _pieces(text))
+    lowered = any(level < 0 for _piece, level, _style in _pieces(text))
     return LOWER * metrics().capHeight() - (1.0 - SMALL) * metrics().descent() if lowered else 0.0
 
 
-def _rise(text: str) -> float:
+def _rise(text: Words) -> float:
     """How far an exponent in ``text`` reaches above the other digits."""
-    raised = any(level > 0 for _piece, level in _pieces(text))
+    raised = any(level > 0 for _piece, level, _style in _pieces(text))
     return (RAISE + SMALL - 1.0) * metrics().capHeight() if raised else 0.0
 
 
@@ -217,7 +213,7 @@ class Painted:
         """``shape`` at each of the points."""
         self.steps.append(("symbols", shape, x, y, opaque))
 
-    def text(self, x: float, y: float, text: str, *, align: float = 0.0, angle: float = 0.0, bold: bool = False,
+    def text(self, x: float, y: float, text: Words, *, align: float = 0.0, angle: float = 0.0, bold: bool = False,
              color: QColor = BLACK) -> None:  # fmt: skip
         """A line of text on the base line ``y``; ``align``: 0, 0.5 or 1 for
         its left end, middle or right end at ``x``. Turned by ``angle``
@@ -231,7 +227,7 @@ class Painted:
             self.translate(QPointF(x, y))
             self.rotate(float(angle))
             x = y = 0.0
-        paint_runs(self, x - align * text_width(text, bold), y, _pieces(text), metrics(bold), SMALL)
+        paint_runs(self, x - align * text_width(text, bold), y, _pieces(text), page_font(bold), SMALL)
         self.restore()
 
     def line(self, x0: float, y0: float, x1: float, y1: float, width: float, color: QColor = BLACK) -> None:
@@ -521,7 +517,7 @@ class Axis:
         return numbers[:1]
 
 
-def _extent(text: str, upright: bool) -> float:
+def _extent(text: Words, upright: bool) -> float:
     """How much of the axis a number takes."""
     return metrics().capHeight() if upright else text_width(text)
 
@@ -545,7 +541,7 @@ class Side:
 
     key: str  # "left", "bottom", "top" or "bar" (a color bar, at the right)
     axis: Axis
-    words: str | None
+    words: tuple[Piece, ...] | None
     out: float = 0.0
     tick: float = -TICK
 
@@ -565,18 +561,19 @@ def _look_at_title(panel: Panel, key: str, drawn: Drawn, now: str) -> None:
     drawn.notes.append(f"{title} {typed}, and " + (f"the data say “{now}” now" if now else "nothing says what the data are now"))
 
 
-def _wrapped(text: str, room: float) -> list[str]:
+def _wrapped(text: Words, room: float) -> list[tuple[Piece, ...]]:
     """A title in one line, or in two where that is too long."""
-    if text_width(text) <= room or " " not in text.strip():
-        return [text]
-    words = text.split(" ")
-    return min(
-        ([" ".join(words[:n]), " ".join(words[n:])] for n in range(1, len(words))),
-        key=lambda lines: max(map(text_width, lines)),
+    pieces = _pieces(text)
+    if text_width(pieces) <= room or " " not in "".join(piece for piece, *_how in pieces).strip():
+        return [pieces]
+    halves = (
+        [(*pieces[:n], (piece[:at], *how)), ((piece[at + 1 :], *how), *pieces[n + 1 :])]
+        for n, (piece, *how) in enumerate(pieces) for at, sign in enumerate(piece) if sign == " "
     )
+    return min(halves, key=lambda lines: max(map(text_width, lines)))
 
 
-def _line_step(lines: list[str]) -> float:
+def _line_step(lines: list[tuple[Piece, ...]]) -> float:
     """From one line of a title to the next, clear of small letters."""
     return 1.12 * TEXT + max((_drop(one) + _rise(next_one) for one, next_one in zip(lines, lines[1:])), default=0.0)
 
@@ -592,8 +589,8 @@ def put_axes(drawn: Drawn, sides: Sequence[Side], sizes: Sizes) -> None:
     for side in sides:
         length = lengths[side.upright]
         marks, numbers = side.axis.ticks(length, upright=side.upright)
-        if side.axis.labels != "both":
-            numbers = []
+        style = side.axis.own.get("numbers_style", {})
+        numbers = [(place, _styled(text, style)) for place, text in numbers] if side.axis.labels == "both" else []
         widest = max((text_width(text) for _place, text in numbers), default=0.0)
         depth = side.out + max(0.0, side.tick)
         if numbers:
@@ -624,10 +621,12 @@ def put_axes(drawn: Drawn, sides: Sequence[Side], sizes: Sizes) -> None:
         if side.axis.labels == "none":
             continue
         if not words and factor:
-            words = ""  # the power of ten is said in any case
-        elif words == "":
+            words = ()  # the power of ten is said in any case
+        elif words == ():
             continue
-        text = "name?" if words is None else " ".join(one for one in (words, factor) if one)
+        text = _pieces("name?") if words is None else _styled(
+            (*words, *_pieces(" " if words and factor else ""), *_pieces(factor)), side.axis.own.get("title_style", {})
+        )
         # Below the upright axis of a graph, and left of its lower one, there
         # is room already: a title too long goes on there.
         slack = room["bottom"] if side.upright else room["left"]
@@ -732,7 +731,7 @@ def length_text(length: float, unit: str) -> str:
 def _texts_of(item) -> list[tuple[str, QRectF]]:
     """The words that a drawn object writes, and where."""
     if item.kind == "text":
-        return [(str(item.record.get("text", "")), QRectF(item._text_rect))]
+        return [(typed_plain(item.record.get("text", "")), QRectF(item._text_rect))]
     if item.kind == "scalebar":
         return [("the scale bar", item.outline_rect())]
     if item.kind in MARK_KINDS:
@@ -758,8 +757,8 @@ def _on_each_other(items, whole: QRectF) -> list[str]:
     return notes
 
 
-def _shortened(text: str) -> str:
-    text = " ".join("".join(piece for piece, _level in _pieces(text)).split())
+def _shortened(text: Words) -> str:
+    text = " ".join("".join(piece for piece, _level, _style in _pieces(text)).split())
     return f"“{text if len(text) < 24 else text[:23] + '…'}”"
 
 
@@ -774,7 +773,7 @@ class _ColorKey:
     wheel: float  # across, in the window's pixels
     place: tuple[float, float]  # 0 to 1 of the free room beside it
 
-    def laid(self, width: float, height: float, pixel: float) -> tuple[QRectF, float, list[str]]:
+    def laid(self, width: float, height: float, pixel: float) -> tuple[QRectF, float, list[tuple[Piece, ...]]]:
         """Its box on an image of this size, the wheel's size and the lines of
         its name."""
         side = max(2.2 * TEXT, self.wheel * pixel)
@@ -784,7 +783,7 @@ class _ColorKey:
         high = side + 0.7 * TEXT + 1.12 * TEXT * len(lines)
         return QRectF(self.place[0] * max(0.0, width - wide), self.place[1] * max(0.0, height - high), wide, high), side, lines
 
-    def paint(self, painted: Painted, box: QRectF, side: float, lines: list[str], sizes: Sizes) -> None:
+    def paint(self, painted: Painted, box: QRectF, side: float, lines: list[tuple[Piece, ...]], sizes: Sizes) -> None:
         painted.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painted.setPen(QPen(Qt.PenStyle.NoPen))
         painted.setBrush(QBrush(QColor(255, 255, 255, 215)))
@@ -841,7 +840,7 @@ def _look_at(item, whole: QRectF, drawn: Drawn) -> None:
             longer = item._bar_rect().width() > whole.width()
             drawn.notes.append("its scale bar is longer than the image" if longer else "its scale bar is not wholly on the image")
     elif item.kind == "text" and item._text_rect.intersects(whole) and not slack.contains(item._text_rect):
-        drawn.notes.append(f"{_shortened(str(item.record.get('text', '')))} has no room on it")
+        drawn.notes.append(f"{_shortened(typed_plain(item.record.get('text', '')))} has no room on it")
 
 
 class _Wheels(DrawingLayer):
@@ -1041,11 +1040,11 @@ class ImagePanel(_WithAxes):
                 if panel.words.get(key) and panel.typed_after.get(key, self.moves) != self.moves:
                     drawn.notes.append("its axis title was typed before the image was turned or flipped")
                 _look_at_title(panel, key, drawn, self.real[key])
-                sides.append(Side(key, axis, _word(panel, key, axis.words, typed="title" in axis.own), tick=axis.tick))
+                sides.append(Side(key, axis, _word(panel, key, axis.words, {}, typed="title" in axis.own), tick=axis.tick))
         if choices.color_bar:
             drawn.said["bar"] = self.quantity
             _look_at_title(panel, "bar", drawn, drawn.said["bar"])
-            words = _word(panel, "bar", self.quantity or None)
+            words = _word(panel, "bar", self.quantity or None, {})
             low, high = self.levels
             sides.append(Side("bar", Axis(high, low), words, out=BAR_GAP + BAR_WIDE, tick=BAR_TICK))
         return sides
@@ -1201,6 +1200,7 @@ class Curve:
     dashed: bool = False  # the imaginary part of complex values
     typed: bool = False  # its name was typed in the window
     place: int = 0  # in the legend
+    name_style: dict = field(default_factory=dict)  # as in the window
 
 
 def _color(name: str, opacity: float) -> QColor:
@@ -1219,6 +1219,7 @@ class GraphPanel(_WithAxes):
         self, curves: Sequence[Curve], view, axes: dict[str, pg.AxisItem], words: dict[str, str | None], *,
         frame: bool = False, legend: bool | None = None, legend_place: Sequence[float] | None = None,
         drawing: Sequence[dict] = (), plot: Sequence[float] | None = None, title: str = "",
+        title_style: dict | None = None,
     ) -> None:
         """``view``: the graph's view box; ``axes``: its "left" and "bottom"
         axis, with what was typed for them; ``words``: what the data say an
@@ -1226,7 +1227,7 @@ class GraphPanel(_WithAxes):
         knows); ``frame``, ``legend`` (None: nobody chose), ``legend_place``:
         as in the window; ``drawing``: what is drawn over it, and ``plot`` the
         size of the window's plot in its pixels; ``title``: the one typed above
-        it (the name of its dataset, which a window shows, is none for a page)."""
+        it (the name of its dataset, which a window shows, is none for a page), in its ``title_style``."""
         self.curves = [curve for curve in curves if len(curve.x)]
         (x0, x1), (y0, y1) = view.viewRange()
         x_ends, y_ends = (x0, x1), (y1, y0)
@@ -1246,7 +1247,7 @@ class GraphPanel(_WithAxes):
         for key, turned in zip(("bottom", "left"), self._inverted):
             before = getattr(axes[key], "turned_before", None)
             self.turned[key] = turned, turned if before is None else before
-        self.title = title
+        self.title, self._title_style = title, title_style or {}
         self.frame, self._legend, self._legend_place = frame, legend, legend_place
         self._log_axes = tuple(bool(axes[key].logMode) for key in ("bottom", "left"))
         self.notes: list[str] = []
@@ -1264,7 +1265,7 @@ class GraphPanel(_WithAxes):
         for key, axis in self.axes.items():
             drawn.said[key] = axis.words or ""
             _look_at_title(panel, key, drawn, self.real[key])
-            words = _word(panel, key, axis.words, typed="title" in axis.own)
+            words = _word(panel, key, axis.words, {}, typed="title" in axis.own)
             if words is None and axis.labels != "none":
                 drawn.notes.append("an axis has no name: double-click “name?”")
             sides.append(Side(key, axis, words, tick=axis.tick))
@@ -1278,7 +1279,7 @@ class GraphPanel(_WithAxes):
 
     def _put_title(self, drawn: Drawn, panel: Panel) -> None:
         drawn.said["title"] = self.title
-        text = _word(panel, "title", self.title, typed=True)
+        text = _word(panel, "title", self.title, self._title_style, typed=True)
         if not text:
             return
         lines = _wrapped(text, drawn.width)
@@ -1377,7 +1378,7 @@ class GraphPanel(_WithAxes):
 
     # .............................................................. the legend
     def _put_legend(self, drawn: Drawn, panel: Panel, points, sizes: Sizes) -> None:
-        names = [_word(panel, curve.key, curve.name, typed=curve.typed) for curve in self.curves]
+        names = [_word(panel, curve.key, curve.name, curve.name_style, typed=curve.typed) for curve in self.curves]
         rows = sorted(((curve, name) for curve, name in zip(self.curves, names) if name), key=lambda row: row[0].place)
         for curve in self.curves:
             drawn.said[curve.key] = curve.name

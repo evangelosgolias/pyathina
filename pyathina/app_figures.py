@@ -911,6 +911,7 @@ class FiguresMixin:
                 style = ProfileCurveStyle.from_dict(window.profile_curve_style_state(target))
                 curves.append(Curve(
                     key, name, np.array(x, dtype=float), np.array(y, dtype=float), style, dashed, own in typed.names, typed.place_of(own),
+                    typed.style_of(f"name {own}"),
                 ))
 
         name = typed.names.get("main", item.name)
@@ -950,7 +951,7 @@ class FiguresMixin:
             frame=panel.axes.get("frame", typed.framed()) is True,
             legend=typed.legend_shown, legend_place=typed.legend_place,
             drawing=typed.drawing.records(), plot=_size_of(panel.look.get("plot")),
-            title=(typed.title or "") if typed.title_shown else "",
+            title=(typed.title or "") if typed.title_shown else "", title_style=typed.title_style,
         )
 
     # ........................................................... Show Window

@@ -1,6 +1,6 @@
 """How a graph of curves is drawn: the titles, ranges, ticks and numbers of its
-axes, a frame, the names in its legend, as the user typed them, and what is drawn
-over it with the drawing tools (:mod:`pyathina.drawing`).
+axes, a frame, the names in its legend, as the user typed them, the style of its
+texts, and what is drawn over it with the drawing tools (:mod:`pyathina.drawing`).
 
 Only the look: the real titles, units and names of the curves stay what they are
 (:mod:`pyathina.graph_axis`). A panel of a figure takes the look of its window
@@ -10,22 +10,26 @@ The axes beside an image have the same, without frame and legend
 
 Double-click the numbers of an axis for the Axis dialog (:mod:`pyathina.axis_dialog`),
 a title or a name in the legend to type over it (:mod:`pyathina.graph_text` has the
-codes for small letters and signs); the legend can be dragged. When an axis comes to
+codes for small letters, signs and styles); the legend can be dragged. Right-click >
+Text… sets the font, size and color of each text (:mod:`pyathina.text_dialog`). When an axis comes to
 show something else (a scale, another unit, a Plot Option), what was typed for it is
 forgotten.
 
 :meth:`GraphLook.state` is what an experiment keeps of it::
 
-    {"typed": {"bottom": {"title", "from", "to", "reverse", "step", "minor", "ticks", "labels", "decimals", "size", "of"}},
-     "frame": True, "title": "…", "title_shown": False, "names": {curve: name}, "legend_order": [curve, …],
+    {"typed": {"bottom": {"title", "from", "to", "reverse", "step", "minor", "ticks", "labels", "decimals",
+                          "title_style", "numbers_style", "of"}},
+     "frame": True, "title": "…", "title_style": {…}, "title_shown": False, "names": {curve: name},
+     "legend_style": {…}, "name_styles": {curve: {…}}, "legend_order": [curve, …],
      "legend_shown": True, "legend": [x, y], "drawing": [record, …]}
 
 with only what was typed or chosen; ``of`` is what the axis showed, and for an
 axis that shows something else the look is not taken back. ``from`` of a graph is
 the end that is seen first; ``reverse`` of a graph is True where the axis runs from
 high to low, and of an image where it runs the other way than athina draws it.
+The style of a name goes before that of the legend, which a new name begins with.
 Save default keeps the same in the settings, for each kind of graph, without
-titles, ranges, reverse, steps, names and drawing. What is drawn stays at its
+titles, ranges, reverse, steps, names, their own styles and drawing. What is drawn stays at its
 numbers when an axis comes to show something else.
 
 The graphs of the tools (Peak fitting, Sum rules and others) have a look of no
@@ -50,19 +54,22 @@ from pyathina.graph_axis import (
     FOR_ALL,
     GRAPH_AXES,
     KEYS,
+    STYLES,
     LookAxis,
     low_to_high,
+    own_of,
     shown_now,
     taken,
     typed_range,
     usual_size,
     usual_title,
 )
-from pyathina.graph_text import typed_html, typed_plain
+from pyathina.graph_text import styled_html, taken_style, typed_html, typed_plain
 from pyathina.info_cursor import label_parts, log_axes, to_view
 from pyathina.plain_text import html_text
 from pyathina.plot_options import boxes, modes_on
 from pyathina.settings import app_settings
+from pyathina.text_dialog import TextDialog
 from pyathina.theme import tokens
 from pyathina.ui_features import say_in_window
 
@@ -164,6 +171,9 @@ class AxesLook(QObject):
             axis.look = self
         self._default: dict = {}  # what an axis begins with
         self.dialog: AxisDialog | None = None
+        self.text_dialog: TextDialog | None = None
+        self._clicked = QPointF()  # where in the scene, for the right-click menu
+        plot.scene().sigMouseClicked.connect(self._note_click)
         self.editor: _TypeOver | None = None
 
     def is_drawing(self) -> bool:
@@ -205,6 +215,13 @@ class AxesLook(QObject):
         action.triggered.connect(lambda _checked=False: clicked())
         menu.aboutToShow.connect(lambda: update(action))
         menu.insertAction(before, action)
+
+    def _note_click(self, event) -> None:
+        self._clicked = event.scenePos()
+
+    def _add_dialogs_to_menu(self) -> None:
+        self.add_to_menu("Axis…", self.open_dialog)
+        self.add_to_menu("Text…", lambda: self.open_text_dialog(self.text_at(self._clicked)))
 
     # ............................................................ the axes
     def there(self) -> bool:
@@ -250,12 +267,14 @@ class AxesLook(QObject):
         marks, numbers = axis.places(length)
         return {
             **shown_now(self._seen(axis), axis.scale, axis.logMode, marks, numbers, length),
-            "title": self.usual(name), "ticks": axis.side(), "size": usual_size(), "reverse": self.turned(name)[0],
+            "title": self.usual(name), "ticks": axis.side(), "reverse": self.turned(name)[0],
             "labels": axis.labels,
         }
 
     def automatic(self, name: str) -> None:
-        self._put(name, {})
+        """All that the Axis dialog sets."""
+        own = self.axes[name].own
+        self._put(name, {key: own[key] for key in STYLES if key in own})
         self.changed.emit()
 
     def all_automatic(self) -> None:
@@ -348,10 +367,62 @@ class AxesLook(QObject):
         self.dialog.open_for(name or self.dialog.axis)
 
     def close_dialog(self) -> None:
-        dialog, self.dialog = self.dialog, None
-        if dialog is not None:
-            dialog.close()
-            dialog.deleteLater()
+        dialogs, self.dialog, self.text_dialog = (self.dialog, self.text_dialog), None, None
+        for dialog in dialogs:
+            if dialog is not None:
+                dialog.close()
+                dialog.deleteLater()
+
+    # ............................................................ its texts
+    def open_text_dialog(self, text: str = "") -> None:
+        """For one of :meth:`texts`, or the one it was open for."""
+        if self.text_dialog is None:
+            self.text_dialog = TextDialog(self)
+        self.text_dialog.open_for(text)
+
+    def texts(self) -> dict[str, str]:
+        """Its texts, by what the Text window calls them."""
+        return {
+            f"{name} {part}": f"{name.capitalize()} axis, {part}" for name in self.axes for part in ("title", "numbers")
+        }
+
+    def text_at(self, place: QPointF) -> str:
+        """The text at a place of the scene; empty: none."""
+        for name, axis in self.axes.items():
+            if axis.label.isVisible() and axis.label.sceneBoundingRect().contains(place):
+                return f"{name} title"
+            # (With grid lines its own rectangle has the whole plot.)
+            if axis.isVisible() and self.plot.mapRectToScene(axis.geometry()).contains(place):
+                return f"{name} numbers"
+        return ""
+
+    def style_of(self, text: str) -> dict:
+        """What was chosen for a text."""
+        name, _, part = text.partition(" ")
+        return self.axes[name].own.get(f"{part}_style", {})
+
+    def usual_style(self, text: str) -> dict:
+        """The size and color of a text for which none was chosen."""
+        axis, _, part = text.partition(" ")
+        axis = self.axes[axis]
+        color = axis.labelStyle.get("color") if part == "title" else pg.AxisItem.textPen(axis).color().name()
+        return {"size": usual_size(), "color": color}
+
+    def put_styles(self, styles: dict[str, dict]) -> None:
+        """Styles in place of those the texts have."""
+        for text, style in styles.items():
+            name, _, part = text.partition(" ")
+            self.set(name, f"{part}_style", style or None)
+
+    def words_of(self, text: str) -> tuple[str | None, str] | None:
+        """What was typed for a text, and what it says without that; None for
+        one that is not typed, as the numbers."""
+        name, _, part = text.partition(" ")
+        return (self.axes[name].own.get("title"), self.usual(name)) if part == "title" else None
+
+    def put_words(self, text: str, words: str | None) -> None:
+        """Words typed for a text; None: as usual."""
+        self.set(text.partition(" ")[0], "title", words)
 
     # ................................................... kept with the window
     def state(self, *, options: bool = False) -> dict:
@@ -373,7 +444,7 @@ class AxesLook(QObject):
                 if typed.keys() & {"from", "to", "reverse"}:
                     forgotten.append(name)
                 typed = {}
-            self._put(name, {key: value for key in KEYS if (value := taken(key, typed.get(key))) is not None})
+            self._put(name, own_of(typed))
         self.changed.emit()
         return forgotten
 
@@ -397,7 +468,7 @@ class AxesLook(QObject):
         default = self._style()
         typed = {
             self._kept_as(name): style for name, axis in self.axes.items()
-            if (style := {key: axis.own[key] for key in FOR_ALL if key in axis.own})
+            if (style := {key: axis.own[key] for key in (*FOR_ALL, *STYLES) if key in axis.own})
         }
         defaults = {kind: one for kind, one in _defaults().items() if kind != self.kind}
         if typed:
@@ -550,7 +621,7 @@ class GraphLook(AxesLook):
         self.add_to_menu("Title", self._title_ticked, lambda action: self._tick(action, self.has_title()))
         if legend is not None:
             self.add_to_menu("Legend", lambda: self.set_legend(not self.has_legend()), lambda action: self._tick(action, self.has_legend()))
-        self.add_to_menu("Axis…", self.open_dialog)
+        self._add_dialogs_to_menu()
         self.frame = _Frame(plot)
         for mode, box in boxes(plot).items():
             box.toggled.connect(lambda _on, mode=mode: self._option_toggled(mode))
@@ -638,7 +709,7 @@ class GraphLook(AxesLook):
         return view.yInverted() if number else view.xInverted()
 
     def automatic(self, name: str) -> None:
-        self._put(name, {})
+        super().automatic(name)
         self.set_frame(False)
 
     def all_automatic(self) -> None:
@@ -669,7 +740,7 @@ class GraphLook(AxesLook):
 
     def _make_room(self, x: int, y: int = 1) -> None:
         # (A title stands 5 pixels out: subscripts of a large one were cut there.)
-        below = 5 if "size" in self.axes["bottom"].own else 1
+        below = 5 if self.axes["bottom"].large_title else 1
         self.plot.layout.setContentsMargins(1, max(1, y // 2), x, below)
 
     def show_all(self, name: str) -> None:
@@ -816,8 +887,9 @@ class GraphLook(AxesLook):
         label = self.plot.titleLabel
         self._usual_title = label.text if label.isVisible() else None  # (HTML)
         self.title: str | None = None  # typed
+        self.title_style: dict = {}  # as the user chose it
         self.title_shown = True
-        self._title_style: dict = {}  # its size and color, where the window gives it others
+        self._title_of: dict = {}  # its size and color, where the window gives it others
         self._set_title = self.plot.setTitle
         self.plot.setTitle = self._title_of_window
         label.mouseClickEvent = self._title_clicked
@@ -832,7 +904,7 @@ class GraphLook(AxesLook):
 
     def _title_of_window(self, title: str | None = None, **style) -> None:
         self._usual_title = title
-        self._title_style |= style
+        self._title_of |= style
         self._show_title()
 
     def _show_title(self) -> None:
@@ -840,7 +912,12 @@ class GraphLook(AxesLook):
         if title is None or not self.title_shown:
             self._set_title(None)  # takes no room
         else:
-            self._set_title(title, **self._title_style)
+            self._set_title(styled_html(title, self.title_style), **self._title_of)
+            # (pyqtgraph gives every title 30 pixels.)
+            label = self.plot.titleLabel
+            height = max(30.0, label.itemRect().height())
+            label.setMaximumHeight(height)
+            self.plot.layout.setRowFixedHeight(0, height)
 
     def has_title(self) -> bool:
         return self.title_shown and bool(self._usual_title if self.title is None else self.title)
@@ -860,14 +937,19 @@ class GraphLook(AxesLook):
             self.edit_graph_title()  # there is none to bring back
 
     def _title_clicked(self, event) -> None:
-        if event.double() and event.button() == Qt.MouseButton.LeftButton and not self.is_drawing():
+        if event.button() == Qt.MouseButton.RightButton:
+            self.plot.vb.mouseClickEvent(event)
+        elif event.double() and event.button() == Qt.MouseButton.LeftButton and not self.is_drawing():
             event.accept()
             self.edit_graph_title()
         else:
             event.ignore()
 
+    def _usual_words(self) -> str:
+        return QTextDocumentFragment.fromHtml(self._usual_title or "").toPlainText()
+
     def edit_graph_title(self) -> None:
-        usual = QTextDocumentFragment.fromHtml(self._usual_title or "").toPlainText()
+        usual = self._usual_words()
 
         def done(text: str) -> None:
             if text == usual:
@@ -881,6 +963,8 @@ class GraphLook(AxesLook):
     def _take_legend(self, legend: pg.LegendItem | None, usual: Callable[[], bool]) -> None:
         self.legend, self._legend_usual = legend, usual
         self.names: dict[str, str] = {}  # typed, by the key of the curve
+        self.legend_style: dict = {}
+        self.name_styles: dict[str, dict] = {}  # of names that have another
         self._curves_of: dict[str, str] = {}  # the dataset that a curve shows
         self._names_of: dict[tuple[str, str], str] = {}  # typed for the datasets shown before
         self.legend_shown: bool | None = None  # as the user chose; None: as usual
@@ -937,7 +1021,8 @@ class GraphLook(AxesLook):
         self.legend.clear()
         for curve, key, usual in self.rows_in_order():
             name = self.names.get(key)
-            self.legend.addItem(curve, html_text(usual) if name is None else typed_html(name))
+            name = html_text(usual) if name is None else typed_html(name)
+            self.legend.addItem(curve, styled_html(name, self.name_styles.get(key, self.legend_style)))
         self._place_legend()
         self.legend.setVisible(self.has_legend())
 
@@ -959,10 +1044,11 @@ class GraphLook(AxesLook):
         """Curves were taken away, and the others of their dataset have other
         keys now (before, now): what was typed and chosen for them stays. The
         place of those gone is free: added again, they come last."""
-        for before, now in renamed:
-            self.names.pop(now, None)
-            if before in self.names:
-                self.names[now] = self.names.pop(before)
+        for kept in (self.names, self.name_styles):
+            for before, now in renamed:
+                kept.pop(now, None)
+                if before in kept:
+                    kept[now] = kept.pop(before)
         keys = dict(renamed)
         self.legend_order = [keys.get(key, key) for key in self.legend_order if key not in gone]
 
@@ -1040,26 +1126,95 @@ class GraphLook(AxesLook):
         self.show_legend(self.rows)
         self.changed.emit()
 
+    def set_name(self, key: str, name: str | None) -> None:
+        """A typed name in the legend, None: as usual."""
+        if name is None:
+            self.names.pop(key, None)
+        else:
+            self.names[key] = name
+        self.show_legend(self.rows)
+        self.changed.emit()
+
     def _legend_double_clicked(self, _legend, event) -> None:
         for (_curve, key, usual), (_sample, label) in zip(self.rows_in_order(), self.legend.items):
             if label.sceneBoundingRect().contains(event.scenePos()):
 
                 def done(text: str, key=key, usual=usual) -> None:
-                    if text.strip() and text != usual:
-                        self.names[key] = text
-                    else:
-                        self.names.pop(key, None)
-                    self.show_legend(self.rows)
-                    self.changed.emit()
+                    self.set_name(key, None if text == usual else taken("title", text))
 
                 self._edit(self.names.get(key, usual), label, done)
                 return
+
+    # ............................................................ its texts
+    def texts(self) -> dict[str, str]:
+        texts = {"title": "Title", **super().texts()}
+        if self.has_legend():
+            texts["legend"] = "Legend, all names"
+            for _curve, key, usual in self.rows_in_order():
+                name = typed_plain(self.names[key]) if key in self.names else usual
+                texts[f"name {key}"] = f"Legend, {' '.join(name.split())}"
+        return texts
+
+    def text_at(self, place: QPointF) -> str:
+        label = self.plot.titleLabel
+        if label.isVisible() and label.sceneBoundingRect().contains(place):
+            return "title"
+        if self.has_legend() and (key := self._name_at(place)) is not None:
+            return f"name {key}"
+        return super().text_at(place)
+
+    def style_of(self, text: str) -> dict:
+        if text in ("title", "legend"):
+            return self.title_style if text == "title" else self.legend_style
+        if text.startswith("name "):
+            return self.name_styles.get(text[5:], self.legend_style)
+        return super().style_of(text)
+
+    def usual_style(self, text: str) -> dict:
+        if text == "title":
+            size, color = (self.plot.titleLabel.opts.get(key) for key in ("size", "color"))
+        elif text == "legend" or text.startswith("name "):
+            size, color = self.legend.labelTextSize(), self.legend.labelTextColor()
+        else:
+            return super().usual_style(text)
+        return {"size": float(size.removesuffix("pt")), "color": pg.mkColor(color or tokens().plot_fg).name()}
+
+    def put_styles(self, styles: dict[str, dict]) -> None:
+        others = dict(styles)
+        self.title_style = others.pop("title", self.title_style)
+        self.legend_style = others.pop("legend", self.legend_style)
+        names = {text[5:]: others.pop(text) for text in styles if text.startswith("name ")}
+        self._take_name_styles({**self.name_styles, **names})
+        self._show_title()
+        if self.legend is not None:
+            self.show_legend(self.rows)
+        super().put_styles(others)
+        self.changed.emit()
+
+    def _take_name_styles(self, styles: dict[str, dict]) -> None:
+        self.name_styles = {key: style for key, style in styles.items() if style != self.legend_style}
+
+    def words_of(self, text: str) -> tuple[str | None, str] | None:
+        if text == "title":
+            return self.title, self._usual_words()
+        if text.startswith("name "):
+            return self.names.get(text[5:]), next(usual for _curve, key, usual in self.rows if key == text[5:])
+        return None if text == "legend" else super().words_of(text)
+
+    def put_words(self, text: str, words: str | None) -> None:
+        if text == "title":
+            self.set_title(words)
+        elif text.startswith("name "):
+            self.set_name(text[5:], words)
+        else:
+            super().put_words(text, words)
 
     # ................................................... kept with the window
     def state(self, *, options: bool = False) -> dict:
         state = {
             **super().state(options=options), "frame": self.framed(), "names": dict(self.names),
-            "title": self.title, "legend_order": list(self.legend_order),
+            "title": self.title, "title_style": dict(self.title_style), "legend_style": dict(self.legend_style),
+            "name_styles": dict(self.name_styles), "legend_order": list(self.legend_order),
             "legend_shown": self.legend_shown, "legend": list(self.legend_place or ()), "drawing": self.drawing.records(),
         }
         if not self.title_shown:
@@ -1069,7 +1224,10 @@ class GraphLook(AxesLook):
     def _style(self) -> dict:
         # (A legend that is as usual anyway is none to keep.)
         shown = self.legend_shown is not None and self.legend_shown != self._legend_usual()
-        kept = {"frame": True, "legend_shown": shown, "legend": self.legend is not None and self.has_legend()}
+        kept = {
+            "frame": True, "legend_shown": shown, "legend": self.legend is not None and self.has_legend(),
+            "title_style": True, "legend_style": True,
+        }
         return {key: value for key, value in self.state().items() if kept.get(key)}
 
     def restore(self, state) -> list[str]:
@@ -1077,6 +1235,9 @@ class GraphLook(AxesLook):
         state = state if isinstance(state, dict) else {}
         self.names = {str(key): name for key, name in _part(state, "names").items() if taken("title", name)}
         self._names_of = {}
+        self.legend_style = taken_style(state.get("legend_style"))
+        self._take_name_styles({str(key): taken_style(style) for key, style in _part(state, "name_styles").items()})
+        self.title_style = taken_style(state.get("title_style"))
         self.title, self.title_shown = taken("title", state.get("title")), state.get("title_shown") is not False
         self._show_title()
         order = state.get("legend_order")
@@ -1127,7 +1288,7 @@ class ImageLook(AxesLook):
         if view.menu is not None:
             self._take_menu(view.menu)
             self._take_invert_axis(view.menu)
-            self.add_to_menu("Axis…", self.open_dialog)
+            self._add_dialogs_to_menu()
 
     def is_drawing(self) -> bool:
         return self._is_drawing()

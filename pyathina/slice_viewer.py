@@ -2194,6 +2194,7 @@ class SliceViewerWindow(QMainWindow):
             menu.addAction("Remove the area", lambda: self.remove_drawn("area"))
         menu.addSeparator()
         menu.addAction("Axis…", view.look.open_dialog)
+        menu.addAction("Text…", view.look.open_text_dialog)
         menu.addAction("Change Scaling…", lambda: self.scaling_requested.emit(self.item_id))
         menu.addAction("Show everything", self.show_everything)
         menu.exec(where)
