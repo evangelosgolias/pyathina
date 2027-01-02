@@ -14,8 +14,8 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.graphicsItems.LegendItem import ItemSample
 from pyqtgraph.graphicsItems.ScatterPlotItem import drawSymbol
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QPainterPath, QPainterPathStroker, QPen
+from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
+from PyQt6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPaintEngine, QPen
 
 from pyathina.error_bars import ErrorBars, ErrorEnds, error_ends
 from pyathina.formatting import compact_number
@@ -88,6 +88,71 @@ def lines_path(x0, y0, x1, y1) -> QPainterPath:
     return pg.arrayToQPath(ends[:, [0, 2]].ravel(), ends[:, [1, 3]].ravel(), connect="pairs")
 
 
+def paint_boxes(painter: QPainter, left, right, low, high, *, lines: bool) -> None:
+    """Rectangles with the painter's pen or brush, or with ``lines`` what are
+    no more than lines. Into a file as one path; but on the screen Qt makes one
+    outline of all of a path, which took seconds for some thousand of them, so
+    there they are drawn one by one."""
+    device, view = painter.paintEngine(), painter.transform()
+    if device is None or device.type() != QPaintEngine.Type.Raster or view.isRotating():
+        painter.drawPath(lines_path(left, low, right, high) if lines else boxes_path(left, right, low, high))
+        return
+    pen, brush = QPen(painter.pen()), QBrush(painter.brush())
+    if not pen.isCosmetic():
+        pen.setWidthF(pen.widthF() * abs(view.m22()))
+        pen.setCosmetic(True)
+    room, margin = QRectF(painter.viewport()), pen.widthF() + 10.0
+    if painter.hasClipping():
+        room &= view.mapRect(painter.clipBoundingRect())
+    room = QRectF(room.toAlignedRect())
+    with np.errstate(invalid="ignore", over="ignore"):
+        across = np.column_stack((left, right)) * view.m11() + view.dx()
+        up = np.column_stack((low, high)) * view.m22() + view.dy()
+        seen = (
+            (across.max(axis=1) >= room.left() - margin) & (across.min(axis=1) <= room.right() + margin)
+            & (up.max(axis=1) >= room.top() - margin) & (up.min(axis=1) <= room.bottom() + margin)
+        )
+    across = np.clip(across[seen], room.left() - margin, room.right() + margin)
+    up = np.clip(up[seen], room.top() - margin, room.bottom() + margin)
+    ends = np.column_stack((across[:, 0], up[:, 0], across[:, 1], up[:, 1])).tolist()
+    if not ends or room.isEmpty():
+        return
+    # Without an edge the corners are on whole pixels, or a light seam would
+    # be between two that touch.
+    smooth = bool(painter.renderHints() & painter.RenderHint.Antialiasing) and pen.style() != Qt.PenStyle.NoPen
+
+    def draw(onto: QPainter) -> None:
+        onto.setRenderHint(onto.RenderHint.Antialiasing, smooth)
+        onto.setPen(pen)
+        onto.setBrush(brush)
+        if lines:
+            onto.drawLines([QLineF(*one) for one in ends])
+        else:
+            onto.drawRects([QRectF(x0, y0, x1 - x0, y1 - y0).normalized() for x0, y0, x1, y1 in ends])
+
+    color = pen.color() if pen.style() != Qt.PenStyle.NoPen else brush.color()
+    opacity = color.alphaF()
+    painter.save()
+    painter.resetTransform()
+    if opacity == 1.0:
+        draw(painter)
+    else:  # all of them as one, or they would be darker where two meet
+        color.setAlphaF(1.0)
+        pen.setColor(color)
+        brush.setColor(color)
+        ratio = painter.device().devicePixelRatioF()
+        layer = QImage((room.size() * ratio).toSize(), QImage.Format.Format_ARGB32_Premultiplied)
+        layer.setDevicePixelRatio(ratio)
+        layer.fill(0)
+        onto = QPainter(layer)
+        onto.translate(-room.topLeft())
+        draw(onto)
+        onto.end()
+        painter.setOpacity(painter.opacity() * opacity)
+        painter.drawImage(room.topLeft(), layer)
+    painter.restore()
+
+
 def upright_pen(pen) -> QPen:
     """For a stick, which ends at its value and not half a width above it."""
     pen = QPen(pen)
@@ -111,7 +176,7 @@ class _Shapes(pg.GraphicsObject):
         self.setFlag(self.GraphicsItemFlag.ItemStacksBehindParent, False)
         self.setZValue(-1.0)  # the symbols are over them
         self._curve = curve
-        self._path = QPainterPath()
+        self._boxes = (np.zeros(0),) * 4  # from and to along x, the zero line and the value
         self._corners = np.zeros((0, 2)), np.zeros((0, 2))  # low and high ends along x and y
 
     def take(self, x, y, zero: float) -> None:
@@ -119,13 +184,9 @@ class _Shapes(pg.GraphicsObject):
         them."""
         self.prepareGeometryChange()
         base = np.full(len(y), zero)
-        if self._curve.mode == "bars":
-            left, right = bar_ends(x)
-            self._path = boxes_path(left, right, base, y)
-        else:
-            left = right = x
-            self._path = lines_path(x, base, x, y)
+        left, right = bar_ends(x) if self._curve.mode == "bars" else (x, x)
         drawn = np.isfinite(left) & np.isfinite(right) & np.isfinite(y)
+        self._boxes = tuple(np.asarray(ends, dtype=np.float64)[drawn] for ends in (left, right, base, y))
         low = y if self._curve.zero_is_endless() else base
         self._corners = np.column_stack((left, right))[drawn], np.column_stack((low, y))[drawn]
         self.update()
@@ -142,7 +203,12 @@ class _Shapes(pg.GraphicsObject):
         across, up = self.pixelVectors()
         half = self._curve.opts["pen"].widthF() if isinstance(self._curve.opts["pen"], QPen) else 1.0
         wide, high = (half * (one.length() if one is not None else 0.0) for one in (across, up))
-        return self._path.boundingRect().adjusted(-wide, -high, wide, high)
+        left, right, base, y = self._boxes
+        if not len(y):
+            return QRectF()
+        x0, x1 = min(left.min(), right.min()), max(left.max(), right.max())
+        y0, y1 = min(base.min(), y.min()), max(base.max(), y.max())
+        return QRectF(x0, y0, x1 - x0, y1 - y0).adjusted(-wide, -high, wide, high)
 
     def viewTransformChanged(self) -> None:  # noqa: N802 (pyqtgraph API)
         self.prepareGeometryChange()
@@ -151,18 +217,21 @@ class _Shapes(pg.GraphicsObject):
         curve = self._curve
         if curve.opts["antialias"] or pg.getConfigOption("antialias"):
             painter.setRenderHint(painter.RenderHint.Antialiasing)
+        bars = curve.mode == "bars"
+        if bars and curve.opts["fillLevel"] is not None:
+            painter.setPen(QPen(Qt.PenStyle.NoPen))
+            painter.setBrush(curve.opts["fillBrush"])
+            paint_boxes(painter, *self._boxes, lines=False)
         painter.setPen(upright_pen(curve.opts["pen"]))
-        filled = curve.mode == "bars" and curve.opts["fillLevel"] is not None
-        painter.setBrush(curve.opts["fillBrush"] if filled else pg.mkBrush(None))
-        painter.drawPath(self._path)
+        painter.setBrush(pg.mkBrush(None))
+        paint_boxes(painter, *self._boxes, lines=not bars)
 
     def is_at(self, place: QPointF) -> bool:
         """Whether a place of the scene is on them."""
-        if self._curve.mode == "bars" and self._path.contains(self.mapFromScene(place)):
-            return True
-        stroker = QPainterPathStroker()
-        stroker.setWidth(2.0 * _REACH)
-        return stroker.createStroke(self.mapToScene(self._path)).contains(place)
+        view, (left, right, base, y) = self.sceneTransform(), self._boxes
+        across = np.sort(np.column_stack((left, right)) * view.m11() + view.dx() - place.x(), axis=1)
+        up = np.sort(np.column_stack((base, y)) * view.m22() + view.dy() - place.y(), axis=1)
+        return bool(np.any(((across + (-_REACH, _REACH)) * (1, -1) <= 0).all(axis=1) & ((up + (-_REACH, _REACH)) * (1, -1) <= 0).all(axis=1)))
 
 
 def error_places(ends: ErrorEnds, mode: str, logs: tuple[bool, bool]) -> dict[str, tuple]:
@@ -214,7 +283,7 @@ class _ErrorBars(pg.GraphicsObject):
         self._clear()
 
     def _clear(self) -> None:
-        self._shade, self._bars, self._caps = QPainterPath(), QPainterPath(), {}
+        self._shade, self._bars, self._caps = QPainterPath(), [], {}
         self._corners = {0: (np.zeros(0), np.zeros(0)), 1: (np.zeros(0), np.zeros(0))}
 
     def take(self, places: dict[str, tuple], bars: ErrorBars) -> None:
@@ -232,8 +301,8 @@ class _ErrorBars(pg.GraphicsObject):
                 self._corners[number] = np.append(ends, end[drawn]), np.append(others, across[drawn])
                 if bars.shading and number:
                     continue
-                lines = (across, start, across, end) if number else (start, across, end, across)
-                self._bars.addPath(lines_path(*lines))
+                from_, to, at = start[there], end[there], across[there]
+                self._bars.append((at, at, from_, to) if number else (from_, to, at, at))
                 self._caps.setdefault(axis, []).append((across[drawn], end[drawn]))
             if bars.shading and number:
                 for outline in shading_outlines(across, start, pair):
@@ -255,7 +324,12 @@ class _ErrorBars(pg.GraphicsObject):
 
     def boundingRect(self) -> QRectF:  # noqa: N802 (Qt API)
         wide, high = (self.reach() * (one.length() if one is not None else 0.0) for one in self.pixelVectors())
-        return self._bars.boundingRect().united(self._shade.boundingRect()).adjusted(-wide, -high, wide, high)
+        rect = self._shade.boundingRect()
+        for x0, x1, y0, y1 in self._bars:
+            if len(x0):
+                left, low = min(x0.min(), x1.min()), min(y0.min(), y1.min())
+                rect = rect.united(QRectF(left, low, max(x0.max(), x1.max()) - left, max(y0.max(), y1.max()) - low))
+        return rect.adjusted(-wide, -high, wide, high)
 
     def viewTransformChanged(self) -> None:  # noqa: N802 (pyqtgraph API)
         self.prepareGeometryChange()
@@ -266,14 +340,17 @@ class _ErrorBars(pg.GraphicsObject):
             painter.setRenderHint(painter.RenderHint.Antialiasing)
         color = error_color(curve.style)
         painter.fillPath(self._shade, pg.mkBrush(color))
+        painter.setBrush(pg.mkBrush(None))
         if bars.bar_thickness:
-            painter.strokePath(self._bars, upright_pen(pg.mkPen(color, width=bars.bar_thickness)))
+            painter.setPen(upright_pen(pg.mkPen(color, width=bars.bar_thickness)))
+            for ends in self._bars:
+                paint_boxes(painter, *ends, lines=True)
         wide, high = (0.5 * bars.cap_width * (one.length() if one is not None else 0.0) for one in self.pixelVectors())
         for axis, caps in self._caps.items() if bars.cap_thickness and bars.cap_width else ():
-            pen = upright_pen(pg.mkPen(color, width=bars.cap_thickness))
+            painter.setPen(upright_pen(pg.mkPen(color, width=bars.cap_thickness)))
             for across, end in caps:
-                lines = (across - wide, end, across + wide, end) if axis == "y" else (end, across - high, end, across + high)
-                painter.strokePath(lines_path(*lines), pen)
+                lines = (across - wide, across + wide, end, end) if axis == "y" else (end, end, across - high, across + high)
+                paint_boxes(painter, *lines, lines=True)
 
 
 def sample_shapes(mode: str, width: float, height: float) -> tuple[QPainterPath, QPainterPath]:

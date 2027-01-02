@@ -37,6 +37,8 @@ from pyathina.analysis import area_statistic
 from pyathina.cursors import wait_cursor
 from pyathina.export_dialogs import save_csv
 from pyathina.formatting import same_unit
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.image_operations import angle_period, period_record, select_stack_layers
 from pyathina.models import (
     ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, runs_one_way, strays_note, without_strays,
@@ -857,7 +859,9 @@ class ParticleAnalysisWindow(QMainWindow):
             row=1,
             col=0,
             title="Equivalent diameter distribution",
+            axisItems=look_axes(),
         )
+        self.hist_look = GraphLook(self, self.hist_plot, scales=False)  # (pyqtgraph's bars know no log)
         # The image gets three times the height of the histogram.
         self.graphics.ci.layout.setRowStretchFactor(0, 3)
         self.graphics.ci.layout.setRowStretchFactor(1, 1)

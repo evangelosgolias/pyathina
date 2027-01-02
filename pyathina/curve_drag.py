@@ -108,6 +108,7 @@ class CurveDrag(QObject):
         if not target:
             return
         scene.clickEvents.clear()  # no click and no marquee of this press any more
+        scene.dragButtons.clear()  # (nor of one in a window that was closed meanwhile)
         self._target, self._began = target, window.place_of_curve(target)
         # (Or the axes would run with the curve.)
         self._followed = [(view, list(view.state["autoRange"])) for view in self._views()]
@@ -128,6 +129,7 @@ class CurveDrag(QObject):
         self.readout = None
         for view, (across, up) in self._followed:
             view.enableAutoRange(x=across, y=up)
+        self._window.say_where_curves_are()
 
     def _follow(self, to: QPointF, keys) -> None:
         window, target = self._window, self._target

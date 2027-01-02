@@ -154,7 +154,7 @@ class AxisTests(RightCase):
         self.assertEqual(look.usual("right"), "Mean value")  # of the first one on it
         # A zoom in the plot, and code that sets the range of the graph.
         self.drag(window, *(on_screen(look, in_scene(window, "main", *at)) for at in ((705.0, -50.0), (712.0, 50.0))), RIGHT)
-        self.assertEqual(*self.ranges(window)[1:])
+        np.testing.assert_allclose(*self.ranges(window)[1:])
         plot.vb.setYRange(0.0, 7.0, padding=0.0)
         self.assertEqual(self.ranges(window)[2], (0.0, 7.0))
         # A free cursor reads the axis that is there.

@@ -40,7 +40,7 @@ from pyqtgraph.graphicsItems.ScatterPlotItem import Symbols
 from pyathina import figure_export
 from pyathina.analysis import moves_of
 from pyathina.color_wheel import render_wheel, wheel_turn
-from pyathina.curve_drawing import bar_ends, boxes_path, lines_path, sample_shapes, shading_outlines
+from pyathina.curve_drawing import bar_ends, paint_boxes, sample_shapes, shading_outlines
 from pyathina.drawing import KIND_STYLES, MARK_KINDS, DrawingLayer, FigureLook, nice_length, rect_area
 from pyathina.figure_page import Panel
 from pyathina.formatting import MOST_DECIMALS, digits_after_the_first, in_units, no_unit, number_texts, power_of_ten
@@ -210,6 +210,10 @@ class Painted:
         """The area with these corners."""
         self.steps.append(("filled", x, y))
 
+    def boxes(self, left, right, low, high, *, lines: bool) -> None:
+        """As :func:`pyathina.curve_drawing.paint_boxes`."""
+        self.steps.append(("boxes", left, right, low, high, lines))
+
     def symbols(self, shape: QPainterPath, x: np.ndarray, y: np.ndarray, opaque: bool) -> None:
         """``shape`` at each of the points."""
         self.steps.append(("symbols", shape, x, y, opaque))
@@ -250,6 +254,8 @@ class Painted:
                 _paint_curve(painter, *args, dots)
             elif name == "filled":
                 painter.drawPolygon(_polygon(*seen_points(*args, dots)))
+            elif name == "boxes":
+                paint_boxes(painter, *args[:-1], lines=args[-1])
             elif name == "symbols":
                 shape, x, y, opaque = args
                 if dots and opaque and len(x):  # one on each dot
@@ -1386,12 +1392,15 @@ class GraphPanel(_WithAxes):
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         pen.setStyle(Qt.PenStyle.DashLine if curve.dashed else LINE_STYLE_QT.get(style.line_style, Qt.PenStyle.SolidLine))
         if style.mode in ("sticks", "bars"):
-            painted.setPen(pen)
             bars, up, low = style.mode == "bars", np.clip(y, -FAR, height + FAR), np.clip(np.full(len(y), base), -FAR, height + FAR)
             left, right = (np.clip(one, -FAR, width + FAR) for one in (bar_ends(x) if bars else (x, x)))
-            filled = bars and style.fill_enabled and not curve.dashed
-            painted.setBrush(QBrush(_color(style.fill_color, style.fill_opacity)) if filled else QBrush(Qt.BrushStyle.NoBrush))
-            painted.drawPath(boxes_path(left, right, low, up) if bars else lines_path(x, low, x, up))
+            if bars and style.fill_enabled and not curve.dashed:
+                painted.setPen(QPen(Qt.PenStyle.NoPen))
+                painted.setBrush(QBrush(_color(style.fill_color, style.fill_opacity)))
+                painted.boxes(left, right, low, up, lines=False)
+            painted.setPen(pen)
+            painted.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+            painted.boxes(left, right, low, up, lines=not bars)
         self._put_errors(painted, curve, width, height, sizes)
         if style.mode in ("sticks", "bars"):
             return
@@ -1451,12 +1460,12 @@ class GraphPanel(_WithAxes):
                 begin, stop = np.clip(start, *edges[axis]), np.clip(end, *edges[axis])
                 if bars.bar_thickness:
                     painted.setPen(pen(bars.bar_thickness))
-                    painted.drawPath(lines_path(*((begin, across, stop, across) if axis == "x" else (across, begin, across, stop))))
+                    painted.boxes(*((begin, stop, across, across) if axis == "x" else (across, across, begin, stop)), lines=True)
                 if cap and bars.cap_thickness:
                     painted.setPen(pen(bars.cap_thickness))
                     there = np.where(np.isfinite(start), stop, np.nan)
                     low, high = across - cap, across + cap
-                    painted.drawPath(lines_path(*((there, low, there, high) if axis == "x" else (low, there, high, there))))
+                    painted.boxes(*((there, there, low, high) if axis == "x" else (low, high, there, there)), lines=True)
 
     # .............................................................. the legend
     def _put_legend(self, drawn: Drawn, panel: Panel, points, sizes: Sizes) -> None:

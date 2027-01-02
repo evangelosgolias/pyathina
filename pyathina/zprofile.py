@@ -1030,6 +1030,8 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def _comparison_toggled(self, enabled: bool) -> None:
         self.edit_compare_path.setEnabled(bool(enabled))
         self.edit_compare_path.setVisible(bool(enabled))
+        if enabled:
+            self.show_curves(["comparison"], True)  # (it may have been hidden before)
         self.comparison_requested.emit()
         self._refresh_profile_legend()
 

@@ -220,7 +220,7 @@ with the same strip, letters, **×** and right-click menu. Each is on a curve or
 short for the point, the cursor has no mark and the strip says why, for example
 *Curve hidden*. When the curve is back, the cursor is back at its point. Only when a
 curve is removed from the graph does its cursor go too, and athina says so. With
-**Power Spectrum (FFT)** or **Y vs. Y'** the x axis shows another quantity: the cursor
+**Fourier Transform (FFT)** or **Y Against Y′** the x axis shows another quantity: the cursor
 has a place of its own there, at first in the middle, and returns to the old place when
 you switch it off.
 

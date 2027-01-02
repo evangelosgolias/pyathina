@@ -30,6 +30,9 @@ from PyQt6.QtWidgets import (
 )
 import pyqtgraph as pg
 
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
+from pyathina.info_cursor import log_axes
 from pyathina.plot_defaults import show_grid
 from pyathina.xps_database import (
     XPSLine,
@@ -751,7 +754,7 @@ class XPSPeriodicTableWindow(QMainWindow):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
-        self.cross_section_plot = pg.PlotWidget()
+        self.cross_section_plot = pg.PlotWidget(axisItems=look_axes())
         self.cross_section_plot.setMinimumHeight(145)
         show_grid(self.cross_section_plot, alpha=0.28)
         self.cross_section_plot.setLogMode(x=False, y=True)
@@ -765,6 +768,7 @@ class XPSPeriodicTableWindow(QMainWindow):
         self.refresh_look()
         self._cross_section_items = []
         self._cross_section_data_bounds: tuple[float, float, float, float] | None = None
+        self.cross_section_look = GraphLook(self, plot_item, autoscale=self._show_all_cross_sections)
         self.crosshair_v = pg.InfiniteLine(
             angle=90,
             movable=False,
@@ -956,12 +960,20 @@ class XPSPeriodicTableWindow(QMainWindow):
             y_min = max(min(y_values), 1e-300)
             y_max = max(y_values)
             self._cross_section_data_bounds = (x_min, x_max, y_min, y_max)
-            self.cross_section_plot.setXRange(x_min, x_max, padding=0)
-            self.cross_section_plot.setYRange(
-                math.log10(y_min) - 0.08,
-                math.log10(y_max) + 0.08,
-                padding=0,
-            )
+            self._show_all_cross_sections()
+
+    def _show_all_cross_sections(self) -> None:
+        if self._cross_section_data_bounds is None:
+            return
+        ends = self._cross_section_data_bounds
+        across, up = ends[:2], ends[2:]
+        logs = log_axes(self.cross_section_plot.getPlotItem())
+        if logs[0]:  # (a log axis has no zero)
+            across = tuple(math.log10(max(end, 1.0)) for end in across)
+        if logs[1]:
+            up = math.log10(up[0]) - 0.08, math.log10(up[1]) + 0.08
+        self.cross_section_plot.setXRange(*across, padding=0)
+        self.cross_section_plot.setYRange(*up, padding=0)
 
     def _add_curve_markers(self, x, y, color: str, marker: str):
         step = max(1, len(x) // 38)
@@ -1012,12 +1024,12 @@ class XPSPeriodicTableWindow(QMainWindow):
             self._set_crosshair_visible(False)
             return
         point = plot_item.vb.mapSceneToView(position)
-        energy_ev = float(point.x())
-        log_cross_section = float(point.y())
-        if not (math.isfinite(energy_ev) and math.isfinite(log_cross_section)):
+        if not (math.isfinite(point.x()) and math.isfinite(point.y())):
             self._set_crosshair_visible(False)
             return
-        cross_section = 10.0**log_cross_section
+        energy_ev, cross_section = (
+            10.0**place if log else float(place) for place, log in zip((point.x(), point.y()), log_axes(plot_item))
+        )
         x_min_data, x_max_data, y_min_data, y_max_data = self._cross_section_data_bounds
         if not (x_min_data <= energy_ev <= x_max_data):
             self._set_crosshair_visible(False)
@@ -1028,17 +1040,18 @@ class XPSPeriodicTableWindow(QMainWindow):
         if not math.isfinite(cross_section) or cross_section <= 0:
             self._set_crosshair_visible(False)
             return
-        self.crosshair_v.setPos(energy_ev)
-        self.crosshair_h.setPos(log_cross_section)
+        across, up = float(point.x()), float(point.y())
+        self.crosshair_v.setPos(across)
+        self.crosshair_h.setPos(up)
         view_range = plot_item.vb.viewRange()
         x_min, x_max = view_range[0]
         y_min, y_max = view_range[1]
         x_pad = (x_max - x_min) * 0.015
         y_pad = (y_max - y_min) * 0.035
-        label_x = min(max(energy_ev + x_pad, x_min + x_pad), x_max - x_pad)
-        label_y = min(max(log_cross_section - y_pad, y_min + y_pad), y_max - y_pad)
+        label_x = min(max(across + x_pad, x_min + x_pad), x_max - x_pad)
+        label_y = min(max(up - y_pad, y_min + y_pad), y_max - y_pad)
         anchor_x = 1 if label_x > (x_min + x_max) / 2 else 0
-        anchor_y = 0 if label_y < log_cross_section else 1
+        anchor_y = 0 if label_y < up else 1
         self.crosshair_label.setAnchor((anchor_x, anchor_y))
         self.crosshair_label.setText(
             f"{_format_compact(energy_ev)} eV\n{_format_compact(cross_section)} Mbarn"

@@ -688,6 +688,7 @@ class GraphLook(AxesLook):
         curve_menu: Callable[[QPointF], QMenu | None] = lambda place: None,
         shares_x: GraphLook | None = None,
         right: RightAxis | None = None,
+        scales: bool = True,
     ) -> None:
         """``kind``: "line", "z", "t", "plane", "xps" or "saved"; None: a graph
         of a tool, whose look lasts while its window is open. ``autoscale``
@@ -696,7 +697,8 @@ class GraphLook(AxesLook):
         told of a double-click on the plot and says whether a curve was there;
         ``curve_menu``: the right-click menu of the curve at a place, if any;
         ``shares_x``: the graph over this one, that its x axis is linked to;
-        ``right``: its other y axis."""
+        ``right``: its other y axis; ``scales`` False: no log axes, as what it
+        shows would not go along with them."""
         self.right = right
         super().__init__(window, kind, plot, autoscale or plot.autoRange, GRAPH_AXES if right is None else (*GRAPH_AXES, RIGHT))
         view = plot.vb
@@ -726,7 +728,7 @@ class GraphLook(AxesLook):
         self._take_title()
         self._take_legend(legend, legend_usual)
         menu = view.menu
-        self.has_scales = menu is not None and kind != "plane"  # (that is an image)
+        self.has_scales = scales and menu is not None and kind != "plane"  # (that is an image)
         if menu is None:  # (a small graph, without pyqtgraph's)
             menu, view.mouseClickEvent = QMenu(plot.getViewWidget()), self._open_small_menu
         self._tell_of_clicks(curve_clicked, curve_menu)
@@ -933,13 +935,14 @@ class GraphLook(AxesLook):
         return self.axes[name].logMode
 
     def set_log(self, name: str, log: bool) -> None:
-        right, boxes_of = self.right, self.plot.ctrl
+        right = self.right
         if name == RIGHT:
             right.set_log(log)
         else:
             if name == "left" and right is not None and right.axis.isVisible():
                 right.set_log(right.log)  # (it went with the left one until now)
-            (boxes_of.logXCheck if name == "bottom" else boxes_of.logYCheck).setChecked(log)
+            for look in self._sharing(name):
+                (look.plot.ctrl.logXCheck if name == "bottom" else look.plot.ctrl.logYCheck).setChecked(log)
         self.changed.emit()
 
     def _option_toggled(self, mode: str) -> None:

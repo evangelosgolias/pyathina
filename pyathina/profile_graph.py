@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import numpy as np
 import pyqtgraph as pg
@@ -77,14 +77,14 @@ class ProfileGraphMixin(OwnTitle):
             legend=self.legend, curve_clicked=self._curve_double_clicked, curve_menu=self._menu_of_curve,
             legend_usual=lambda: self._profile_legend_default and self._has_profile_legend_entries(), right=self.right_axis,
         )
-        self.graph_look.changed.connect(self._say_where_curves_are)  # (an axis turned round)
+        self.graph_look.changed.connect(self.say_where_curves_are)  # (an axis turned round)
         for curve in (self.curve, getattr(self, "comparison_curve", None)):
             if curve is not None:  # (a live profile can get another number of points)
                 curve.sigPlotChanged.connect(self._data_changed)
 
     def _data_changed(self, *_args) -> None:
         if self.errors_from():
-            self._say_where_curves_are()
+            self.say_where_curves_are()
 
     def _main_curve_of(self, analysis_metadata, name: str) -> None:
         """The main curve is about to show this dataset."""
@@ -628,10 +628,17 @@ class ProfileGraphMixin(OwnTitle):
         if self.place_of_curve(target) == before:
             return
 
+        moved = {
+            name: (now, getattr(before, name)) for name, now in asdict(self.place_of_curve(target)).items() if now != getattr(before, name)
+        }
+
         def undo() -> None:
             for one in self.curve_targets():
-                if self._profile_graph_curve_for_target(one) is curve:
-                    self.place_curve(one, before)
+                if self._profile_graph_curve_for_target(one) is curve:  # (not what was typed since)
+                    there = self.place_of_curve(one)
+                    self.place_curve(one, replace(there, **{
+                        name: was for name, (now, was) in moved.items() if getattr(there, name) == now
+                    }))
 
         self.plot_widget.marquee.push_step("Curve Move", undo)
 
@@ -783,7 +790,7 @@ class ProfileGraphMixin(OwnTitle):
             return
         for target in self.curve_targets():
             self._profile_graph_curve_for_target(target).set_errors_given(self._errors_of(target))
-        self._say_where_curves_are()
+        self.say_where_curves_are()
         if self.curves_dialog is not None and self.curves_dialog.isVisible():
             self.curves_dialog.refill()
 
@@ -823,13 +830,13 @@ class ProfileGraphMixin(OwnTitle):
             return label_parts(entry["y_label"] if entry else self._own_y_label())[1]
         return "" if entry.get("by_numbers") else self.own_x_unit()
 
-    def _say_where_curves_are(self) -> None:
+    def say_where_curves_are(self) -> None:
         """A line under the graph while a curve is moved or multiplied, so that
-        nobody reads other numbers than the data off the axes, and while errors
-        are not drawn."""
+        nobody reads other numbers than the data off the axes, while errors are
+        not drawn, and where all curves are hidden."""
         note = getattr(self, "place_note", None)
-        if note is None:
-            return  # (the window is being made)
+        if note is None or self.curve_drag.is_moving():
+            return  # (the window is being made; the graph must not get smaller under the mouse)
         x_turned = self.plot_widget.getViewBox().xInverted()
         shown = [curve for curve in self.curves_of_graph() if curve.shown]
         placed = [
@@ -837,6 +844,8 @@ class ProfileGraphMixin(OwnTitle):
             for curve in shown if curve.style.place != AS_IT_IS
         ]
         said = [f"{why[0].upper()}{why[1:]}." for why in self.errors_to_tell()]
+        if not shown and self.points_of("main"):
+            said.append("All curves of this graph are hidden: right-click > Curves… > Show.")
         if len(placed) == 1:
             said.append(f"{placed[0][0]} is drawn {placed[0][1]}; cursors on it and exports give its data, Measure the axes.")
         elif placed:
@@ -1155,7 +1164,7 @@ class ProfileGraphMixin(OwnTitle):
         hidden = [id(self._profile_graph_curve_for_target(target)) for target in self._hidden_curves]
         self.graph_look.show_legend([row for row in rows if id(row[0]) not in hidden])
         self._update_legend_controls()
-        self._say_where_curves_are()
+        self.say_where_curves_are()
         if self.curves_dialog is not None and self.curves_dialog.isVisible():
             self.curves_dialog.refill()
 
