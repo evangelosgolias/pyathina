@@ -264,7 +264,8 @@ class EveryWindowTests(WindowCase):
             self.assertEqual(view.state["autoRange"], follows)
             self.assertEqual([(axis.labelText, axis.labelUnits) for axis in look.axes.values()], real)
             self.assertEqual(window.size(), size)
-            QTest.mouseClick(dialog.btn_close, LEFT)
+            QTest.mouseClick(dialog.btn_apply, LEFT)
+            QTest.mouseClick(dialog.btn_cancel, LEFT)
 
         self.each_graph(check)
 

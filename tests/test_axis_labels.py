@@ -72,6 +72,7 @@ class GraphTests(GraphCase):
                     self.assertAlmostEqual(size(), before, delta=1.0)
                     self.assertTrue(drawn_numbers(axis) and axis.label.isVisible())
                     look.set_frame(True)
+                    look.dialog.btn_apply.click()
                     look.dialog.close()
 
     def test_typed_numbers_stay_for_later(self) -> None:
@@ -246,6 +247,7 @@ class PageTests(PageAxesTestCase):
         self.assertLess(one.drawn.room[0], before[0])
         self.assertNotIn("left", one.drawn.words)
         self.assertEqual(figure.problems(), [])
+        dialog.btn_apply.click()
         dialog.close()
         dialog = self.dialog(figure, "left")  # just inside the plot
         self.assertEqual((dialog.axis, shown(dialog)["labels"]), ("left", (NONE, False)))

@@ -276,7 +276,7 @@ class MouseTests(GraphCase):
         self.assertEqual(look.state()["typed"].keys(), {"bottom"})
         self.assertEqual({gray for _text, gray in shown(dialog).values()}, {True})
         self.assertFalse(look.frame.isVisible())
-        QTest.mouseClick(dialog.btn_close, LEFT)
+        QTest.mouseClick(dialog.btn_cancel, LEFT)
         self.assertFalse(dialog.isVisible())
 
     def test_no_number_changes_nothing_and_an_empty_box_is_automatic(self) -> None:
@@ -582,7 +582,7 @@ class ValuesThatAreThereTests(GraphCase):
             dialog.cmb_axis.setFocus()
             QTest.keyClick(dialog.cmb_axis, Qt.Key.Key_Up)
             self.assertEqual(dialog.axis, "bottom")
-            QTest.mouseClick(dialog.btn_close, LEFT)
+            QTest.mouseClick(dialog.btn_cancel, LEFT)
             settle(20)
             self.assertEqual(look.state(), before)
             self.assertEqual(picture(), drawn)

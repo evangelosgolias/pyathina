@@ -60,9 +60,10 @@ def open_beside(dialog: QDialog, window: QWidget) -> None:
 
 
 class AxisDialog(QDialog):
-    """One axis of a graph, which follows while one types. ``look``: that of a
-    graph or an image (:mod:`pyathina.graph_look`), or what a figure has in its
-    place (:class:`pyathina.figure_window.PanelAxes`)."""
+    """One axis of a graph, which follows while one types: Apply keeps that,
+    Cancel puts the axes back. ``look``: that of a graph or an image
+    (:mod:`pyathina.graph_look`), or what a figure has in its place
+    (:class:`pyathina.figure_window.PanelAxes`)."""
 
     def __init__(self, look) -> None:
         super().__init__(look.window)
@@ -74,6 +75,10 @@ class AxisDialog(QDialog):
         # the boxes, and whether the axis was reversed before.
         self._ends: dict[str, float | None] = {}
         self._was_reversed = False
+        # The axes before the first change that is not applied, and whether one
+        # of these changes was of a range.
+        self._before: dict | None = None
+        self._ranged = False
         self._make_boxes()
         self._make_buttons()
         layout = QVBoxLayout(self)
@@ -83,7 +88,7 @@ class AxisDialog(QDialog):
         layout.addLayout(self._button_row())
         self.cmb_axis.currentIndexChanged.connect(self._look_changed)
         look.changed.connect(self._look_changed)
-        _GoesWith(self, look.window, self.close)
+        _GoesWith(self, look.window, self.leave)
 
     def _make_boxes(self) -> None:
         look = self.look
@@ -106,6 +111,13 @@ class AxisDialog(QDialog):
             if look.on_image else "From the high numbers to the low ones. The values stay as they are."
         )
         self.chk_reverse.toggled.connect(self._reverse_toggled)
+        self.btn_autoscale = QPushButton("Autoscale")
+        self.btn_autoscale.setAutoDefault(False)
+        self.btn_autoscale.setToolTip(
+            "All of the image, in place of a typed range or a zoom." if look.on_image
+            else "From the lowest to the highest number of the curves on this axis, in place of a typed range or a zoom."
+        )
+        self.btn_autoscale.clicked.connect(self._autoscale)
         self.cmb_scale = QComboBox()
         for text, log in (("Linear", False), ("Log", True)):
             self.cmb_scale.addItem(text, log)
@@ -150,9 +162,15 @@ class AxisDialog(QDialog):
             f"{'' if look.on_image else ', frame, legend'} and style of the texts.\n"
             "Not with the title, the range, Reverse and “Ticks every”."
         )
-        self.btn_close = QPushButton("Close")
-        self.btn_close.setDefault(True)
-        self.btn_close.clicked.connect(self.close)
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setAutoDefault(False)
+        self.btn_cancel.setToolTip("Close, with the axes as they were before the changes that are not applied.")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_apply = QPushButton("Apply")
+        self.btn_apply.setDefault(True)
+        self.btn_apply.setToolTip("Keep the changes. This window stays open.")
+        self.btn_apply.setEnabled(False)
+        self.btn_apply.clicked.connect(self._apply)
 
     def _form(self) -> QFormLayout:
         form = QFormLayout()
@@ -160,7 +178,7 @@ class AxisDialog(QDialog):
         form.addRow("Axis", self.cmb_axis)
         form.addRow("Title", self.edits["title"])
         form.addRow("Range", row("from", self.edits["from"], "to", self.edits["to"], self.units[0]))
-        form.addRow("", self.chk_reverse)
+        form.addRow("", row(self.chk_reverse, *([self.btn_autoscale] if self.look.has_autoscale else [])))
         if self.look.has_scales:
             form.addRow("Scale", self.cmb_scale)
         form.addRow("Ticks every", row(self.edits["step"], self.units[1]))
@@ -181,7 +199,8 @@ class AxisDialog(QDialog):
             buttons.addWidget(self.btn_default)
             self.btn_default.clicked.connect(self.look.save_default)
         buttons.addStretch(1)
-        buttons.addWidget(self.btn_close)
+        buttons.addWidget(self.btn_cancel)
+        buttons.addWidget(self.btn_apply)
         return buttons
 
     @property
@@ -196,6 +215,33 @@ class AxisDialog(QDialog):
     def open_for(self, name: str) -> None:
         self.show_axis(name)
         open_beside(self, self.look.window)
+
+    def _about_to_change(self, *, ranged: bool = False) -> None:
+        if self._before is None:
+            self._before, self._ranged = self.look.axes_now(), False
+            self.btn_apply.setEnabled(True)
+        self._ranged |= ranged
+
+    def _nothing_to_apply(self) -> None:
+        self._before, self._edited, self._ends = None, "", {}
+        self.btn_apply.setEnabled(False)
+
+    def _apply(self) -> None:
+        self._nothing_to_apply()
+        self._show()
+
+    def reject(self) -> None:
+        """Cancel, Esc and the window's own close button."""
+        before = self._before
+        self._nothing_to_apply()
+        if before is not None and self.look.there():
+            self.look.put_axes(before, ranges=self._ranged)
+        super().reject()
+
+    def leave(self) -> None:
+        """Close because the graph does: it stays as it is seen."""
+        self._nothing_to_apply()
+        self.close()
 
     def _look_changed(self, *_args) -> None:
         """Another axis, or a look that changed by itself."""
@@ -284,10 +330,12 @@ class AxisDialog(QDialog):
         gray(self.chk_grid, not typed)
 
     def _grid_clicked(self) -> None:
+        self._about_to_change()
         self.look.set_grid(self._chosen(), self.chk_grid.isChecked())
 
     def _scale_chosen(self, _index: int) -> None:
         log = self.cmb_scale.currentData()  # (the box follows each of them)
+        self._about_to_change(ranged=True)
         for name in self._chosen():
             self.look.set_log(name, log)
 
@@ -295,6 +343,7 @@ class AxisDialog(QDialog):
         return list(self.look.axis_names()) if self.axis == ALL else [self.axis]
 
     def _set(self, key: str, value) -> None:
+        self._about_to_change(ranged=key in ENDS)
         self._typing = True  # (it is not what changed by itself)
         try:
             if key in ENDS:
@@ -320,12 +369,21 @@ class AxisDialog(QDialog):
             self._set(key, value)
 
     def _reverse_toggled(self, reverse: bool) -> None:
+        self._about_to_change(ranged=True)
         self.look.set_reverse(self.axis, reverse)
 
+    def _autoscale(self) -> None:
+        self._about_to_change(ranged=True)
+        self._edited, self._ends = "", {}
+        for name in self._chosen():
+            self.look.autoscale_axis(name)
+
     def _frame_toggled(self, shown: bool) -> None:
+        self._about_to_change()
         self.look.set_frame(shown)
 
     def _all_automatic(self) -> None:
+        self._about_to_change(ranged=True)
         if self.axis == ALL:
             self.look.all_automatic()
         else:

@@ -84,6 +84,7 @@ class GraphTests(GraphCase):
                     tick_reverse(dialog)
                     self.assertEqual(shown(dialog), boxes)
                     self.assertEqual(look.state(), state)
+                    dialog.btn_apply.click()
                     dialog.close()
 
     def test_high_to_low_is_the_same_state(self) -> None:
@@ -155,6 +156,7 @@ class GraphTests(GraphCase):
         look, view = window.graph_look, window.plot_widget.getViewBox()
         look.open_dialog("bottom")
         tick_reverse(look.dialog)
+        look.dialog.btn_apply.click()
         look.dialog.close()
         low, high = view.mapViewToScene(QPointF(725.0, 1.2)), view.mapViewToScene(QPointF(710.0, 1.8))
         self.assertLess(low.x(), high.x())
@@ -223,6 +225,7 @@ class ImageTests(ImageAxesCase):
             dialog = dialog_of(window.viewer.look, name)
             tick_reverse(dialog)
         if names:
+            window.viewer.look.dialog.btn_apply.click()
             window.viewer.look.dialog.close()
         settle(40)
         return window
@@ -347,6 +350,7 @@ class SliceViewerTests(ImageAxesCase):
                     dialog = dialog_of(view.look, name)
                     self.assertEqual(shown(dialog)["reverse"], (False, True))
                     tick_reverse(dialog)
+                    dialog.btn_apply.click()
                     dialog.close()
                     self.assertEqual(view.box.xInverted() if level else view.box.yInverted(), not usual)
                     self.assertEqual((view.top.vb.xInverted(), view.dock_side.vb.yInverted()), (view.box.xInverted(), view.box.yInverted()))

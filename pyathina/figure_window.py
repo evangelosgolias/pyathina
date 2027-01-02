@@ -569,7 +569,7 @@ class PanelAxes(QObject):
     changed = pyqtSignal()
     kind = None  # no new graph begins like it
     keys = KEYS
-    has_scales = False  # those of the window
+    has_scales = has_autoscale = False  # those of the window
 
     def __init__(self, figure: FigureWindow, key: str) -> None:
         super().__init__(figure)
@@ -636,6 +636,28 @@ class PanelAxes(QObject):
     def set_reverse(self, name: str, reverse: bool) -> None:
         typed = self.typed(name)
         self.set_range(name, typed.get("from"), typed.get("to"), reverse)
+
+    def axes_now(self) -> dict:
+        """As that of a window."""
+        panel = self._panel
+        return {
+            "axes": deepcopy(panel.axes),
+            "words": [
+                {name: words[name] for name in self.axis_names() if name in words}
+                for words in (panel.words, panel.typed_for, panel.typed_after)
+            ],
+        }
+
+    def put_axes(self, before: dict, *, ranges: bool) -> None:
+        def change() -> None:
+            panel = self._panel
+            panel.axes = deepcopy(before["axes"])
+            for words, kept in zip((panel.words, panel.typed_for, panel.typed_after), before["words"]):
+                for name in self.axis_names():
+                    words.pop(name, None)
+                words.update(kept)
+
+        self.window.do(change)
 
     def set_grid(self, names: Sequence[str], shown: bool) -> None:
         def change() -> None:
@@ -1477,7 +1499,7 @@ class FigureWindow(QMainWindow):
     def close_axis_dialog(self) -> None:
         dialog, self.axis_dialog = self.axis_dialog, None
         if dialog is not None:
-            dialog.close()
+            dialog.leave()
             dialog.look.deleteLater()
             dialog.deleteLater()
 

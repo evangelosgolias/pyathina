@@ -161,6 +161,7 @@ class AxesLook(QObject):
     on_image = False
     keys = KEYS  # what can be typed in the Axis dialog
     has_scales = False  # whether its axes can be logarithmic
+    has_autoscale = True
 
     def __init__(
         self, window: QWidget, kind: str | None, plot: pg.PlotItem, autoscale: Callable[[], None], sides: Sequence[str]
@@ -345,6 +346,42 @@ class AxesLook(QObject):
         typed = self.typed(name)
         self.set_range(name, typed.get("from"), typed.get("to"), reverse)
 
+    def autoscale_axis(self, name: str) -> None:
+        """All along one axis, also where a range was typed for it."""
+        self.set_range(name, None, None, self.turned(name)[0])
+        self.show_all(name)
+        self.changed.emit()
+
+    def axes_now(self) -> dict:
+        """What the Axis dialog can change, for :meth:`put_axes`."""
+        return {
+            "typed": {name: {key: own[key] for key in KEYS if key in own} for name in self.axis_names() for own in (self.axes[name].own,)},
+            "of": {name: self._typed_of(name) for name in self.axis_names()},
+            "frame": self.framed(), "view": self._view_now(),
+        }
+
+    def _typed_of(self, name: str) -> tuple:
+        return self.shows(name), modes_on(self.plot)
+
+    def put_axes(self, before: dict, *, ranges: bool) -> None:
+        """The axes as they were; not one that shows something else since.
+        ``ranges``: what is seen of them, too. Without, a zoom stays."""
+        view = before["view"] if ranges else self._view_now()
+        still = [name for name in self.axis_names() if before["of"].get(name) == self._typed_of(name)]
+        for name in still:
+            own = self.axes[name].own
+            self._put(name, {**{key: own[key] for key in STYLES if key in own}, **before["typed"][name]})
+        if before["frame"] != self.framed():
+            self.set_frame(before["frame"])
+        self._put_view(view, still)
+        self.changed.emit()
+
+    def _view_now(self):
+        raise NotImplementedError
+
+    def _put_view(self, view, names: Sequence[str]) -> None:
+        raise NotImplementedError
+
     def set_grid(self, names: Sequence[str], shown: bool) -> None:
         """Lines across the graph, in place of the ticks of these axes."""
         for name in names:
@@ -410,6 +447,8 @@ class AxesLook(QObject):
         self.dialog.open_for(name or self.dialog.axis)
 
     def close_dialog(self) -> None:
+        if self.dialog is not None:
+            self.dialog.leave()
         dialogs, self.dialog, self.text_dialog = (self.dialog, self.text_dialog), None, None
         for dialog in dialogs:
             if dialog is not None:
@@ -864,6 +903,31 @@ class GraphLook(AxesLook):
         """A curve came to an axis that was not there."""
         self._turn_as_typed(name)
         self.show_all(name)
+
+    def axes_now(self) -> dict:
+        return {**super().axes_now(), "log": {name: self.is_log(name) for name in self.axis_names()}}
+
+    def put_axes(self, before: dict, *, ranges: bool) -> None:
+        for name in self.axis_names():
+            if before["log"].get(name, self.is_log(name)) != self.is_log(name):
+                self.set_log(name, before["log"][name])
+        super().put_axes(before, ranges=ranges)
+
+    def _view_now(self) -> dict[str, tuple]:
+        """The range of each axis, and whether it follows new values."""
+        found = {}
+        for name in self.axis_names():
+            view, number = self._leading(name).view_of(name), 0 if name == "bottom" else 1
+            found[name] = view.viewRange()[number], view.state["autoRange"][number]
+        return found
+
+    def _put_view(self, view: dict[str, tuple], names: Sequence[str]) -> None:
+        for name in names:
+            if name in view:
+                its, number = self._leading(name).view_of(name), 0 if name == "bottom" else 1
+                ends, follows = view[name]
+                its.setRange(**{("xRange", "yRange")[number]: ends}, padding=0.0, disableAutoRange=False)
+                its.state["autoRange"][number] = follows
 
     def is_log(self, name: str) -> bool:
         return self.axes[name].logMode
@@ -1479,6 +1543,17 @@ class ImageLook(AxesLook):
 
     def put_ranges(self, chosen: Sequence[bool] = (True, True)) -> None:
         self._show({name: ends for wanted, (name, axis) in zip(chosen, self.axes.items()) if wanted and (ends := self._ends(axis))})
+
+    def _view_now(self) -> list | None:
+        """What is seen of a zoomed image."""
+        return None if self.at_home() else self.plot.vb.viewRange()
+
+    def _put_view(self, view: list | None, names: Sequence[str]) -> None:
+        if view is None:
+            self.autoscale()
+        elif names:
+            self.plot.getViewWidget().settle_axis_sizes()
+            self.plot.vb.setRange(xRange=view[0], yRange=view[1], padding=0.0)
 
     def show_all(self, name: str) -> None:
         ranges = {one: ends for one, axis in self.axes.items() if (ends := self._ends(axis))}

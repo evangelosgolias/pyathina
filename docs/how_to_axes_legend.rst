@@ -73,7 +73,7 @@ The dialog Axis
    :alt: The graph with the dialog Axis beside it. The typed values are black, the automatic ones gray.
    :width: 100%
 
-   The graph follows while you type.
+   The graph follows while you type. **Apply** keeps the changes, **Cancel** takes them back.
 
 .. list-table::
    :header-rows: 1
@@ -89,6 +89,9 @@ The dialog Axis
      - The words beside the axis, with the :ref:`codes <typed-codes>` below.
    * - **Range**
      - The lowest and the highest number. One of the two boxes can stay automatic.
+   * - **Autoscale**
+     - From the lowest to the highest number of the curves on this axis, in place of a typed range or a zoom: also for a
+       curve that you multiplied or moved. For an image, all of it.
    * - **Reverse**
      - The axis runs the other way: from high to low in a graph, as for binding energies. It is ticked by itself where
        athina draws an axis so. A range typed from high to low ticks it, too. Only the drawing turns: the data, their
@@ -111,11 +114,16 @@ The dialog Axis
    * - **Frame on all four sides**
      - Lines above and at the right too. Ticks that point inside stand there as well.
 
+* **Apply** keeps the changes, and the window stays open. **Cancel** closes it and puts the axes back as they were when you
+  last pressed **Apply**, or as they were before your first change: all axes you changed, not only the one you see. Esc and
+  the close button of the window do the same. If you close the graph first, the changes stay.
 * **Gray is automatic, black is yours** (white in the dark appearance). A gray value follows when you zoom; a black one
   stays. Empty a box and it is automatic again.
 * **All Automatic** does so for all boxes of this axis, and takes the frame away. For **All** the titles and ranges stay.
   Fonts, sizes and colors belong to the window Text.
-* **Autoscale** (⌘A) comes back to the range you typed.
+* The key for Autoscale (⌘A) comes back to the range you typed. The button **Autoscale** here puts the curves' own range in
+  its place.
+* On a figure page there is no button **Autoscale**: a panel shows what its window shows.
 * **Save default** makes new graphs of the same kind begin like this one: ticks, minor ticks, labels and decimals
   of both axes, the frame, the legend and the styles of the texts. Titles, ranges and **Ticks every** are not kept. The kinds are line, z, t, plane
   and XPS profiles and saved profiles. Open windows stay as they are. To clear a default, press **All Automatic** for
