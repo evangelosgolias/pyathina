@@ -7,8 +7,8 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
-Next release
-------------
+1.82.0 — 2 January 2027
+-----------------------
 
 Windows and graphs were improved in many places, from a list of wishes: see "New in the windows and graphs" below. There are also
 corrections from a long search for wrong numbers through every part of the program: about 170 faults, most of them in cases that are rare,
