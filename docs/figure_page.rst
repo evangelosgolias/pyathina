@@ -38,7 +38,7 @@ Make a figure
    has no room it cannot be dropped.
 5. **Double-click a word** to type over it: a name of a curve, the title of an axis or of
    a color bar. ``_{...}``, ``^{...}`` and ``\mu`` make subscripts, superscripts and Greek
-   letters (:ref:`typed-codes`). When the data get another unit or become something else,
+   letters, ``\b{...}`` and ``\red{...}`` bold and colored ones (:ref:`typed-codes`). When the data get another unit or become something else,
    your title stays, and the last line says what it was typed for.
 6. **Double-click the numbers of an axis** for its range, ticks, decimals and frame, in the
    same dialog as in the window (:ref:`axis-dialog`). What you type here is for this panel

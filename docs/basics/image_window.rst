@@ -59,8 +59,9 @@ The mouse
      - Autoscale (fit the image). The **A** button that appears in the top-left
        corner does the same.
    * - Double-click the numbers of an axis
-     - Its range, ticks, decimals and text size (:ref:`image-axes`). Double-click
-       its title to type over it.
+     - Its range, ticks and decimals (:ref:`image-axes`). Double-click
+       its title to type over it. Right-click > **Text…** for font, size and
+       color (:ref:`text-window`).
    * - ⌘Z
      - Previous view (zooms, pans and autoscales are remembered).
    * - Right-click
@@ -311,15 +312,17 @@ draws; **Done** (or ⌘T again) gives the mouse back to the image. The panel
 works on the window in front, says its name, and follows you when you click
 another one. It draws on graphs too (:ref:`drawing-on-graphs`).
 
-1. **Tools** — select; text (click, then type; ``_{…}``, ``^{…}`` and ``\mu``
-   work, :ref:`typed-codes`); line and arrow (drag, ⇧ for
+1. **Tools** — select; text (click, then type; ``_{…}``, ``\mu``, ``\b{…}``
+   and the other :ref:`codes <typed-codes>` work); line and arrow (drag, ⇧ for
    45° steps); rectangle and ellipse (drag, ⇧ for squares and circles);
    polygon (click the corners; double-click, ↵ or a click on the first
    corner finishes, Esc cancels).
 2. **Scale bar…** and **Color wheel…** — a scale bar at the bottom right or
    a color wheel at the top right of the visible image (see below).
 3. **Style** — line color, width and dash; **Fill** color and opacity (for
-   text: a box behind it); arrow **Heads**; **Text** size and bold. They
+   text: a box behind it); arrow **Heads**; **Text** font and size, and
+   **B**, **I**, **U** and **S** for bold, italic, underline and
+   strikethrough. They
    change the selected objects and the next ones you draw; what does not
    apply to the selection is greyed out.
 4. **Pin to** — **Image**: the object stays on its feature when you zoom or
@@ -353,7 +356,7 @@ and gets longer or shorter on screen as you zoom, growing away from the
 nearest edge. Drag it to move it. Drag one of its ends for another length:
 the other end stays, and the length snaps to 1, 2 or 5 times a power of
 ten. Double-click it, or right-click > **Edit length…**, to type one. Line
-color and width style the bar; fill and text size style the label.
+color and width style the bar; fill, font, text size and **B**, **I**, **U**, **S** style the label.
 
 **Measurement marks.** **Mark distance** and **Mark angle** in the panel **Image
 measurements** (:ref:`measuring`) keep a measurement on the image as a mark: a line

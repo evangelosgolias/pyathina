@@ -127,7 +127,7 @@ Images and graphs
    * - **⌘A** / double-click
      - Autoscale
    * - **Double-click** the numbers or the title of an axis, a name in the legend, a curve
-     - Change how it looks (:doc:`../how_to_axes_legend`)
+     - Change how it looks (:doc:`../how_to_axes_legend`). Right-click > **Text…** for its font, size and color
    * - **⌘Z**
      - Previous view (in the Data Browser: undo the last move)
    * - **⌘C**

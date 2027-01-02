@@ -10,6 +10,14 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
+* New: **Right-click > Text…** on a graph or an image (also **Graph > Text…**) sets the words, font, size, color, bold, italic, underline
+  and strikethrough of each text: the title, the titles and numbers of the axes, and every name in the legend, one by one or all
+  together (:ref:`text-window`).
+* New: codes for some letters only, in everything you type: ``\b{…}`` bold, ``\i{…}`` italic, ``\u{…}`` underline, ``\s{…}`` strikethrough,
+  ``\red{…}`` a color, ``\16{…}`` a size, ``\Arial{…}`` a font, ``\red,b,16{…}`` together (:ref:`typed-codes`).
+* **Text size** moved from the dialog Axis to **Right-click > Text…**. Sizes you set before, also as a default, stay.
+* Text from the drawing tools (⌘T) can have another font, and be italic, underlined and struck through.
+* Figure pages take the colors and styles of the texts from the window; font and size stay those of the journal.
 * The number of a new **scale bar** has no black box behind it. A thin dark edge, as the bar has, keeps it readable on light images. For a
   box, click the bar with the drawing tools (⌘T) and tick **Fill**.
 

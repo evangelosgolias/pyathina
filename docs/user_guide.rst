@@ -32,7 +32,7 @@ The menu bar is **File**, **Edit**, **Data**, **Image**, **Profiles**, **Analysi
   Quantify, the Photoemission Database, Spectral PCA, Particle Analysis and **STXM** (OD,
   element maps, the reference fit, the OD spectrum, an RGB composite).
 * **Graph** is for what a graph or an image window shows: Plot Y vs X (:ref:`plot-y-vs-x`),
-  **Axes…** and **Legend** (:ref:`axes-legend`), the contrast panel, **Display Settings** (views,
+  **Axes…**, **Text…** and **Legend** (:ref:`axes-legend`), the contrast panel, **Display Settings** (views,
   display ranges, Square Image), Info Cursor, Drawing Tools, **Measure Distances** (I), Linked View (checked
   while the front image is linked), Overlay, Slice Viewer, New Figure and Figures, the pages for
   a paper (:ref:`figure-page`), **Duplicate Graph** (⇧D: :ref:`duplicate-graph`), and Save Graph

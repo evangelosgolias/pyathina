@@ -35,6 +35,8 @@ What to do with the mouse
      - Right-click > **Title**. On a graph without one you type it there.
    * - Rename a curve in the legend
      - **Double-click its name** and type
+   * - Change the font, size, color or style of a title, of numbers or of a name in the legend
+     - Right-click it > **Text…**, or **Graph > Text…** (:ref:`below <text-window>`)
    * - Show or hide the legend, also of one curve
      - **Graph > Legend**, or right-click > **Legend**
    * - Put the names in the legend in another order
@@ -70,8 +72,8 @@ The dialog Axis
    * - Box
      - What it sets
    * - **Axis**
-     - Which axis you change: **Bottom**, **Left** or **All**. **All** sets the minor ticks, where ticks point, labels,
-       decimals and text size of all axes at once; a box is empty where the axes differ. What belongs to one axis is gray
+     - Which axis you change: **Bottom**, **Left** or **All**. **All** sets the minor ticks, where ticks point, labels and
+       decimals of all axes at once; a box is empty where the axes differ. What belongs to one axis is gray
        there.
    * - **Title**
      - The words beside the axis, with the :ref:`codes <typed-codes>` below.
@@ -92,29 +94,69 @@ The dialog Axis
        ticks and the frame stay. Right-click > **Axis…** is the way back when nothing is left to double-click.
    * - **Decimals**
      - Digits after the point.
-   * - **Text size**
-     - Of the numbers and the title of this axis, from 4 to 72 points.
    * - **Frame on all four sides**
      - Lines above and at the right too. Ticks that point inside stand there as well.
 
 * **Gray is automatic, black is yours** (white in the dark appearance). A gray value follows when you zoom; a black one
   stays. Empty a box and it is automatic again.
 * **All Automatic** does so for all boxes of this axis, and takes the frame away. For **All** the titles and ranges stay.
+  Fonts, sizes and colors belong to the window Text.
 * **Autoscale** (⌘A) comes back to the range you typed.
-* **Save default** makes new graphs of the same kind begin like this one: ticks, minor ticks, labels, decimals and text
-  size of both axes, the frame and the legend. Titles, ranges and **Ticks every** are not kept. The kinds are line, z, t, plane
+* **Save default** makes new graphs of the same kind begin like this one: ticks, minor ticks, labels and decimals
+  of both axes, the frame, the legend and the styles of the texts. Titles, ranges and **Ticks every** are not kept. The kinds are line, z, t, plane
   and XPS profiles and saved profiles. Open windows stay as they are. To clear a default, press **All Automatic** for
-  **All**, have the legend as in a new graph, and press **Save default** again.
+  **All**, press **Automatic** for **All** in the window Text, have the legend as in a new graph, and press **Save default**
+  again.
 * In the :doc:`console <console_guide>`, ``ModifyGraph noLabel(bottom)=1`` leaves the title only, ``=2`` nothing and
   ``=0`` brings both back, as in Igor; without ``(bottom)`` it is for all axes of the graph or image in front.
 * On a log axis **Ticks every**, **Minor ticks** and **Decimals** do nothing.
 
+.. _text-window:
+
+The window Text
+---------------
+
+Right-click > **Text…** sets how each text of the graph looks. Right-click a title, the numbers of an axis or a name in the
+legend, and that text is chosen.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Box
+     - What it sets
+   * - **Text of**
+     - Which text you change: the title, the title or the numbers of an axis, one name in the legend, **Legend, all names**,
+       or **All**.
+   * - **Words**
+     - What is written, with the :ref:`codes <typed-codes>` below. Empty it and the automatic words come back. It is gray
+       for numbers and for several texts.
+   * - **Font**
+     - One of the fonts of this computer, or **Automatic**.
+   * - **Size**
+     - From 4 to 72 points. The graph makes room for larger text.
+   * - **Color**
+     - **Automatic** is black, and light in the dark appearance. A color you choose stays in both.
+   * - **Style**
+     - **B** bold, **I** italic, **U** underline, **S** strikethrough.
+
+* **Only some letters:** select them in **Words**, then choose font, size, color or style. athina writes the code around
+  them.
+* A box is empty where several texts differ. What you choose there is for all of them.
+* **Automatic** gives this text, or all of them, the look of athina again. The words stay.
+* **Save default** makes new graphs of the same kind begin with these styles, as in the dialog Axis, which has the same
+  button. Of a legend it keeps the style of all names, not that of one name. Words are not kept.
+* The style of a name stays with its curve, also in another order.
+* **File > Export > Graphics…** of an image has a **Text size**: it goes before the sizes set here. With **Same as window** these
+  stay.
+
 .. _typed-codes:
 
-Subscripts, superscripts and Greek letters
-------------------------------------------
+Codes in typed words
+--------------------
 
-In titles, also the one above the graph, in names in the legend and in text you draw:
+In titles, also the one above the graph, in names in the legend, in text you draw and in the words of a
+:doc:`figure page <figure_page>`:
 
 .. list-table::
    :header-rows: 1
@@ -130,8 +172,27 @@ In titles, also the one above the graph, in names in the legend and in text you 
      - µ\ :sub:`B`, µm, α, Δ
    * - ``\AA^{-1}``, ``\deg``, ``\pm``, ``\times``, ``\cdot``, ``\minus``
      - Å\ :sup:`−1`, °, ±, ×, ·, −
+   * - ``\b{bold}``, ``\i{italic}``
+     - **bold**, *italic*
+   * - ``\u{text}``, ``\s{text}``
+     - underlined text, text struck through
+   * - ``\red{text}``, ``\#1976d2{text}``
+     - Text in this color: an English name or a number
+   * - ``\16{text}``
+     - Text of 16 points (4 to 72)
+   * - ``\Arial{text}``, ``\Times New Roman{text}``
+     - Text in this font
+   * - ``\red,b,16{text}``
+     - All of them at once
+   * - ``\b{Fe L_{3}} edge``
+     - **Fe L**\ :sub:`3` edge, with a bold 3: codes can stand in each other
    * - ``Fe_plus``, ``x^2``: without braces, as typed
      - Fe_plus, x^2
+
+The rule is always the same: a backslash, what you want, and the letters in braces. A code that athina does not know, such as
+a font that is not on this computer, or a brace that is not closed, stays as you typed it. A Greek letter or a sign
+before a brace stays one: ``\mu{B}`` is µ{B}. The codes of Igor Pro, such as ``\f01`` and ``\Z16``, are not used here.
+Names of datasets are never read as codes.
 
 .. _image-axes:
 
@@ -144,7 +205,7 @@ Images
 
    A layer of a band map, its axes from −1 to 1.
 
-Images and stacks have the same dialog for the axes above and at the left, and so have the three views of the
+Images and stacks have the same dialog and the same window Text for the axes above and at the left, and so have the three views of the
 :doc:`Slice viewer <basics/slice_viewer>`. All layers share it. What is different:
 
 * **Range** is the part of the image you see, up to its edge where a box is automatic.
@@ -185,7 +246,7 @@ In the windows of the tools
 
 The graphs of **Peak fitting**, **XMCD sum rules**, the fits of one pixel (**Inspect Moment Maps** and **Inspect XMLD
 Fit**), **XPS background**, **Baseline**, **Spectral PCA**, **Reference fit** and **Stitch Spectra**, and the profiles in
-the column of the **Slice viewer**, have the dialog, the titles and, where there is one, the legend.
+the column of the **Slice viewer**, have the dialog, the window Text, the titles and, where there is one, the legend.
 
 * The look lasts **while the window is open** and is not kept with the experiment. So it is with the three views of the
   Slice viewer.
@@ -201,7 +262,10 @@ On the figure page
 A panel has the look of its window: titles, range, ticks, frame, legend and drawing (:doc:`figure_page`). Above it
 stands the title that you typed; the name of a dataset, which a window puts there, does not. Double-click
 the numbers of an axis there for the same dialog. What you type on the page is for this panel only, and stays when the
-window changes. All text has the size of the journal, so there is no **Text size**.
+window changes.
+
+Colors, bold, italic, underline and strikethrough come from the window, and the codes work in words you type on the page.
+The font and the size are those of the journal for all text: a font or a size set in the window is not used there.
 
 When the axis shows something else
 ----------------------------------

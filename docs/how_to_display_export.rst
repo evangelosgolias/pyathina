@@ -161,7 +161,8 @@ image's edge moves inside.
 4. **Resolution** — pixels per inch: 300 to 600 dpi for print, 72 for the
    screen; type any other value.
 5. **Text size** — of the axis labels and numbers, in points (8 pt at
-   first), or as in the window.
+   first), or as in the window. Font, color and style are always as in the
+   window (:ref:`text-window`).
 6. **Output** — the figure's size, and the pixels of a PNG, TIFF or JPEG.
 
 **Image and axes only** leaves the histogram out. The axis lines and ticks
