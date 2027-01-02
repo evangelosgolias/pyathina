@@ -668,12 +668,11 @@ class InfoCursor(QObject):
         item = self._trace(traces)
         if item is None:
             return
-        xs, _ys = plot_options.curve_drawn(item)
-        position = self._point_position(item)
+        xs, _ys = plot_options.curve_on_axes(item)
         log_x, _log_y = log_axes(self.plot)
-        if self._placed and position is not None:
+        if self._placed and self._point_position(item) is not None:
             (x0, x1), _ = self.view_box.viewRange()
-            if min(x0, x1) <= to_view(position[0], log_x) <= max(x0, x1):
+            if min(x0, x1) <= to_view(xs[min(self.point, len(xs) - 1)], log_x) <= max(x0, x1):
                 return
         self.point = _nearest(np.asarray(xs, dtype=np.float64), from_view(x, log_x))
         self._placed = True
@@ -821,8 +820,8 @@ class InfoCursor(QObject):
         self.point = min(self.point, len(plot_options.curve_drawn(item)[0]) - 1)
         if math.isfinite(x):
             self._last_x = x
-        log_x, log_y = log_axes(self.plot)
-        view_x, view_y = to_view(x, log_x), to_view(y, log_y)
+        # It sits where the point is drawn, and reads its data.
+        view_x, view_y = (float(values[self.point]) for values in self._points_in_view(item))
         self._set_target(
             view_x if math.isfinite(view_x) else 0.0,
             view_y if math.isfinite(view_y) else 0.0,
@@ -885,7 +884,7 @@ class InfoCursor(QObject):
     def _points_in_view(self, item) -> tuple[np.ndarray, np.ndarray]:
         """The points of a trace where the view has them (log axes: their
         log10; NaN: no place)."""
-        xs, ys = plot_options.curve_drawn(item)
+        xs, ys = plot_options.curve_on_axes(item)
         log_x, log_y = log_axes(self.plot)
         with np.errstate(divide="ignore", invalid="ignore"):
             xs = np.asarray(xs, dtype=np.float64)

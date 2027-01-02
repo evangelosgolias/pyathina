@@ -610,6 +610,13 @@ class CommandsMixin:
                 lambda: self._look_in_front() is not None,
             ),
             UserCommand(
+                "graph_curves",
+                "Curves of the graph in front: color, markers, bars, fill, offset, multiplier",
+                self.open_graph_curves,
+                "Graph",
+                lambda: hasattr(self._window_to_title(), "show_curves_dialog"),
+            ),
+            UserCommand(
                 "graph_text",
                 "Texts of the graph or image in front: font, size, color, bold, italic",
                 self.open_graph_text,
@@ -1154,7 +1161,7 @@ class CommandsMixin:
             texts["check_updates"] = ("athina", *texts["check_updates"][1:])
         front = self._front_window()
         graph = front is not None and front is self._one_d_operations_target
-        for_graphs = {"peak_fit", "graph_axes", "graph_text", "graph_legend", "tip:calibrate", "tip:compare", "tip:axis"}
+        for_graphs = {"peak_fit", "graph_axes", "graph_curves", "graph_text", "graph_legend", "tip:calibrate", "tip:compare", "tip:axis"}
         shortcuts = self._effective_command_shortcuts()
         found = []
         for command in self._commands.values():

@@ -1,27 +1,19 @@
+"""How a curve of a graph is drawn: the one record that windows, experiments,
+saved graphs and figures share (the Curves window sets it, and
+:mod:`pyathina.curve_drawing` draws it)."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 import json
+import math
 
+import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QSettings, Qt, pyqtSignal
+from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (
-    QCheckBox,
-    QColorDialog,
-    QComboBox,
-    QDialogButtonBox,
-    QDoubleSpinBox,
-    QFormLayout,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QSlider,
-    QSpinBox,
-    QVBoxLayout,
-)
 
+from pyathina.formatting import parse_finite
 from pyathina.theme import display_color
 from pyathina.settings import app_settings, kept_or_usual
 
@@ -49,6 +41,52 @@ SYMBOL_LABELS = {
     "x": "Cross",
 }
 
+# As Igor calls them.
+MODE_LABELS = {
+    "lines": "Lines between points",
+    "sticks": "Sticks to zero",
+    "markers": "Markers",
+    "both": "Lines and markers",
+    "bars": "Bars",
+}
+
+
+def _number(value, usual: float = 0.0) -> float:
+    found = parse_finite(str(value))
+    return usual if found is None else float(found)
+
+
+@dataclass(frozen=True)
+class CurvePlace:
+    """Where a curve is drawn: multiplier × data + offset, along x and y. The
+    data stay as they are, and so do all numbers that are read of them."""
+
+    x_offset: float = 0.0
+    y_offset: float = 0.0
+    x_multiplier: float = 1.0
+    y_multiplier: float = 1.0
+
+    def normalized(self) -> CurvePlace:
+        """A multiplier of 0 is none, as in Igor."""
+        return CurvePlace(
+            _number(self.x_offset), _number(self.y_offset),
+            _number(self.x_multiplier) or 1.0, _number(self.y_multiplier) or 1.0,
+        )
+
+    def on_axes(self, x, y) -> tuple[np.ndarray, np.ndarray]:
+        """Where the axes have the x and y of the data."""
+        return (
+            self.x_multiplier * np.asarray(x) + self.x_offset,
+            self.y_multiplier * np.asarray(y) + self.y_offset,
+        )
+
+    def data_x(self, x):
+        """The x of the data that is drawn at ``x``."""
+        return (np.asarray(x) - self.x_offset) / self.x_multiplier
+
+
+AS_IT_IS = CurvePlace()
+
 
 def _normalized_color(value: str, fallback: str) -> str:
     color = QColor(str(value))
@@ -65,9 +103,10 @@ def _color_with_opacity(value: str, opacity: float) -> QColor:
     return color
 
 
-def _full_brightness_picker_color(value: str) -> QColor:
-    """Open the native color wheel visibly instead of at a black value."""
-    color = QColor(_normalized_color(value, "#000000"))
+def picker_color(value: str, opacity: float) -> QColor:
+    """A color for a color dialog to begin with. The Mac's color wheel is all
+    black at a black one."""
+    color = _color_with_opacity(value, opacity)
     hue, saturation, _value, alpha = color.getHsv()
     color.setHsv(max(0, hue), saturation, 255, alpha)
     return color
@@ -84,6 +123,9 @@ class ProfileCurveStyle:
     fill_enabled: bool = False
     fill_color: str = "#000000"
     fill_opacity: float = 0.18
+    mode: str = ""  # one of MODE_LABELS; "": by the symbol, as before 1.83
+    axis: str = ""  # "left", "right" or where the curve usually is
+    place: CurvePlace = AS_IT_IS
 
     def normalized(self, *, default_color: str = "#000000") -> "ProfileCurveStyle":
         line_style = str(self.line_style)
@@ -92,8 +134,18 @@ class ProfileCurveStyle:
         symbol = str(self.symbol)
         if symbol not in SYMBOL_LABELS:
             symbol = "none"
+        mode = str(self.mode)
+        if mode in ("sticks", "bars"):
+            symbol = "none"
+        elif mode == "markers":
+            symbol = "o" if symbol == "none" else symbol
+        else:
+            mode = "lines" if symbol == "none" else "both"
         return replace(
             self,
+            mode=mode,
+            axis=self.axis if self.axis in ("left", "right") else "",
+            place=self.place.normalized(),
             color=_normalized_color(self.color, default_color),
             width=max(0.5, min(float(self.width), 12.0)),
             line_style=line_style,
@@ -115,8 +167,27 @@ class ProfileCurveStyle:
             fill_color=normalized if not self.fill_enabled else self.fill_color,
         )
 
+    def with_mode(self, mode: str) -> ProfileCurveStyle:
+        """``mode``: one of :data:`MODE_LABELS`."""
+        symbol = "o" if mode in ("markers", "both") and self.symbol == "none" else self.symbol
+        return replace(self, mode=mode, symbol="none" if mode == "lines" else symbol).normalized(default_color=self.color)
+
+    def at_place_of(self, other: ProfileCurveStyle) -> ProfileCurveStyle:
+        """This look, with what belongs to the ``other`` curve and to no look:
+        its axis and its place."""
+        return replace(self, axis=other.axis, place=other.place)
+
     def to_dict(self) -> dict:
+        """As plain values. What is new since 1.82 only where it is used: a
+        graph without it is the same record in both."""
         style = self.normalized(default_color=self.color)
+        later = {}
+        if style.mode in ("markers", "sticks", "bars"):
+            later["mode"] = style.mode
+        if style.axis:
+            later["axis"] = style.axis
+        if style.place != AS_IT_IS:
+            later["place"] = asdict(style.place)
         return {
             "color": style.color,
             "width": float(style.width),
@@ -127,6 +198,7 @@ class ProfileCurveStyle:
             "fill_enabled": bool(style.fill_enabled),
             "fill_color": style.fill_color,
             "fill_opacity": float(style.fill_opacity),
+            **later,
         }
 
     @classmethod
@@ -138,6 +210,8 @@ class ProfileCurveStyle:
     ) -> "ProfileCurveStyle":
         if not isinstance(payload, dict):
             return cls(color=_normalized_color(default_color, "#000000"))
+        place = payload.get("place")
+        place = place if isinstance(place, dict) else {}
         return cls(
             color=str(payload.get("color", default_color)),
             width=float(payload.get("width", 4.0)),
@@ -148,6 +222,9 @@ class ProfileCurveStyle:
             fill_enabled=bool(payload.get("fill_enabled", False)),
             fill_color=str(payload.get("fill_color", payload.get("color", default_color))),
             fill_opacity=float(payload.get("fill_opacity", 0.18)),
+            mode=str(payload.get("mode", "")),
+            axis=str(payload.get("axis", "")),
+            place=CurvePlace(**{one.name: place[one.name] for one in fields(CurvePlace) if one.name in place}),
         ).normalized(default_color=default_color)
 
 
@@ -220,7 +297,7 @@ def save_profile_curve_style(
     """Keep ``style`` as the default. Its color is no part of it while the
     curve still has its own (``own_color``): a wider black curve would make
     every new one black."""
-    payload = style.to_dict()
+    payload = style.at_place_of(ProfileCurveStyle()).to_dict()
     if own_color is not None and payload["color"] == _normalized_color(own_color, ""):
         color = payload.pop("color")
         if payload["fill_color"] == color:
@@ -241,6 +318,8 @@ def profile_curve_pen(style: ProfileCurveStyle):
 
 def apply_profile_curve_style(curve, style: ProfileCurveStyle) -> None:
     normalized = style.normalized(default_color=style.color)
+    if hasattr(curve, "set_drawing"):  # (pyathina.curve_drawing; the curves of other windows are lines)
+        curve.set_drawing(normalized)
     pen = profile_curve_pen(normalized)
     curve.setPen(pen)
     symbol = None if normalized.symbol == "none" else normalized.symbol
@@ -263,274 +342,3 @@ def apply_profile_curve_style(curve, style: ProfileCurveStyle) -> None:
     else:
         curve.setFillLevel(None)
         curve.setBrush(None)
-
-
-class ProfileStylePanel(QFrame):
-    style_changed = pyqtSignal(str, object)
-    default_requested = pyqtSignal(object)
-    legend_toggled = pyqtSignal(bool)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent, Qt.WindowType.Popup)
-        self.setFrameShape(QFrame.Shape.StyledPanel)
-        self.setWindowTitle("Profile style")
-        self._targets: dict[str, dict] = {}
-        self._updating = False
-        self._current_style = ProfileCurveStyle()
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(6)
-
-        title = QLabel("Profile Style")
-        title.setStyleSheet("font-weight: bold;")
-        layout.addWidget(title)
-
-        form = QFormLayout()
-        form.setHorizontalSpacing(8)
-        form.setVerticalSpacing(5)
-
-        self.cmb_target = QComboBox()
-        form.addRow("Target", self.cmb_target)
-
-        self.chk_legend = QCheckBox("Show legend")
-        self.chk_legend.setToolTip("Show or hide labels for all plotted profiles")
-        form.addRow("Legend", self.chk_legend)
-
-        color_row = QHBoxLayout()
-        self.btn_color = QPushButton()
-        self.btn_color.setFixedWidth(44)
-        self.btn_color.setToolTip("Set curve color")
-        color_row.addWidget(self.btn_color)
-        color_row.addStretch()
-        form.addRow("Color", color_row)
-
-        self.spin_width = QDoubleSpinBox()
-        self.spin_width.setRange(0.5, 12.0)
-        self.spin_width.setSingleStep(0.5)
-        self.spin_width.setDecimals(1)
-        self.spin_width.setSuffix(" px")
-        form.addRow("Stroke", self.spin_width)
-
-        self.cmb_line_style = QComboBox()
-        for value, label in LINE_STYLE_LABELS.items():
-            self.cmb_line_style.addItem(label, value)
-        form.addRow("Line", self.cmb_line_style)
-
-        self.slider_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.slider_opacity.setRange(5, 100)
-        form.addRow("Opacity", self.slider_opacity)
-
-        self.cmb_symbol = QComboBox()
-        for value, label in SYMBOL_LABELS.items():
-            self.cmb_symbol.addItem(label, value)
-        form.addRow("Marker", self.cmb_symbol)
-
-        self.spin_symbol_size = QDoubleSpinBox()
-        self.spin_symbol_size.setRange(1.0, 32.0)
-        self.spin_symbol_size.setSingleStep(1.0)
-        self.spin_symbol_size.setDecimals(1)
-        self.spin_symbol_size.setSuffix(" px")
-        form.addRow("Marker size", self.spin_symbol_size)
-
-        self.chk_fill = QCheckBox("Fill to zero")
-        form.addRow("", self.chk_fill)
-
-        fill_color_row = QHBoxLayout()
-        self.btn_fill_color = QPushButton()
-        self.btn_fill_color.setFixedWidth(44)
-        self.btn_fill_color.setToolTip("Set fill color")
-        fill_color_row.addWidget(self.btn_fill_color)
-        fill_color_row.addStretch()
-        form.addRow("Fill color", fill_color_row)
-
-        self.spin_fill_opacity = QSpinBox()
-        self.spin_fill_opacity.setRange(0, 100)
-        self.spin_fill_opacity.setSuffix(" %")
-        form.addRow("Fill alpha", self.spin_fill_opacity)
-
-        layout.addLayout(form)
-
-        buttons = QDialogButtonBox()
-        self.btn_reset = buttons.addButton(
-            "Reset",
-            QDialogButtonBox.ButtonRole.ResetRole,
-        )
-        self.btn_default = buttons.addButton(
-            "Save default",
-            QDialogButtonBox.ButtonRole.ActionRole,
-        )
-        self.btn_close = buttons.addButton(
-            "Close",
-            QDialogButtonBox.ButtonRole.RejectRole,
-        )
-        layout.addWidget(buttons)
-
-        self.cmb_target.currentIndexChanged.connect(self._target_changed)
-        self.chk_legend.toggled.connect(self._legend_toggled)
-        self.btn_color.clicked.connect(self._choose_color)
-        self.btn_fill_color.clicked.connect(self._choose_fill_color)
-        self.spin_width.valueChanged.connect(self._emit_current_style)
-        self.cmb_line_style.currentIndexChanged.connect(self._emit_current_style)
-        self.slider_opacity.valueChanged.connect(self._emit_current_style)
-        self.cmb_symbol.currentIndexChanged.connect(self._emit_current_style)
-        self.spin_symbol_size.valueChanged.connect(self._emit_current_style)
-        self.chk_fill.toggled.connect(self._fill_toggled)
-        self.spin_fill_opacity.valueChanged.connect(self._emit_current_style)
-        self.btn_reset.clicked.connect(self._reset_current_style)
-        self.btn_default.clicked.connect(self._save_current_as_default)
-        self.btn_close.clicked.connect(self.hide)
-
-    def set_targets(
-        self,
-        targets: list[dict],
-        *,
-        current_id: str | None = None,
-    ) -> None:
-        previous = current_id or str(self.cmb_target.currentData() or "")
-        self._targets = {str(target["id"]): dict(target) for target in targets}
-        self._updating = True
-        try:
-            self.cmb_target.clear()
-            for target in targets:
-                self.cmb_target.addItem(str(target["label"]), str(target["id"]))
-            index = self.cmb_target.findData(previous)
-            self.cmb_target.setCurrentIndex(max(0, index))
-        finally:
-            self._updating = False
-        self._target_changed()
-
-    def set_legend_state(self, checked: bool) -> None:
-        self._updating = True
-        try:
-            self.chk_legend.setChecked(bool(checked))
-        finally:
-            self._updating = False
-
-    def _target_id(self) -> str:
-        return str(self.cmb_target.currentData() or "")
-
-    def _target_entry(self) -> dict | None:
-        return self._targets.get(self._target_id())
-
-    def _target_changed(self) -> None:
-        if self._updating:
-            return
-        entry = self._target_entry()
-        if entry is None:
-            return
-        self._set_style(ProfileCurveStyle.from_dict(entry.get("style")))
-
-    def _set_style(self, style: ProfileCurveStyle) -> None:
-        self._current_style = style.normalized(default_color=style.color)
-        self._updating = True
-        try:
-            self.spin_width.setValue(float(self._current_style.width))
-            index = self.cmb_line_style.findData(self._current_style.line_style)
-            self.cmb_line_style.setCurrentIndex(max(0, index))
-            self.slider_opacity.setValue(int(round(self._current_style.opacity * 100)))
-            index = self.cmb_symbol.findData(self._current_style.symbol)
-            self.cmb_symbol.setCurrentIndex(max(0, index))
-            self.spin_symbol_size.setValue(float(self._current_style.symbol_size))
-            self.chk_fill.setChecked(bool(self._current_style.fill_enabled))
-            self.spin_fill_opacity.setValue(
-                int(round(self._current_style.fill_opacity * 100))
-            )
-            self._update_color_button(self.btn_color, self._current_style.color)
-            self._update_color_button(
-                self.btn_fill_color,
-                self._current_style.fill_color,
-            )
-            self._update_fill_controls()
-        finally:
-            self._updating = False
-
-    def _style_from_controls(self) -> ProfileCurveStyle:
-        return ProfileCurveStyle(
-            color=self._current_style.color,
-            width=float(self.spin_width.value()),
-            line_style=str(self.cmb_line_style.currentData() or "solid"),
-            opacity=float(self.slider_opacity.value()) / 100.0,
-            symbol=str(self.cmb_symbol.currentData() or "none"),
-            symbol_size=float(self.spin_symbol_size.value()),
-            fill_enabled=bool(self.chk_fill.isChecked()),
-            fill_color=self._current_style.fill_color,
-            fill_opacity=float(self.spin_fill_opacity.value()) / 100.0,
-        ).normalized(default_color=self._current_style.color)
-
-    def _emit_current_style(self, *_args) -> None:
-        if self._updating:
-            return
-        target_id = self._target_id()
-        if not target_id:
-            return
-        style = self._style_from_controls()
-        self._current_style = style
-        if target_id in self._targets:
-            self._targets[target_id]["style"] = style.to_dict()
-        self.style_changed.emit(target_id, style)
-
-    def _legend_toggled(self, checked: bool) -> None:
-        if self._updating:
-            return
-        self.legend_toggled.emit(bool(checked))
-
-    def _fill_toggled(self, *_args) -> None:
-        self._update_fill_controls()
-        self._emit_current_style()
-
-    def _update_fill_controls(self) -> None:
-        enabled = bool(self.chk_fill.isChecked())
-        self.btn_fill_color.setEnabled(enabled)
-        self.spin_fill_opacity.setEnabled(enabled)
-
-    def _choose_color(self) -> None:
-        color = QColorDialog.getColor(
-            _full_brightness_picker_color(self._current_style.color),
-            self,
-            "Curve color",
-        )
-        if not color.isValid():
-            return
-        self._current_style = self._current_style.with_color(color.name())
-        self._update_color_button(self.btn_color, self._current_style.color)
-        self._emit_current_style()
-
-    def _choose_fill_color(self) -> None:
-        color = QColorDialog.getColor(
-            _full_brightness_picker_color(self._current_style.fill_color),
-            self,
-            "Fill color",
-        )
-        if not color.isValid():
-            return
-        self._current_style = replace(
-            self._current_style,
-            fill_color=color.name(),
-        )
-        self._update_color_button(self.btn_fill_color, self._current_style.fill_color)
-        self._emit_current_style()
-
-    def _reset_current_style(self) -> None:
-        entry = self._target_entry()
-        if entry is None:
-            return
-        style = ProfileCurveStyle.from_dict(entry.get("default_style"))
-        self._set_style(style)
-        self._emit_current_style()
-
-    def _save_current_as_default(self) -> None:
-        style = self._style_from_controls()
-        entry = self._target_entry() or {}
-        save_profile_curve_style(style, own_color=entry.get("own_color"))
-        self.default_requested.emit(style)
-
-    def _update_color_button(self, button: QPushButton, color: str) -> None:
-        color_name = _normalized_color(color, "#000000")
-        button.setStyleSheet(
-            "QPushButton {"
-            f"background-color: {color_name};"
-            "border: 1px solid #777;"
-            "min-height: 18px;"
-            "}"
-        )

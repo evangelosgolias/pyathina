@@ -172,7 +172,7 @@ class AxesLook(QObject):
         self._default: dict = {}  # what an axis begins with
         self.dialog: AxisDialog | None = None
         self.text_dialog: TextDialog | None = None
-        self._clicked = QPointF()  # where in the scene, for the right-click menu
+        self.clicked = QPointF()  # where in the scene, for the right-click menu
         plot.scene().sigMouseClicked.connect(self._note_click)
         self.editor: _TypeOver | None = None
 
@@ -217,11 +217,11 @@ class AxesLook(QObject):
         menu.insertAction(before, action)
 
     def _note_click(self, event) -> None:
-        self._clicked = event.scenePos()
+        self.clicked = event.scenePos()
 
     def _add_dialogs_to_menu(self) -> None:
         self.add_to_menu("Axis…", self.open_dialog)
-        self.add_to_menu("Text…", lambda: self.open_text_dialog(self.text_at(self._clicked)))
+        self.add_to_menu("Text…", lambda: self.open_text_dialog(self.text_at(self.clicked)))
 
     # ............................................................ the axes
     def there(self) -> bool:

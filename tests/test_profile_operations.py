@@ -27,7 +27,7 @@ from pyathina.baseline import (
     xas_l23_background,
 )
 from pyathina.lineprofile import LineProfileWindow
-from pyathina.profile_style import ProfileCurveStyle, ProfileStylePanel
+from pyathina.profile_style import ProfileCurveStyle
 from pyathina.zprofile import ZProfileWindow
 from pyathina.profile_operations import (
     PROFILE_MIME_TYPE,
@@ -88,30 +88,21 @@ class ProfileOperationTests(unittest.TestCase):
             self.assertEqual(axis.labelUnits, "µm")
 
     def test_profile_style_native_picker_opens_at_full_brightness(self) -> None:
-        panel = ProfileStylePanel()
-        self.addCleanup(panel.close)
-        panel.set_targets(
-            [
-                {
-                    "id": "main",
-                    "label": "Profile",
-                    "style": ProfileCurveStyle(color="#000000").to_dict(),
-                    "default_style": ProfileCurveStyle().to_dict(),
-                }
-            ]
-        )
+        window = LineProfileWindow()
+        self.addCleanup(dispose, window)
+        window.set_profile_curve_style_state("main", ProfileCurveStyle(color="#000000").to_dict())
+        window.show_curves_dialog()
 
         with patch(
-            "pyathina.profile_style.QColorDialog.getColor",
+            "pyathina.curves_dialog.QColorDialog.getColor",
             return_value=QColor(),
         ) as get_color:
-            panel._choose_color()
+            window.curves_dialog.btn_color.click()
 
         initial_color = get_color.call_args.args[0]
         self.assertEqual(initial_color.value(), 255)
         self.assertEqual(initial_color.name(), "#ffffff")
-        self.assertEqual(get_color.call_args.args[2], "Curve color")
-        self.assertEqual(get_color.call_args.kwargs, {})
+        self.assertEqual(get_color.call_args.args[2], "Color of the curve")
 
     def test_expression_rejects_arbitrary_python(self) -> None:
         with self.assertRaises(ValueError):
@@ -888,10 +879,7 @@ class ProfileOperationTests(unittest.TestCase):
             for entry in window._dropped_profiles
         ]
         self.assertEqual(colors, ["#1976d2", "#43a047", "#8e24aa"])
-        window._show_profile_style_panel()
-        self.assertIsNotNone(window._profile_style_panel)
-        self.assertTrue(window._profile_style_panel.chk_legend.isEnabled())
-        window._profile_style_panel.chk_legend.setChecked(True)
+        window._set_profile_legend_visible(True)
         self.assertTrue(window.legend.isVisible())
         window._set_dropped_profile_visible(0, False)
         self.assertFalse(window._dropped_profiles[0]["curve"].isVisible())
@@ -927,7 +915,7 @@ class ProfileOperationTests(unittest.TestCase):
         window.remove_dropped_profile(0)
         self.assertTrue(window.operations_bar.extra_profiles.isHidden())
         self.assertFalse(window.legend.isVisible())
-        self.assertFalse(window._profile_style_panel.chk_legend.isChecked())
+        self.assertFalse(window._profile_legend_visible)
         self.assertFalse(window.btn_curve_menu.isEnabled())
 
 

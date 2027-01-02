@@ -565,6 +565,8 @@ class PreferencesDialog(QDialog):
         color, width, line_style, symbol = self._curve_choice()
         payload = dict(self._curve_base)
         payload.update(width=width, line_style=line_style, symbol=symbol)
+        if symbol != ProfileCurveStyle.from_dict(self._curve_base).symbol:
+            payload.pop("mode", None)  # (with or without markers, as chosen here)
         if color is None:
             payload.pop("color", None)
         else:

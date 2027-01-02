@@ -48,6 +48,10 @@ WORDS: dict[str, tuple[str, ...]] = {
     "copy_active_image": ("duplicate image",),
     "plot_y_vs_x": ("one curve against another", "Display vs", "hysteresis loop", "XY plot", "parametric plot"),
     "graph_axes": ("axis range", "axis title", "axis label", "ticks", "tick labels", "limits", "scale of the axis", "Modify Axis"),
+    "graph_curves": (
+        "line width", "line style", "color of a curve", "markers", "symbols", "bars", "sticks", "fill",
+        "offset a curve", "waterfall", "multiply a curve", "hide a curve",
+    ),
     "graph_text": (
         "font", "font size", "text size", "letters", "bold", "italic", "underline", "strikethrough", "color of text", "text color",
         "text style", "title size", "legend font",
@@ -390,7 +394,7 @@ NEEDS = {
     "repeat_processing": "a dataset with processing steps, and another image",
     "info_cursor": "an image or a graph in front", "saved_profiles_overview": "an image with saved profiles",
     "plot_y_vs_x": "two curves selected in the Data Browser",
-    "graph_axes": "an image or a graph in front", "graph_text": "an image or a graph in front", "graph_legend": "a graph with named curves in front",
+    "graph_axes": "an image or a graph in front", "graph_curves": "a graph of profiles in front", "graph_text": "an image or a graph in front", "graph_legend": "a graph with named curves in front",
     "duplicate_graph": "an image or the graph of a saved profile in front",
     "save_graph": "an image or the graph of a saved profile in front", "export_graphics": "an image window", "sum_rules": "two spectra or energy stacks",
     "action_undo": "something to take back in the window in front", "action_redo": "something undone in the window in front",

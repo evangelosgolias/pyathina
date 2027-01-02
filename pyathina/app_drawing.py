@@ -55,7 +55,7 @@ class DrawingMixin:
         window = graph if graph is not None else self._active_stack_display_window
         return window if self._drawing_layer_of(window) is not None else None
 
-    # ------------------------------------- Graph > Axes…, Text…, Legend
+    # ------------------------------------- Graph > Axes…, Curves…, Text…, Legend
     def _look_in_front(self):
         """How the axes are drawn of the graph or image in front (as for Window
         Title…, behind the Data Browser and the panels the last one); None
@@ -68,6 +68,10 @@ class DrawingMixin:
         look = self._look_in_front()
         if look is not None:
             look.open_dialog()
+
+    def open_graph_curves(self) -> None:
+        if hasattr(window := self._window_to_title(), "show_curves_dialog"):
+            window.show_curves_dialog()
 
     def open_graph_text(self) -> None:
         look = self._look_in_front()

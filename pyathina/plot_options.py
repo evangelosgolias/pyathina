@@ -18,6 +18,7 @@ from pyqtgraph.graphicsItems.PlotDataItem import PlotDataset
 
 from pyathina import info_cursor
 from pyathina.models import runs_one_way
+from pyathina.profile_style import AS_IT_IS
 from pyathina.ui_features import say_in_window
 
 NOT_OWN_X = (
@@ -180,7 +181,9 @@ def curve_modes(curve) -> dict[str, bool]:
 
 
 def curve_drawn(curve) -> tuple[np.ndarray, np.ndarray]:
-    """The x and y drawn of a curve of a graph, before the log10 of log axes."""
+    """The x and y that a graph shows of a curve, before the log10 of log axes.
+    They are the curve's own numbers, which its cursors read: where its
+    multipliers and offsets put them says :func:`curve_on_axes`."""
     modes = curve_modes(curve)
     x, y = curve.getOriginalDataset()
     if x is None or y is None or not any(modes.values()):
@@ -188,6 +191,14 @@ def curve_drawn(curve) -> tuple[np.ndarray, np.ndarray]:
     if hasattr(curve, "mean_drawn") and modes["fftMode"] and not modes["phasemapMode"]:
         return curve.mean_drawn(curve, modes)  # Average
     return transformed(x, y, modes, curve.opts["logMode"][0])
+
+
+def curve_on_axes(curve) -> tuple[np.ndarray, np.ndarray]:
+    """Where a curve is drawn, as its axes count it: :func:`curve_drawn`,
+    moved and multiplied."""
+    x, y = curve_drawn(curve)
+    place = getattr(curve, "place", AS_IT_IS)
+    return (x, y) if x is None or y is None or place == AS_IT_IS else place.on_axes(x, y)
 
 
 def thinned(x, y, count: int, method: str, log_x: bool = False, log_y: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -249,7 +260,7 @@ def _display_thinned(curve, modes: dict):
     count = _points_per_group(curve)
     made_of, (last, last_mapped, few) = (count, options["downsampleMethod"]), getattr(curve, "_thinned", (None,) * 3)
     if count > 1 and (last_mapped is not mapped or last != made_of):
-        x, y = curve_drawn(curve)
+        x, y = curve_on_axes(curve)
         few = PlotDataset(*thinned(x, y, count, options["downsampleMethod"], *options["logMode"]))
         if True in options["logMode"]:
             few.applyLogMapping(options["logMode"])
@@ -277,10 +288,12 @@ def _dataset_drawn(curve):
         and not isinstance(options["connect"], np.ndarray)
     )
     modes = curve_modes(curve)
-    if curve._dataset is None or not (options["clipToView"] or thins or any(modes.values())):
+    if curve._dataset is None or not (
+        options["clipToView"] or thins or any(modes.values()) or getattr(curve, "place", AS_IT_IS) != AS_IT_IS
+    ):
         return _display_dataset(curve)
     if curve._datasetMapped is None:
-        dataset = PlotDataset(*curve_drawn(curve))
+        dataset = PlotDataset(*curve_on_axes(curve))
         if True in options["logMode"]:
             dataset.applyLogMapping(options["logMode"])
         curve._datasetMapped = dataset

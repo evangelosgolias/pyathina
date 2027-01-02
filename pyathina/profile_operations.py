@@ -40,6 +40,7 @@ from pyathina.plot_options import NOT_OWN_X, shows_own_x
 from pyathina.models import ev_in
 from pyathina.plain_text import html_text
 from pyathina.plot_marquee import install_marquee
+from pyathina.profile_style import AS_IT_IS, CurvePlace
 from pyathina.theme import button_style, set_button_role, set_label_role, style_menu_button
 from pyathina.ui_features import run_dialog
 
@@ -646,11 +647,14 @@ def mean_of_curves(values: np.ndarray, period: float | None = None) -> np.ndarra
     )
 
 
-def _range_on_curve(ends, x, log_x: bool) -> tuple[float, float]:
+def _range_on_curve(ends, x, log_x: bool, place: CurvePlace = AS_IT_IS) -> tuple[float, float]:
     """The x values between which a range drawn on the graph lies. An end on
     a point, up to rounding, is that point: a region from 0.3 to 0.7 left out
     the peak at 0.7000000000000001. Found where the graph has them, on a log
-    axis at their log10."""
+    axis at their log10. ``place``: where the curve is drawn; a region over its
+    peak is one of the peak's own x values."""
+    if place != AS_IT_IS:
+        ends, log_x = place.data_x([from_view(end, log_x) for end in ends]), False
     x = np.unique(x[np.isfinite(x) & ((x > 0.0) | (not log_x))])
     places = np.array([to_view(value, log_x) for value in x])
     low, high = (
@@ -658,6 +662,12 @@ def _range_on_curve(ends, x, log_x: bool) -> tuple[float, float]:
         for end in on_same_points(np.sort(np.asarray(ends, dtype=np.float64)), places)
     )
     return low, high
+
+
+def _place_of(data_provider) -> CurvePlace:
+    """Where the graph that gives the curves draws the first of them."""
+    curve = getattr(getattr(data_provider, "__self__", None), "curve", None)
+    return getattr(curve, "place", AS_IT_IS)
 
 
 def on_same_points(x, own_x) -> np.ndarray:
@@ -1544,7 +1554,7 @@ class ProfileOperationsBar(QWidget):
             return False
         log_x = log_axes(plot_widget.getPlotItem())[0]
         x = np.asarray(data_provider()[0], dtype=np.float64)
-        low, high = _range_on_curve(self._region.getRegion(), x, log_x)
+        low, high = _range_on_curve(self._region.getRegion(), x, log_x, _place_of(data_provider))
         return bool(np.any((x >= low) & (x <= high)))
 
     def _profile_data(self):
@@ -1827,7 +1837,7 @@ class ProfileOperationsBar(QWidget):
         self.cancel_region_operation()
         # Where the graph has them: on a log axis at their log10.
         log_x = log_axes(self.plot_widget.getPlotItem())[0]
-        places = np.array([to_view(value, log_x) for value in x])
+        places = np.array([to_view(value, log_x) for value in _place_of(self.data_provider).on_axes(x, 0.0)[0]])
         places = places[np.isfinite(places)]
         if places.size == 0:
             return
@@ -1863,7 +1873,9 @@ class ProfileOperationsBar(QWidget):
         if self._refuse_other_x(self._region_plot_widget):
             return
         log_x = log_axes(self._region_plot_widget.getPlotItem())[0]
-        low, high = _range_on_curve(self._region.getRegion(), self._profile_data()[0], log_x)
+        low, high = _range_on_curve(
+            self._region.getRegion(), self._profile_data()[0], log_x, _place_of(self.data_provider)
+        )
         statistic = self._pending_normalization
         if self.normalize_in_range(statistic, low, high):
             self.cancel_region_operation()
@@ -1890,7 +1902,8 @@ class ProfileOperationsBar(QWidget):
                 bar = getattr(plot_widget, "_trace_calcs_bar", None)
                 if bar is not None and not (in_region and bar._refuse_other_x(plot_widget)):
                     log_x = log_axes(plot_widget.getPlotItem())[0]
-                    method(bar, *_range_on_curve((rect.left(), rect.right()), bar._profile_data()[0], log_x))
+                    place = _place_of(bar.data_provider)
+                    method(bar, *_range_on_curve((rect.left(), rect.right()), bar._profile_data()[0], log_x, place))
             return callback
 
         for text, method in (

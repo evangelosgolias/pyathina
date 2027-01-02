@@ -476,9 +476,9 @@ class MouseTests(GraphCase):
         window = self.saved()
         look, view = window.graph_look, window.plot_widget.getViewBox()
         double_click(look, view.mapViewToScene(QPointF(721.0, 1.5)))
-        panel = window._profile_style_panel
+        panel = window.curves_dialog
         self.assertTrue(panel.isVisible())
-        self.assertEqual(panel.cmb_target.currentData(), "dropped:0")
+        self.assertEqual([curve.target for curve in panel.chosen()], ["dropped:0"])
         panel.hide()
         view.setRange(xRange=(700, 730), yRange=(0.9, 2.2), padding=0.0)
         settle(450)
@@ -685,18 +685,14 @@ class LegendInTheMenuTests(GraphCase):
         for window in (self.line(), self.z()):
             look = window.graph_look
             self.assertFalse(window.legend.isVisible())
-            window._show_profile_style_panel()
-            box = window._profile_style_panel.chk_legend
-            window._profile_style_panel.hide()
             self.assertFalse(choose_in_menu(look, "Legend"))
             self.assertTrue(window.legend.isVisible())
             self.assertEqual([label.text for _sample, label in window.legend.items], ["w1 · main line"])
-            self.assertTrue(box.isEnabled() and box.isChecked())
-            box.click()  # Profile Style says the same
+            self.assertTrue(choose_in_menu(look, "Legend"))
             self.assertFalse(window.legend.isVisible())
             self.assertFalse(choose_in_menu(look, "Legend"))
             self.assertTrue(choose_in_menu(look, "Legend"))
-            self.assertFalse(window.legend.isVisible() or box.isChecked())
+            self.assertFalse(window.legend.isVisible())
             self.assertEqual(look.state(), {"legend_shown": False})
 
     def test_from_two_curves_on_as_before(self) -> None:

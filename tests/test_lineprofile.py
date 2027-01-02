@@ -220,15 +220,13 @@ class LineProfileMeasurementTests(unittest.TestCase):
         )
         self.assertTrue(right_axis.isVisible())
         self.assertFalse(self.window.legend.isVisible())
-        self.window._show_profile_style_panel()
-        self.assertTrue(self.window._profile_style_panel.chk_legend.isEnabled())
-        self.window._profile_style_panel.chk_legend.setChecked(True)
+        self.window._set_profile_legend_visible(True)
         self.assertTrue(self.window.legend.isVisible())
 
         self.window.clear_comparison_profile()
         self.assertFalse(right_axis.isVisible())
         self.assertFalse(self.window.legend.isVisible())
-        self.assertFalse(self.window._profile_style_panel.chk_legend.isChecked())
+        self.assertFalse(self.window._profile_legend_visible)
 
     def test_measure_average_uses_consecutive_scaled_x_distances(self) -> None:
         self.window._add_measurement_point(0.0, 0.0)

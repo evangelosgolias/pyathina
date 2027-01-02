@@ -86,7 +86,7 @@ class SavedProfilesMixin:
         styles, keys = {}, window._added_curve_keys()
         for target in window._profile_graph_style_targets():
             if target["id"] == "main":
-                styles[str(window.item_id)] = {"style": target["style"]}
+                styles[str(window.item_id)] = {"style": target["style"], "visible": window.curve_shown("main")}
             elif target["id"].startswith("dropped:"):  # (Compare's curve is not kept)
                 index = int(target["id"].partition(":")[2])
                 entry = window._dropped_profiles[index]
@@ -103,8 +103,8 @@ class SavedProfilesMixin:
                 continue
             if isinstance(shown.get("style"), dict):
                 window.set_profile_curve_style_state(f"dropped:{index - 1}" if index else "main", shown["style"])
-            if index and shown.get("visible") is False:
-                window._set_dropped_profile_visible(index - 1, False)
+            if shown.get("visible") is False:
+                window.show_curves([f"dropped:{index - 1}" if index else "main"], False)
 
     def _restore_saved_profile_layouts(self, layout: dict) -> None:
         states = layout.get("profile_windows", {})

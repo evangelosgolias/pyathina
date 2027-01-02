@@ -498,7 +498,7 @@ class CurveNumbersTests(ProfileWindowCase):
 
 
 class CurveStyleTests(ProfileWindowCase):
-    """BC12: three small ones of the Style panel."""
+    """BC12: three small ones of the button Style."""
 
     CLEAR_SETTINGS = (PROFILE_CURVE_STYLE_SETTINGS_KEY,)
 
@@ -513,9 +513,9 @@ class CurveStyleTests(ProfileWindowCase):
         return pen.color().name(), pen.widthF()
 
     def _style_panel(self, window):
-        window._show_profile_style_panel()
-        self.addCleanup(window._profile_style_panel.hide)
-        return window._profile_style_panel
+        window.show_curves_dialog()
+        self.addCleanup(window.curves_dialog.hide)
+        return window.curves_dialog
 
     def test_save_default_leaves_out_the_color_a_curve_has_of_itself(self) -> None:
         self.window.save_z_profile()
@@ -527,7 +527,7 @@ class CurveStyleTests(ProfileWindowCase):
         panel.btn_default.click()  # the black of the curve went with it
         self.assertEqual(self._pen(self.window.display_saved_profile(saved)), (mark, 2.0))
         # A color chosen in Style is the default's color.
-        panel._current_style = panel._current_style.with_color("#00aa00")
+        panel._change(lambda style: style.with_color("#00aa00"))
         panel.btn_default.click()
         self.assertEqual(self._pen(self.window.display_saved_profile(saved)), ("#00aa00", 2.0))
 
@@ -542,8 +542,8 @@ class CurveStyleTests(ProfileWindowCase):
                 self.z_profile.set_profile_curve_style_state(target, {"color": "#ff0000", "width": 9.0})
                 self.assertEqual(curve.opts["pen"].color().name(), "#ff0000")
                 panel = self._style_panel(self.z_profile)
-                panel.cmb_target.setCurrentIndex(panel.cmb_target.findData(target))
-                panel.btn_reset.click()
+                panel.choose([target])
+                panel.btn_automatic.click()
                 self.assertEqual(curve.opts["pen"].color().name(), before)
                 self.assertEqual(curve.opts["pen"].widthF(), 4.0)
 

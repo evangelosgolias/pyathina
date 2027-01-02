@@ -300,9 +300,7 @@ class LiveProfileTests(MainWindowTestCase):
             viewer._dropped_profiles[0]["curve"].opts["pen"].color().name(),
             "#1976d2",
         )
-        viewer._show_profile_style_panel()
-        self.assertTrue(viewer._profile_style_panel.chk_legend.isEnabled())
-        viewer._profile_style_panel.chk_legend.setChecked(True)
+        viewer._set_profile_legend_visible(True)
         self.assertTrue(viewer.legend.isVisible())
         _x, _y, extra_profiles = viewer._operation_profile_data()
         self.assertEqual([profile[0] for profile in extra_profiles], ["drop B"])

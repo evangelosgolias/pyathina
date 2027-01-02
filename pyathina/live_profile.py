@@ -36,6 +36,9 @@ class LiveProfileHideMixin(OwnTitle):
     # preferences changed it while this one was open.
     width_when_closed: int | None = None
 
+    def begin_curves(self) -> None:
+        """(A plane profile has no curves.)"""
+
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().hideEvent(event)
         if event.spontaneous():
@@ -52,9 +55,7 @@ class LiveProfileHideMixin(OwnTitle):
         look.begin()
         if look.legend is not None and self._has_profile_legend_entries():
             look.set_legend(shown)  # the other curves stay, and so does what was chosen for their legend
-        panel = getattr(self, "_profile_style_panel", None)
-        if panel is not None:  # (a pop-up of its own window, ⌘W left it)
-            panel.hide()
+        self.begin_curves()
         if self.width_when_closed is not None:
             with signals_blocked(self.spin_profile_width):
                 self.spin_profile_width.setValue(self.width_when_closed)

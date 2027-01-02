@@ -27,7 +27,8 @@ from PyQt6.QtWidgets import QWidget
 from pyathina.drawing import above_drawing
 from pyathina.info_cursor import from_view, log_axes, to_view
 from pyathina.plot_defaults import plot_defaults
-from pyathina.plot_options import boxes, modes_on, shows_own_x, transformed
+from pyathina.plot_options import boxes, curve_on_axes, shows_own_x
+from pyathina.profile_style import AS_IT_IS
 from pyathina.profile_measurement import CURSOR_COLORS
 from pyathina.toolbar import ToolButton
 
@@ -166,9 +167,9 @@ class PointTrace(QObject):
     ``samples()`` gives the graph x of each sample along the line (the
     distance, energy, …), in order from the line's start; ``line()`` the
     line's start and end on the image (None without one); ``cursors()`` the
-    graph x of the Measure cursors shown (cursor 1 first); ``curve()`` the
-    traced curve (x, y), to put the hover dot on it too (None: no dot on
-    the graph, as on a plane profile). ``button`` turns it on and off
+    graph x of the Measure cursors shown (cursor 1 first); ``curve`` the
+    traced one, to put the hover dot on it too where it is drawn (None: no dot
+    on the graph, as on a plane profile). ``button`` turns it on and off
     (default: a new ``point_trace_button``).
     """
 
@@ -183,7 +184,7 @@ class PointTrace(QObject):
         samples: Callable[[], np.ndarray],
         line: Callable[[], tuple | None],
         cursors: Callable[[], list[float]],
-        curve: Callable[[], tuple[np.ndarray, np.ndarray]] | None = None,
+        curve: pg.PlotDataItem | None = None,
         button: ToolButton | None = None,
     ) -> None:
         super().__init__(host)
@@ -260,19 +261,24 @@ class PointTrace(QObject):
         nearest on screen, so on a log axis the nearest in log10."""
         if self._hover_x is None or not self._knows_places():
             return None
+        samples = self._samples_drawn()
         if not log_axes(self.plot)[0]:
-            return nearest_sample(self._samples(), self._hover_x)
-        samples = np.asarray(self._samples(), dtype=np.float64)
+            return nearest_sample(samples, self._hover_x)
         with np.errstate(divide="ignore", invalid="ignore"):
             logs = np.where(samples > 0, np.log10(np.abs(samples)), np.nan)
         return nearest_sample(logs, to_view(self._hover_x, True))
+
+    def _samples_drawn(self) -> np.ndarray:
+        """The samples where the axis has them: the curve can be moved."""
+        samples = np.asarray(self._samples(), dtype=np.float64)
+        return getattr(self._curve, "place", AS_IT_IS).on_axes(samples, 0.0)[0]
 
     def dots(self) -> list[tuple[float, float, str]]:
         """The dots on the image: the hovered sample, then the cursors."""
         if not self.is_enabled() or not self._host.isVisible():
             return []
         line = self._line()
-        samples = np.asarray(self._samples(), dtype=np.float64)
+        samples = self._samples_drawn()
         if line is None or samples.size == 0:
             return []
         dots = []
@@ -295,8 +301,7 @@ class PointTrace(QObject):
         if index is None or self._curve is None:
             self.graph_dot.hide()
             return
-        modes = modes_on(self.plot)
-        xs, ys = transformed(*self._curve(), modes) if any(modes.values()) else self._curve()
+        xs, ys = curve_on_axes(self._curve)
         if index >= len(xs) or index >= len(ys) or not np.isfinite(ys[index]):
             self.graph_dot.hide()
             return

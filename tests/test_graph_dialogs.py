@@ -113,8 +113,8 @@ class GraphDialogsTests(MainWindowTestCase):
         self.assertIs(self.export_window(SimpleNamespace(plot_widget=plot)), dialog)
 
     def test_the_style_popup_of_a_live_profile(self) -> None:
-        """⌘W of the Mac's menu bar reaches the window behind the pop-up:
-        it stayed, over nothing."""
+        """The Curves window of a graph that is closed: it stayed, over
+        nothing."""
         item_id = self.window.add_stack_to_experiment(ImageStack(np.arange(16.0).reshape(1, 4, 4), name="img"))
         self.window.display_experiment_item(item_id)
         viewer = self.window.stack_display_windows[item_id].viewer
@@ -122,10 +122,10 @@ class GraphDialogsTests(MainWindowTestCase):
         viewer.set_line_profile_defined(True)
         self.window.plot_line_profile()
         profile = self.window.line_profile_window
-        profile._show_profile_style_panel()
-        self.assertTrue(profile._profile_style_panel.isVisible())
+        profile.show_curves_dialog()
+        self.assertTrue(profile.curves_dialog.isVisible())
         profile.close()
-        self.assertFalse(profile._profile_style_panel.isVisible())
+        self.assertFalse(profile.curves_dialog.isVisible())
 
     def test_nothing_stays_when_athina_ends(self) -> None:
         """On Windows and Linux it went on running with that window alone."""

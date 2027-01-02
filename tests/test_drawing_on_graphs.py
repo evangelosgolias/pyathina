@@ -331,7 +331,7 @@ class MouseTests(GraphsCase):
             hand.double_click(target)
             self.assertIsNone(look.editor, target)
             self.assertIsNone(look.dialog)
-        self.assertIsNone(window._profile_style_panel)
+        self.assertIsNone(window.curves_dialog)
         hand.drag((across, 0.9), (across + 0.2, 0.9))
         self.assertEqual(line.value(), 2.0)
         hand.drag(spot, (spot[0] - 0.2, spot[1]))

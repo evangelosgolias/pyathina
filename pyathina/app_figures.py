@@ -440,7 +440,7 @@ class FiguresMixin:
         view, curves = plot.getViewBox(), []
         for target in window._profile_graph_style_targets():
             if target["id"] == "main":
-                item_id, visible = str(getattr(window, "item_id", "") or ""), True
+                item_id, visible = str(getattr(window, "item_id", "") or ""), window.curve_shown("main")
             elif target["id"].startswith("dropped:"):
                 entry = window._dropped_profiles[int(target["id"].partition(":")[2])]
                 item_id, visible = str(entry["item_id"]), bool(entry.get("visible", True))
@@ -496,7 +496,7 @@ class FiguresMixin:
 
     @staticmethod
     def _shown_curves(window) -> list[tuple[np.ndarray, np.ndarray]]:
-        curves = [window.curve, *(entry["curve"] for entry in window._dropped_profiles if entry.get("visible", True))]
+        curves = [window._profile_graph_curve_for_target(one) for one in window.curve_targets() if window.curve_shown(one) and one != "comparison"]
         imaginary = getattr(window, "curve_imaginary", None)
         if imaginary is not None and imaginary.isVisible():
             curves.append(imaginary)
@@ -860,8 +860,8 @@ class FiguresMixin:
                 target = f"dropped:{len(window._dropped_profiles) - 1}"
             if isinstance(one.get("style"), dict):
                 window.set_profile_curve_style_state(target, one["style"], legend=False)
-            if number and not one.get("visible", True):
-                window._set_dropped_profile_visible(len(window._dropped_profiles) - 1, False, legend=False)
+            if not one.get("visible", True):
+                window.show_curves([target], False, legend=False)
         window.refresh_added_curves()
         plot = window.plot_widget.getPlotItem()
         options = look.get("options") or []
@@ -915,7 +915,8 @@ class FiguresMixin:
                 ))
 
         name = typed.names.get("main", item.name)
-        add(f"curve:{item.item_id}", "main", name, window.curve, "main")
+        if window.curve_shown("main"):
+            add(f"curve:{item.item_id}", "main", name, window.curve, "main")
         if window.curve_imaginary is not None and window.curve_imaginary.isVisible():
             add(f"curve:{item.item_id}:imaginary", "main", f"{name} (imaginary)", window.curve_imaginary, "main", True)
         # (On the page also its own curve has the key of its dataset, which can

@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyathina import plot_options
+from pyathina.curve_drawing import ProfileCurve
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
@@ -465,11 +466,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
-        self.curve = self.plot_widget.plot(
-            [],
-            [],
-            symbol=None,
-        )
+        self.curve = ProfileCurve([], [], symbol=None)
+        self.plot_widget.addItem(self.curve)
         self._profile_graph_apply_target_style("main")
         self.legend.hide()
         self.comparison_view = pg.ViewBox()
@@ -477,7 +475,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.scene().addItem(self.comparison_view)
         self.plot_widget.getAxis("right").linkToView(self.comparison_view)
         self.comparison_view.setXLink(self.plot_widget)
-        self.comparison_curve = pg.PlotDataItem(
+        self.comparison_curve = ProfileCurve(
             [],
             [],
             symbol=None,
@@ -520,7 +518,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             samples=lambda: self._x,
             line=self.line_points,
             cursors=self._point_trace_cursors,
-            curve=lambda: (self._x, self._y),
+            curve=self.curve,
             button=self.btn_point_trace,
         )
 

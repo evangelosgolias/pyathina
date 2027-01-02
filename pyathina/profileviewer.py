@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import complex_data
 
+from pyathina.curve_drawing import ProfileCurve
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.info_cursor import label_parts
@@ -198,12 +199,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
-        self.curve = self.plot_widget.plot(
-            self._x,
-            self._y,
-            symbol=None,
-            connect="finite",
-        )
+        self.curve = ProfileCurve(self._x, self._y, symbol=None, connect="finite")
+        self.plot_widget.addItem(self.curve)
         self._profile_graph_apply_target_style("main")
         self.legend.hide()
         self._draw_imaginary()
@@ -318,16 +315,15 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def _draw_imaginary(self) -> None:
         """The imaginary part, dashed, in the Real + imaginary view."""
-        shown = self._complex is not None and self.curve_view == "real_imaginary"
+        shown = self._complex is not None and self.curve_view == "real_imaginary" and self.curve_shown("main")
         if not shown:
             if self.curve_imaginary is not None:
                 self.curve_imaginary.hide()
             return
         imaginary = np.asarray(self._complex.imag, dtype=np.float64)
         if self.curve_imaginary is None:
-            self.curve_imaginary = self.plot_widget.plot(
-                self._x, imaginary, symbol=None, connect="finite"
-            )
+            self.curve_imaginary = ProfileCurve(self._x, imaginary, symbol=None, connect="finite")
+            self.plot_widget.addItem(self.curve_imaginary)
             self._style_imaginary()
         else:
             self.curve_imaginary.setData(self._x, imaginary)
@@ -347,6 +343,10 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         curve.setSymbolPen(pen)
         curve.setFillLevel(None)
         curve.setBrush(None)
+
+    def show_curves(self, targets: list[str], shown: bool, *, legend: bool = True) -> None:
+        super().show_curves(targets, shown, legend=legend)
+        self._draw_imaginary()
 
     def _profile_graph_apply_target_style(self, target_id: str) -> None:
         super()._profile_graph_apply_target_style(target_id)

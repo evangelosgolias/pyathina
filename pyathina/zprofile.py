@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.curve_drawing import ProfileCurve
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
@@ -31,7 +32,7 @@ from pyathina.profile_operations import (
     branch_of,
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
-from pyathina.plot_options import curve_drawn, shows_own_x
+from pyathina.plot_options import curve_on_axes, shows_own_x
 from pyathina.models import is_uneven, runs_one_way
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow, scale_still_holds
@@ -349,11 +350,8 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
-        self.curve = self.plot_widget.plot(
-            [],
-            [],
-            symbol=None,
-        )
+        self.curve = ProfileCurve([], [], symbol=None)
+        self.plot_widget.addItem(self.curve)
         self._profile_graph_apply_target_style("main")
         self.legend.hide()
         self.current_index_line = pg.InfiniteLine(
@@ -398,7 +396,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.scene().addItem(self.comparison_view)
         self.plot_widget.getAxis("right").linkToView(self.comparison_view)
         self.comparison_view.setXLink(self.plot_widget)
-        self.comparison_curve = pg.PlotDataItem(
+        self.comparison_curve = ProfileCurve(
             [],
             [],
             symbol=None,
@@ -760,11 +758,15 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.where(values > 0.0, np.log10(values), np.nan)
 
+    def _x_drawn(self) -> np.ndarray:
+        """The x of each layer where its point of the curve is drawn."""
+        return self.curve.place.on_axes(self._x, 0.0)[0]
+
     def _set_current_marker_bounds(self) -> None:
         if self._x.size == 0:
             self.current_index_line.setBounds((None, None))
             return
-        x_values = self._in_view(self._x)
+        x_values = self._in_view(self._x_drawn())
         finite = x_values[np.isfinite(x_values)]
         if finite.size == 0:
             self.current_index_line.setBounds((None, None))
@@ -788,7 +790,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         """The layer whose place in the view is nearest to ``value``."""
         if self._x.size == 0:
             return None
-        x_values = self._in_view(self._x)
+        x_values = self._in_view(self._x_drawn())
         finite = np.isfinite(x_values)
         if not np.any(finite):
             return None
@@ -849,7 +851,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return
         index = max(0, min(int(index), self._x.size - 1))
         display_value = self._display_value_for_frame(index)
-        place = float(self._in_view(display_value))
+        place = float(self._in_view(self._x_drawn())[index])
         if not np.isfinite(place):  # 0 has no place on a log axis
             self.current_index_line.hide()
             self.current_value_text.hide()
@@ -1014,18 +1016,24 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         autoscale (every ROI move) would otherwise widen it without limit.
         """
         view = self.plot_widget.getViewBox()
-        added = [entry for entry in self._dropped_profiles if entry["visible"]]
         # As drawn: Plot Options can show frequencies along x, or slopes.
-        drawn = [curve_drawn(curve) for curve in (self.curve, *(entry["curve"] for entry in added))]
+        curves = [
+            self._profile_graph_curve_for_target(target) for target in self.curve_targets()
+            if target != "comparison" and self.curve_shown(target)
+        ]
+        drawn = [curve_on_axes(curve) for curve in curves]
         x_values, y_values = ([one[axis] for one in drawn if one[axis] is not None] for axis in (0, 1))
         comparison = self._profile_graph_comparison_entry()
         if comparison is not None:  # its y has an axis of its own
-            x_values.append(comparison["x"])
+            curves.append(self.comparison_curve)
+            x_values.append(curve_on_axes(self.comparison_curve)[0])
         for axis, values, setter, tight in (
             (0, x_values, view.setXRange, True),
             (1, y_values, view.setYRange, False),
         ):
-            finite = self._in_view(np.concatenate([[], *values]), axis)
+            finite = np.concatenate([self._in_view(np.concatenate([[], *values]), axis), *(
+                curve.shapes_ends(axis) for curve in (curves if axis == 0 else curves[: len(drawn)])
+            )])
             finite = finite[np.isfinite(finite)]
             if not finite.size:
                 continue

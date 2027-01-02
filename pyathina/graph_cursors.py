@@ -303,6 +303,8 @@ class GraphCursor(StripCursor):
             curve = self._curve(curves)
         if curve is not None:
             middle = from_view(self._view_center()[0], log_axes(self.plot)[0])
+            if (place := getattr(curve.item, "place", None)) is not None:
+                middle = float(place.data_x(middle))
             self._trace_item = curve.item
             self._put_on(curve, self._drawn_beside(curve, middle))
 

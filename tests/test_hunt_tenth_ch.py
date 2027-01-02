@@ -297,6 +297,7 @@ class DefaultButtonTests(MainWindowTestCase):
         self.addCleanup(dispose, graph)
         return {
             "AxisDialog": ((graph.graph_look,), {}),
+            "CurvesDialog": ((graph,), {}),
             "TextDialog": ((graph.graph_look,), {}),
             "ImageCalculationDialog": (tuple(items), {}),
             "ArrowMapDialog": (("s", [("a", "s")], [("a", "s")], ArrowMapSettings(angle_item_id="a")), {}),
