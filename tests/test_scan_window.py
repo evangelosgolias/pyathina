@@ -2230,10 +2230,12 @@ class ImportTests(ScanCase):
         self.open()
         self.choose("0390")
         [scan] = self.scans.list.chosen()
+        self.until(lambda: not self.scans.preview.previews._readers)
         self.files[1].unlink()
         self.window.import_scans([(scan, "before heating")])
         self.assertIn(f"No longer there, so not in it: {self.files[1].name}.", self.said())
         before = len(self.window.experiment.items())
+        self.until(lambda: not self.scans.preview.previews._readers)  # Windows deletes no file that is read
         for path in self.files:
             path.unlink(missing_ok=True)
         write_dat(self.files[0].with_name(f"20260612_235900-{SESSION}-0390.dat"), 7)

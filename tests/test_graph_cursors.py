@@ -953,7 +953,8 @@ class TurningTests(GraphCursorsCase):
             self.cursors.cursors["A"].changed.connect(lambda: seen.append(self.curve("A")))
             self.drag(self.mark("A"), self.at(ENERGY[213], minus[213]), self.at(ENERGY[213], plus[213]))
             self.assertEqual(set(seen), {0, 1})
-            self.assertEqual((self.curve("A"), self.cursors.cursors["A"].point), (0, 213))
+            self.assertEqual(self.curve("A"), 0)
+            self.assertAlmostEqual(self.cursors.cursors["A"].point, 213, delta=1)  # (two points can share a pixel)
 
 
 class WindowTests(GraphCursorsCase):

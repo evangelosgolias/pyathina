@@ -303,7 +303,7 @@ class AreaMiddleTests(MouseCase):
             ({"type": "rectangle", "bounds": [26.0, 10.0, 8.0, 8.0]}, (30, 14)),
             ({"type": "ellipse", "bounds": [26.0, 10.0, 8.0, 8.0]}, (30, 14)),
             ({"type": "point", "point": [30.0, 14.0]}, (30, 14)),
-            ({"type": "polygon", "points": [[20.0, 4.0], [40.0, 4.0], [40.0, 24.0], [20.0, 24.0]]}, (30, 14)),
+            ({"type": "polygon", "points": [[20.0, 4.5], [40.0, 4.5], [40.0, 23.5], [20.0, 23.5]]}, (30, 14)),
         ):
             with self.subTest(geometry["type"]):
                 display.viewer.set_selection_geometry(geometry)
