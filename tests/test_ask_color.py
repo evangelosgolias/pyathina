@@ -62,6 +62,16 @@ class AskColorTests(CurveGraphCase):
             self.assert_in_front(dialog)
         self.assertEqual(self.shown._profile_graph_style_for_target("dropped:0").color, "#c02040")
 
+    def test_the_error_bars_over_the_curves_window_over_its_graph(self) -> None:
+        self.shown.show_curves_dialog("main")
+        curves = self.shown.curves_dialog
+        curves.chk_errors.click()
+        errors = curves._errors
+        self.choose(errors.btn_color, "#c02040")
+        self.assertIs(QApplication.activeWindow(), errors)
+        self.assertEqual(self.raised, [self.shown, curves, errors])
+        self.assertEqual(self.shown._profile_graph_style_for_target("main").error_bars.color, "#c02040")
+
     def test_the_text_window_over_its_graph(self) -> None:
         self.shown.graph_look.open_text_dialog()
         dialog = self.shown.graph_look.text_dialog

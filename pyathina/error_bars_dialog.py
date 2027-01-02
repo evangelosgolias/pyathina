@@ -10,7 +10,6 @@ from dataclasses import replace
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -30,6 +29,7 @@ from pyathina.graph_dialogs import _GoesWith
 from pyathina.profile_style import picker_color
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import display_color, set_button_role, set_label_role
+from pyathina.ui_features import ask_color
 
 AXES = ("y", "x")
 SIZES = {
@@ -212,8 +212,6 @@ class ErrorBarsDialog(QDialog):
     def _pick_color(self) -> None:
         first = self.curves.chosen()[0].style
         color, opacity = first.error_bars.drawn_color(first.color, first.opacity)
-        picked = QColorDialog.getColor(
-            picker_color(color, opacity), self, "Color of the error bars", QColorDialog.ColorDialogOption.ShowAlphaChannel
-        )
+        picked = ask_color(picker_color(color, opacity), self, "Color of the error bars", opacity=True)
         if picked.isValid():
             self._change(lambda bars: replace(bars, color=picked.name(), opacity=round(picked.alphaF(), 2)))

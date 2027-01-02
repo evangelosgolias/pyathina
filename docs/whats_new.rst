@@ -22,6 +22,7 @@ Next release
 * **Derivative** and **Fourier Transform (FFT)** are for the curve of **Compare**, too. It was drawn as its data beside them.
 * **Fill to zero** on a log axis goes down to the edge of the graph. It ended at 1.
 * The legend shows a curve with a fill as a line with a patch of the fill below it.
+* On the Mac the Data Browser came to the front after a color was chosen. The graph stays there now.
 * New: **Right-click > Text…** on a graph or an image (also **Graph > Text…**) sets the words, font, size, color, bold, italic, underline
   and strikethrough of each text: the title, the titles and numbers of the axes, and every name in the legend, one by one or all
   together (:ref:`text-window`).

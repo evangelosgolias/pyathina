@@ -399,9 +399,14 @@ def ask_color(start: QColor, parent: QWidget, title: str = "", *, opacity: bool 
     options = QColorDialog.ColorDialogOption.ShowAlphaChannel if opacity else QColorDialog.ColorDialogOption(0)
     color = QColorDialog.getColor(start, parent, title, options)
     window = parent.window()
-    for one in (over or window.parentWidget(), window):
-        if one is not None and one.window().isVisible():
-            one.window().raise_()
+    windows, below = [window], over or window.parentWidget()
+    while below is not None:
+        windows.append(below.window())
+        # (A dialog of a dialog; a graph belongs to the Data Browser.)
+        below = windows[-1].parentWidget() if isinstance(windows[-1], QDialog) else None
+    for one in reversed(windows):
+        if one.isVisible():
+            one.raise_()
     window.activateWindow()
     return color
 
