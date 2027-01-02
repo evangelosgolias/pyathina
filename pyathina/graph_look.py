@@ -1025,6 +1025,8 @@ class GraphLook(AxesLook):
             self.legend.addItem(curve, styled_html(name, self.name_styles.get(key, self.legend_style)))
         self._place_legend()
         self.legend.setVisible(self.has_legend())
+        if self.text_dialog is not None:
+            self.text_dialog.refill()  # a curve came or went
 
     def place_of(self, key: str) -> int:
         """Of a curve in the legend; a new one comes after all others."""

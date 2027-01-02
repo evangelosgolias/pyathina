@@ -146,6 +146,15 @@ class OpenTests(TextCase):
         ])
         look.set_name("co", r"\b{Co} L_{3}")
         self.assertEqual(box.itemText(box.count() - 1), "Legend, Co L3")
+        # Curves come and go while it is open.
+        window = self.windows[-1]
+        window.add_dropped_profile("ni", "Ni_plus", ENERGY, 0.5 * CO, unit="eV")
+        self.assertEqual(box.itemText(box.count() - 1), "Legend, w3 · Ni_plus")
+        choose_text(look.text_dialog, "name ni")
+        window.remove_dropped_profile(1)
+        self.assertEqual((box.count(), look.text_dialog.text), (9, "all"))
+        QTest.mouseClick(look.text_dialog.btn_ways["bold"], LEFT)
+        self.assertEqual(look.style_of("name co"), {"bold": True})
         look.set_legend(False)
         self.assertEqual([box.itemText(n) for n in range(box.count())], ["All", *self.TEXTS])
         self.assertFalse(look.text_dialog.isModal())
