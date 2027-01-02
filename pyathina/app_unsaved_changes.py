@@ -140,8 +140,12 @@ class UnsavedChangesMixin:
             for key, value in profile.items():
                 if isinstance(value, list) and len(value) > 8:
                     profile[key] = _curve_digest(value)
+        graphs = [window["graph"] for window in state["profile_windows"].values()]
+        for graph in graphs:  # both follow from the rest
+            graph.pop("plot", None)
+            graph.pop("extent", None)
         for window in (
-            *state["windows"].values(), *state["more_windows"],
+            *graphs, *state["windows"].values(), *state["more_windows"],
             *state["profile_windows"].values(), *live_profiles.values(),
             *state["profile_overviews"].values(),
             *state["figures"].values(),

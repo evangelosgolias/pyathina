@@ -9,7 +9,7 @@ import unittest
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -23,7 +23,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QPointF, QRect, QRectF, Qt
 from PyQt6.QtGui import QImage, QPainter, QTransform
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QMenu
+from PyQt6.QtWidgets import QApplication, QMenu
 
 from pyathina.analysis import get_analysis_metadata
 from pyathina.drawing import PROFILE_KIND
@@ -42,7 +42,7 @@ from pyathina.viewer import (
     contrast_levels,
 )
 from pyathina.zprofile import ZProfileScaleDialog
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling, measured
 from tests.qt_cleanup import dispose
 
 
@@ -883,15 +883,12 @@ class LiveProfileTests(MainWindowTestCase):
         self.assertEqual(int(mask.sum()), 9)
 
         # 0.5 µm per pixel, and y from high to low.
-        dialog = MagicMock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.scaling.return_value = (
+        scaling = (
             {"x": (0.0, 7.0), "y": (4.5, 0.0), "z": None},
             dict.fromkeys("xyz", ""),
             {"x": "µm", "y": "µm", "z": ""},
         )
-        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-            self.window.set_item_scaling(item_id)
+        give_scaling(self.window, item_id, scaling)
         np.testing.assert_array_equal(viewer.selection_mask(), mask)
         np.testing.assert_allclose(viewer.get_roi_bounds(), (1.3, 2.3, 1.4, 1.4))
         np.testing.assert_allclose(self.window.z_profile_window._y, [4.0, 104.0, 204.0])
@@ -906,12 +903,11 @@ class LiveProfileTests(MainWindowTestCase):
 
         # The other shapes.
         def scale_back() -> None:
-            dialog.scaling.return_value = (
+            scaling = (
                 {"x": (0.0, 14.0), "y": (0.0, 9.0), "z": None},
                 dict.fromkeys("xyz", ""), dict.fromkeys("xyz", ""),
             )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                self.window.set_item_scaling(item_id)
+            give_scaling(self.window, item_id, scaling)
 
         viewer.clear_line_profile_roi()
         viewer.clear_area_selection()
@@ -3286,15 +3282,12 @@ class LiveProfileTests(MainWindowTestCase):
         self.window.plot_line_slice(source_display=display)
         plane = self.window.line_slice_window
         plane.activated.emit()
-        self.window.processing.chk_reciprocal_measurement.setChecked(True)
         self.window.start_active_measurement("distance")
+        display.measurement_panel.btn_reciprocal.click()
         for target, x in zip(plane._distance_measurement.targets, (1.0e-8, 1.5e-8)):
             target.setPos(x, 0.0)
-        plane.refresh_distance_measurement()
-        report = display.measurement_report.lbl_values.text()
-        self.assertIn("R distance = 2e+08\n", report)  # 1 / 5 nm: it said inf
-        self.assertIn("R horizontal = 2e+08\n", report)
-        self.assertIn("R vertical = ∞", report)
+        # 1 / 5 nm: it said inf.
+        self.assertEqual(measured(display.measurement_panel)["1/distance"], ["2e+08 m⁻¹", "2e+08 m⁻¹", "–"])
 
     def test_line_profile_can_use_plane_profile_window_as_source(self) -> None:
         data = np.arange(4 * 8 * 10, dtype=np.float64).reshape(4, 8, 10)

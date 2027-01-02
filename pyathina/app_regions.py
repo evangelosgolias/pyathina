@@ -217,6 +217,11 @@ class RegionsMixin:
                 self._update_drawing_tools_action(action, target)
             ),
         )
+        viewer.add_context_action(
+            "Clear drawings",
+            lambda target=window: self.clear_drawings(target),
+            update=lambda action, target=window: self._update_clear_drawings_action(action, target),
+        )
         # Igor's Show source data: the dataset, selected in the Data Browser.
         viewer.add_context_action(
             "Show source data",

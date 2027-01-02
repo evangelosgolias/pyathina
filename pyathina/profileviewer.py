@@ -16,6 +16,7 @@ from pyathina import complex_data
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.info_cursor import label_parts
+from pyathina.layer_places import axis_values, saved_axis
 from pyathina.lineprofile import LineProfileWindow, scale_still_holds
 from pyathina.plain_text import html_text, plain_label
 from pyathina.profile_graph import ProfileGraphMixin
@@ -68,6 +69,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._y_scale = 1.0
         self._scale_kind: str | None = None
         self._calibration_reference: tuple[float, float] | None = None
+        self._calibration_unit = self._calibration_source = ""
         self._measure_points_raw: list[tuple[float, float]] = []
         self._measure_items: list[pg.GraphicsObject] = []
         self._measure_guides: list[pg.PlotDataItem] = []
@@ -108,6 +110,11 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_measure = ToolButton(
             "Measure", "measure", checkable=True,
             tooltip="Measure distances with two cursors",
+        )
+        self.btn_save_graph = ToolButton(
+            "Save graph", "save",
+            tooltip="Save graph: keep the curves, legend, axes, zoom and drawing of this window under a name. "
+            "Graph > Saved Graphs opens it again. Datasets are not copied.",
         )
         self.btn_measure_avg = ToolButton(
             "Spacing", "spacing", checkable=True,
@@ -163,7 +170,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.toolbar.add_group(self.chk_show_source, self.btn_show_all)
         self.toolbar.add_group(self.btn_measure, self.btn_process)
         self.toolbar.add_group(self.btn_curve_menu, self.btn_style)
-        self.toolbar.add_end(self.btn_copy_figure)
+        self.toolbar.add_end(self.btn_copy_figure, self.btn_save_graph)
         self.measurement_toolbar = Toolbar()
         self.measurement_toolbar.add_group(self.btn_measure_avg)
         self.measurement_toolbar.add_group(
@@ -349,7 +356,9 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     def own_x_unit(self) -> str:
         return self._x_unit
 
-    def set_profile(self, x, y, *, x_label: str | None = None, x_unit: str | None = None) -> None:
+    def set_profile(
+        self, x, y, *, x_label: str | None = None, x_unit: str | None = None, y_label: str | None = None
+    ) -> None:
         before, self._x = self._x, np.asarray(x, dtype=np.float64).copy()
         if self._scale_kind is not None and (
             x_unit not in (None, self._x_unit) or not scale_still_holds(self._x, before)
@@ -360,6 +369,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         if x_unit is not None:
             self._x_unit = str(x_unit)
             self._place_added_curves()
+        if y_label is not None:
+            self._y_label = str(y_label)
         self._y = self._take_values(y)
         self.plot_widget.setLabel("left", self._shown_y_label())
         self._update_info()
@@ -392,6 +403,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     )
     reset_scale = LineProfileWindow.reset_scale
     _update_scale_status = LineProfileWindow._update_scale_status
+    scale_state = LineProfileWindow.scale_state
+    restore_scale_state = LineProfileWindow.restore_scale_state
     _scale_hint = LineProfileWindow._scale_hint
     _refresh_scale_hint = LineProfileWindow._refresh_scale_hint
     _reciprocal_mode_toggled = LineProfileWindow._reciprocal_mode_toggled
@@ -438,6 +451,39 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     )
     _update_average_statistics = LineProfileWindow._update_average_statistics
     clear_measurements = LineProfileWindow.clear_measurements
+
+    def measure_state(self) -> dict:
+        """What Measure left on the graph, if anything: marks, the lines of
+        Spacing, and the scale with its label and the x values it was set on."""
+        kept = {
+            "marks": [[list(first), list(second), axis] for first, second, axis in self._marked_measurements_raw],
+            "spacing": list(self._average_positions_raw),
+            "reciprocal": self.btn_reciprocal_mode.isChecked(),
+            "scale": self.scale_state(),
+            "scale_label": [list(point) for point in self._scale_annotation_raw or ()],
+        }
+        kept = {key: value for key, value in kept.items() if value}
+        if "scale" in kept:
+            kept["scale"] |= {"x": saved_axis(self._x), "x_unit": self._x_unit}
+        return {"measure": kept} if kept else {}
+
+    def restore_measure_state(self, state) -> bool:
+        """Put back what :meth:`measure_state` kept. False: without its scale,
+        which was set on x values that are no longer these."""
+        kept = state if isinstance(state, dict) else {}
+        scale = kept.get("scale")
+        holds = scale is None or (
+            scale["x"] is not None and scale["x_unit"] == self._x_unit and scale_still_holds(self._x, axis_values(scale["x"]))
+        )
+        self._marked_measurements_raw = [(tuple(first), tuple(second), axis) for first, second, axis in kept.get("marks", ())]
+        self._average_positions_raw = list(kept.get("spacing", ()))
+        self._scale_annotation_raw = None
+        self.btn_reciprocal_mode.setChecked(bool(kept.get("reciprocal")))
+        self.restore_scale_state(scale if holds else None)
+        if scale is not None and holds and kept.get("scale_label"):
+            self._scale_annotation_raw = tuple(tuple(point) for point in kept["scale_label"])
+            self._redraw_scale_annotation()
+        return holds
 
     def _update_window_title(self) -> None:
         title = f"Saved profile - {self._profile_name}"

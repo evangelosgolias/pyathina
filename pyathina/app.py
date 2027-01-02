@@ -26,7 +26,7 @@ Datasets and folders:
 - app_user_data: UserData, the folder for what the user writes
 - app_scan_notes: the experiment's copy of the notes on scans
 - app_data_editor: Edit data
-- app_scaling: Set Dataset Scaling, and what follows an image to new axes
+- app_scaling: Change Scaling, and what follows an image to new axes
 - app_lateral_size: Set Equal Lateral Dimensions
 - app_backups: the backup before processing, and Restore from backup
 - app_consoles: the Python and Igor consoles, Make/Edit data, Jupyter
@@ -48,7 +48,7 @@ Images and stacks:
 
 Image windows:
 
-- app_image_views: Save and Apply view, Grab default and Apply settings
+- app_image_views: Save and Apply view, Get settings and Set settings
 - app_linked_views: two windows with one zoom and one cursor
 - app_regions: areas and lines on images, and the marquee's menu
 - app_measurement: Measure, and cursor A
@@ -451,6 +451,7 @@ class MainWindow(
         # Igor's ModifyImage imCmplxMode and ModifyGraph cmplxMode (the Igor
         # console runs in this thread).
         self.script_session.complex_view_requested = self._console_complex_view
+        self.script_session.axis_labels_requested = self._console_axis_labels
         # KillWaves (or a notebook's session.remove) of the dataset being
         # drift corrected was accepted, and the result dropped.
         self.script_session.removal_refused = lambda item: (
@@ -598,7 +599,7 @@ class MainWindow(
             self.processing.spin_workers.setValue(
                 min(preferences.worker_count or available_worker_count(), self.processing.spin_workers.maximum())
             )
-            # Grab default of athina until 1.16.1 wrote over them.
+            # Grab default (now Get settings) of athina until 1.16.1 wrote over them.
             self._store_image_display_defaults(preferences)
         self._connect_alignment_settings_persistence()
         self.processing.spin_reference.valueChanged.connect(
@@ -713,14 +714,14 @@ class MainWindow(
         self.action_export_graphics.triggered.connect(
             lambda _checked=False: self.run_menu_command("export_graphics")
         )
-        self.action_export_profile_txt = self.export_menu.addAction(
-            "Profile as TXT…"
+        self.action_export_profiles = self.export_menu.addAction(
+            "Export Profiles…"
         )
         self.action_export_image.triggered.connect(
             self.export_image_dialog
         )
-        self.action_export_profile_txt.triggered.connect(
-            self.export_profile_txt_dialog
+        self.action_export_profiles.triggered.connect(
+            lambda _checked=False: self.export_profiles()
         )
         self.export_menu.aboutToShow.connect(self._update_export_actions)
         new_project.triggered.connect(self.create_new_experiment)
@@ -887,7 +888,7 @@ class MainWindow(
             self.import_experiment_nodes
         )
         self._init_user_data()
-        self.workspace.display_requested.connect(self.display_experiment_item)
+        self.workspace.display_requested.connect(self.display_datasets)
         self.workspace.remove_items_requested.connect(
             self.remove_experiment_items
         )
@@ -923,7 +924,7 @@ class MainWindow(
         self.workspace.show_profile_overview_requested.connect(
             self.show_saved_profiles_overview
         )
-        self.workspace.set_scaling_requested.connect(self.set_item_scaling)
+        self.workspace.set_scaling_requested.connect(self.open_change_scaling)
         self.workspace.average_item_requested.connect(
             self.average_experiment_item
         )
@@ -962,6 +963,7 @@ class MainWindow(
             self._profile_append_graph_targets
         )
         self.workspace.plot_y_vs_x_requested.connect(self.plot_y_vs_x)
+        self.workspace.export_profiles_requested.connect(self.export_profiles)
         self.workspace.append_profiles_to_graph_requested.connect(
             self.append_profiles_to_graph
         )
@@ -1177,36 +1179,7 @@ class MainWindow(
         self.processing.rotate_image_from_metadata_requested.connect(
             self.rotate_active_image_from_metadata
         )
-        self.processing.measure_distance_requested.connect(
-            lambda: self.start_active_measurement("distance")
-        )
-        self.processing.measure_angle_requested.connect(
-            lambda: self.start_active_measurement("angle")
-        )
-        self.processing.measurement_stopped_requested.connect(
-            self.stop_active_measurement
-        )
-        self.processing.mark_distance_requested.connect(
-            lambda: self.mark_active_measurement("distance")
-        )
-        self.processing.mark_angle_requested.connect(
-            lambda: self.mark_active_measurement("angle")
-        )
-        self.processing.edit_measurement_markings_toggled.connect(
-            self.set_active_measurement_marking_editing
-        )
-        self.processing.clear_measurement_markings_requested.connect(
-            self.clear_active_measurement_markings
-        )
-        self.processing.set_measurement_scale_requested.connect(
-            self.set_active_measurement_scale
-        )
-        self.processing.reciprocal_measurement_toggled.connect(
-            self.set_active_measurement_reciprocal
-        )
-        self.processing.inverse_two_pi_toggled.connect(
-            self.set_active_measurement_two_pi
-        )
+        self.processing.measure_distance_requested.connect(self.start_active_measurement)
 
     def _connect_analysis_tools(self) -> None:
         """The Data Browser's cheat sheet, Spaces and console buttons, the
@@ -1654,16 +1627,17 @@ class MainWindow(
         window.phase_ramp_requested.connect(
             lambda _item_id, target=window: self.remove_phase_ramp(target)
         )
+        self._offer_scaling(window.viewer.look)
         self._install_region_menus(window, item.item_id)
         # Click-to-drift owns left clicks: keep the marquee menu closed.
         window.viewer.marquee.menu_blocked = lambda item_id=item.item_id: bool(
             self._manual_drift_states.get(item_id, {}).get("click_mode")
         )
-        window.measurement_mode_changed.connect(
-            lambda _item_id, _mode: self._sync_measurement_panel()
+        window.measurement_panel.closed.connect(
+            lambda target=window: self._measurement_panel_closed(target)
         )
-        window.measurement_report.closed.connect(
-            lambda target=window: self._measurement_report_closed(target)
+        window.measurement_panel.edit_requested.connect(
+            lambda target=window: self.edit_measurement_marks(target)
         )
         window.drawing_changed.connect(
             lambda changed_item_id, records, target=window: (
@@ -1900,7 +1874,6 @@ class MainWindow(
             self.processing.set_active_target(None, None)
             self.processing.set_metadata_rotation_applied(False)
             self._sync_manual_drift_controls(None, None)
-            self._sync_measurement_panel()
             return
         metadata_rotation_applied = self._metadata_rotation_can_undo(item)
         self.processing.set_active_target(
@@ -1920,7 +1893,6 @@ class MainWindow(
         # (With a drift reference typed the layer above is None: Shown put
         # that of the image's other window.)
         self.processing.set_stxm_frame(window.current_index)
-        self._sync_measurement_panel()
         self.processing.set_metadata_rotation_applied(
             metadata_rotation_applied
         )
@@ -1961,7 +1933,6 @@ class MainWindow(
             self.processing.set_active_target(None, None)
             self.processing.set_metadata_rotation_applied(False)
             self._sync_manual_drift_controls(None, None)
-            self._sync_measurement_panel()
             self._update_browser_active_item(item_id)
             self.statusBar().show_here(f"Viewing protected backup: {item.name}")
             return
@@ -1982,7 +1953,6 @@ class MainWindow(
         # (With a drift reference typed the layer above is None: Shown put
         # that of the image's other window.)
         self.processing.set_stxm_frame(window.current_index)
-        self._sync_measurement_panel()
         self.processing.set_metadata_rotation_applied(
             self._metadata_rotation_can_undo(item)
         )

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,7 +46,15 @@ import xarray as xr
 from pyathina.formatting import name_part
 from pyathina.models import ImageStack
 from pyathina.stxm import STXM_METADATA_KEY
-from pyathina.text_spectra import WRITTEN_OUT, find_columns, own_export, plain_signs, read_lines, whole_records
+from pyathina.text_spectra import (
+    WRITTEN_OUT,
+    find_columns,
+    own_export,
+    plain_signs,
+    read_lines,
+    read_text_spectra,
+    whole_records,
+)
 
 REFERENCE_FIT_KIND = "reference fit"
 REFERENCE_KINDS = {
@@ -233,6 +242,12 @@ def read_reference_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
         x, y = own.x, own.columns[0][2]
         if np.count_nonzero(np.isfinite(y)) >= 2:
             return x, y
+    with suppress(ValueError):
+        # A column of energies for each spectrum: the first of them, and not
+        # the next one's numbers where that one is longer.
+        spectra = read_text_spectra(path)
+        if spectra.own_x:
+            return spectra.x, spectra.columns[0][2]
     lines = whole_records(read_lines(path)).lines
     found = find_columns(lines)
     energies, values = [], []

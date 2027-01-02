@@ -2171,6 +2171,10 @@ class DrawingLayer(QObject):
         # () -> the first and last value of a new wheel, in degrees; without
         # it -90 and 90.
         self.wheel_range_source: Callable[[], tuple[float, float]] | None = None
+        # () -> whether x and y of the image run the other way than athina
+        # draws them (Reverse of the Axis dialog): the directions stand in a
+        # mirror then, and so does a wheel, which says what they are.
+        self.reversed: Callable[[], tuple[bool, bool]] = lambda: (False, False)
         self._wheel_images: dict[tuple, tuple] = {}  # key: (picture, colors)
         self._wheel_colors = 0  # counts the changes of the image's colors
         self._wheel_timer = QTimer(self)
@@ -2259,7 +2263,7 @@ class DrawingLayer(QObject):
         radius = math.ceil(float(record["radius"]) / 8.0) * 8.0
         rotation, mirrored = wheel_turn(record)
         degree = self._image_degree() if record.get("unit") == "image" else 1.0
-        key = (radius, float(record["first"]), float(record["last"]), rotation, mirrored, degree)
+        key = (radius, float(record["first"]), float(record["last"]), rotation, mirrored, degree, *self.reversed())
         image, colors = self._wheel_images.get(key, (None, None))
         if image is not None and (
             colors == self._wheel_colors
@@ -2271,7 +2275,7 @@ class DrawingLayer(QObject):
         source = self._color_source
         image = render_wheel(
             radius, key[1], key[2], lambda values: lut_colors(source, values * degree), rotation, mirrored
-        )
+        ).mirrored(*self.reversed())
         self._wheel_images[key] = (image, self._wheel_colors)
         return image
 

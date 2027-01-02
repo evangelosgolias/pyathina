@@ -103,7 +103,7 @@ class MouseTests(ImageAxesCase):
         look = self.image().viewer.look
         dialog = dialog_of(look, "top")
         self.assertTrue(dialog.isVisible())
-        self.assertEqual([dialog.cmb_axis.itemText(n) for n in range(dialog.cmb_axis.count())], ["Top", "Left"])
+        self.assertEqual([dialog.cmb_axis.itemText(n) for n in range(dialog.cmb_axis.count())], ["Top", "Left", "All"])
         self.assertEqual([dialog.cmb_ticks.itemText(n) for n in range(dialog.cmb_ticks.count())], ["Outside", "No ticks"])
         self.assertFalse(dialog.chk_frame.isVisible())
         said = shown(dialog)
@@ -202,9 +202,11 @@ class RangeTests(ImageAxesCase):
         look = window.viewer.look
         type_range(dialog_of(look, "left"), "3", "1")
         self.assert_seen(window, self.WHOLE[0], (1.0, 3.0))
-        self.assertTrue(window.viewer.plot.vb.yInverted())  # the image is not turned over
+        said = shown(look.dialog)
+        self.assertEqual((said["from"][0], said["to"][0], said["reverse"]), ("1", "3", (True, False)))
+        self.assertFalse(window.viewer.plot.vb.yInverted())  # the image is turned over
         type_in(look.dialog, "from", "")
-        self.assert_seen(window, None, (-0.05, 1.0))
+        self.assert_seen(window, None, (-0.05, 3.0))
         type_in(look.dialog, "to", "-7")  # nothing of the image: as if none
         self.assertEqual(window.viewer.zoomed_area(), None)
         falling = ImageStack(picture(), name="Co").with_linear_axis_ranges(x_range=(9.0, -2.8), y_range=(740.0, 701.0))
@@ -517,11 +519,12 @@ class KeptTests(PageAxesTestCase):
         self.assertIn("Position", self.texts(figure))
         self.assertEqual(self.numbers(figure, "top"), {"0.50": 0.5, "0.75": 0.75, "1.00": 1.0, "1.25": 1.25, "1.50": 1.5})
         dialog = self.dialog(figure, "top")
-        self.assertEqual([dialog.cmb_axis.itemText(n) for n in range(dialog.cmb_axis.count())], ["Top", "Left"])
+        self.assertEqual([dialog.cmb_axis.itemText(n) for n in range(dialog.cmb_axis.count())], ["Top", "Left", "All"])
         self.assertEqual([dialog.cmb_ticks.itemText(n) for n in range(dialog.cmb_ticks.count())], ["Outside", "No ticks"])
         self.assertNotIn("size", dialog.edits)
         self.assertEqual({key: text for key, (text, _gray) in shown(dialog).items()}, {
             "title": "Position", "from": "0.5", "to": "1.5", "step": "0.25", "minor": "3", "decimals": "2", "ticks": "Outside",
+            "reverse": False, "labels": "Numbers and title",
         })
         type_in(dialog, "step", "0.5")
         type_in(dialog, "to", "2")

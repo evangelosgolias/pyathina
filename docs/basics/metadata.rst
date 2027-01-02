@@ -171,7 +171,7 @@ Good to know
 ------------
 
 * **Missing calibration?** Axes then show pixels and layer numbers. Fix it
-  with **Actions > Set dataset scaling**.
+  with **Data > Change Scaling…** (:ref:`more <change-scaling>`).
 * **ROI stats** in the image marquee menu reports region statistics
   (:doc:`image_window`).
 * Metadata, notes (dataset and folder) and history are saved inside the

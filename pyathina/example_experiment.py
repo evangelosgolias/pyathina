@@ -355,7 +355,7 @@ Answer: {Truth.FEO:.0f} nm of FeO in the left disc and {Truth.FE2O3:.0f} nm of F
     FOLDERS[5]: f"""A band map: band_map holds the intensity over energy and the two momenta, kx and ky.
 
 a) Double-click band_map, then Graph > Slice Viewer. Drag the lines in the three pictures: the cuts follow.
-b) Draw path makes a cut along any line.
+b) Draw line makes a cut along any line.
 
 Answer: a sharp band that opens downwards, with its top at {Truth.BAND_TOP:.2f} eV; the Fermi level is at 0. (A second, broad band lies deeper.)""",
     FOLDERS[6]: f"""The direction of the magnetization in every pixel, from XMCD images with the light from {AZIMUTHS.size} directions. Co_xmcd holds the finished XMCD images, one layer for each direction. The sample was turned under the light, and the images were turned back and laid on each other. The z axis says where the light goes on each image. It comes in {Truth.GRAZING:.0f} degrees above the surface.

@@ -82,6 +82,9 @@ class SliceViewerMixin:
             window.source_files = self._source_data_paths
             window.save_requested.connect(self._save_slices)
             window.profile_save_requested.connect(self._save_slice_profile)
+            window.scaling_requested.connect(
+                lambda item_id, target=window: self.open_change_scaling([item_id], graph=target)
+            )
             window.closed.connect(self._forget_slice_viewer)
             self.slice_viewer_windows[item.item_id] = window
             place_beside(window, display if display is not None else self)

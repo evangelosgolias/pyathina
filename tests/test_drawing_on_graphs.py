@@ -434,6 +434,88 @@ class MouseTests(GraphsCase):
         self.assertFalse(palette.isVisible())
 
 
+class ClearDrawingsTests(GraphsCase):
+    """Right-click > Clear drawings, with the drawing tools closed."""
+
+    def menu_of(self, hand, click: bool) -> bool:
+        """Whether Clear drawings can be chosen; ``click``: choose it."""
+        hand.click((0.5, 0.3), RIGHT)
+        settle(30)
+        menu = QApplication.activePopupWidget()
+        [action] = [one for one in menu.actions() if one.text() == "Clear drawings"]
+        enabled = action.isEnabled()
+        if click:
+            QTest.mouseClick(menu, LEFT, pos=menu.actionGeometry(action).center())
+        else:
+            menu.close()
+        settle(30)
+        return enabled
+
+    def clear(self, window, layer, hand) -> None:
+        self.assertFalse(self.menu_of(hand, click=False))  # nothing drawn
+        for left in (0.1, 0.7):
+            layer.add_record({
+                "kind": "rectangle", "pin": "image",
+                "points": [hand.data((left, 0.1)), hand.data((left + 0.1, 0.2))],
+            })
+        self.away(window)
+        self.assertTrue(self.menu_of(hand, click=True))
+        self.assertEqual(layer.records(), [])
+        self.assertIsNone(self.window.drawing_palette)
+        self.assertIn(window.windowTitle(), self.window.statusBar().currentMessage())
+        self.away(window)
+        self.assertFalse(self.menu_of(hand, click=False))
+        # ⌘T, then ⌘Z, as the status bar says.
+        QTest.keyClick(window, Qt.Key.Key_T, COMMAND)
+        self.assertTrue(self.window.drawing_palette.isVisible())
+        self.away(window)
+        hand.key(Qt.Key.Key_Z, COMMAND)
+        self.assertEqual(len(layer.records()), 2)
+
+    def test_graphs(self) -> None:
+        for kind in ("line", "plane", "z", "t", "xps", "saved", "overview"):
+            with self.subTest(kind=kind):
+                window = getattr(self, kind)()
+                hand = self.alone(window)
+                self.clear(window, window.graph_look.drawing, hand)
+                window.close()
+                self.window.drawing_palette.close()
+                self.window.drawing_palette = None
+
+    def test_an_image(self) -> None:
+        self.line()
+        self.window.save_line_profile()  # its mark is hidden, as Clear all does
+        self.window.line_profile_window.close()
+        window, layer = self.image, self.image.viewer.drawing_layer
+        [mark] = layer.shown_items()
+        layer.add_record({"kind": "rectangle", "pin": "image", "points": [[5.0, 5.0], [9.0, 9.0]]})
+        window.resize(640, 560)
+        window.activateWindow()
+        settle(30)
+        self.away(window)
+        hand = Hand(type("Look", (), {"plot": window.viewer.plot})())
+        self.assertTrue(self.menu_of(hand, click=True))
+        self.assertEqual(layer.shown_items(), [])
+        self.assertTrue(mark.record["hidden"])
+        item = self.window.experiment.get(self.item_id)
+        self.assertNotIn(DRAWING_METADATA_KEY, item.metadata)
+        self.away(window)
+        self.assertFalse(self.menu_of(hand, click=False))
+        QTest.keyClick(window, Qt.Key.Key_T, COMMAND)
+        QTest.keyClick(self.window.drawing_palette, Qt.Key.Key_Z, COMMAND)  # (it is in front now)
+        self.assertEqual(len(layer.shown_items()), 2)
+        self.assertIn(DRAWING_METADATA_KEY, item.metadata)
+
+    def test_a_protected_backup(self) -> None:
+        self.window.backup_experiment_item(self.item_id)
+        backup = self.window.experiment.backup_for(self.item_id)
+        display = self.window.display_experiment_item(backup.item_id)
+        menu = display.viewer.plot.vb.menu
+        menu.aboutToShow.emit()
+        [action] = [one for one in menu.actions() if one.text() == "Clear drawings"]
+        self.assertFalse(action.isEnabled())
+
+
 class PanelTests(GraphsCase):
     def test_it_follows_the_window_in_front(self) -> None:
         z_profile, plane = self.z(), self.plane()
@@ -453,9 +535,7 @@ class PanelTests(GraphsCase):
         self.assertIs(front(self.image), self.image.viewer.drawing_layer)
         self.assertEqual(palette.btn_pin_image.text(), "Image")
         self.assertTrue(palette.btn_add_scale_bar.isEnabled())
-        self.assertTrue(self.window.processing.btn_edit_measurement_markings.isChecked())
         self.assertIs(front(z_profile), z_layer)
-        self.assertFalse(self.window.processing.btn_edit_measurement_markings.isChecked())
         z_profile.set_own_title("Fe spectrum")
         self.assertIn("Fe spectrum", palette.lbl_target.toolTip())
         # A window it cannot draw on leaves it where it was.
@@ -463,8 +543,9 @@ class PanelTests(GraphsCase):
         self.window.activateWindow()
         settle(30)
         self.assertIs(palette.layer, z_layer)
-        # Edit of the measurements is for the marks of the image.
-        self.window.processing.btn_edit_measurement_markings.click()
+        # Edit… of the measurements is for the marks of the image.
+        self.window.start_active_measurement()
+        self.image.measurement_panel.btn_edit.click()
         self.assertIs(palette.layer, self.image.viewer.drawing_layer)
         self.assertTrue(palette.isVisible())
         # The graph is closed: the image again.

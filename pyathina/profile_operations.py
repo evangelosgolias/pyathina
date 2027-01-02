@@ -97,12 +97,6 @@ PROFILE_CURVE_COLOR_NAMES = {
 PROFILE_LEGEND_TOGGLE_STYLE = button_style("toggle", radius=4, padding="3px 8px")
 
 
-def profile_curve_color(index: int, offset: int = 0) -> str:
-    return PROFILE_CURVE_COLORS[
-        (int(index) + int(offset)) % len(PROFILE_CURVE_COLORS)
-    ]
-
-
 def profile_curve_color_name(color: str) -> str:
     return PROFILE_CURVE_COLOR_NAMES.get(str(color).lower(), str(color))
 
@@ -1594,7 +1588,7 @@ class ProfileOperationsBar(QWidget):
             f"Cannot use {variable}",
             f"{label}: {unlike_units_text(*units)}. The two curves cannot be put "
             "together point by point. Where only the unit is wrong, correct it "
-            "with Set dataset scaling in the Data Browser.",
+            "with Change Scaling in the Data menu.",
         )
 
     def set_extra_profile_labels(self, labels: list[str]) -> None:

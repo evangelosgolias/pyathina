@@ -29,6 +29,7 @@ from pyathina.analysis import (
     analysis_metadata,
     ANALYSIS_METADATA_KEY,
     area_mask,
+    area_middle,
     area_profile,
     pixels_of_layers,
     uneven_sum_note,
@@ -36,6 +37,7 @@ from pyathina.analysis import (
     line_profile_data_array,
     line_roi_metadata,
     missing_place_unit,
+    moved_area,
     plane_profile_stack,
     points_in_units,
     z_profile_data_array,
@@ -43,12 +45,13 @@ from pyathina.analysis import (
 from pyathina.direction_maps import whole_turn_levels, without_place
 from pyathina.experiment import ExperimentItem
 from pyathina.graph_look import look_state
-from pyathina.image_operations import angle_period, period_record, shared_value_attrs
+from pyathina.image_operations import NO_LINE_LENGTH, angle_period, period_record, shared_value_attrs
+from pyathina.info_cursor import label_parts
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow, rows_are_values
-from pyathina.measurement_marks import UnlikeUnits, report_lines
-from pyathina.models import format_axis_value
+from pyathina.models import format_axis_value, image_reach, line_in_image, place_on_image
 from pyathina.operands import kept_history
+from pyathina.place_fields import place_text, short_names, unit_of_places
 from pyathina.plot_options import range_to_keep
 from pyathina.processing import (
     line_slice_from_stack,
@@ -470,7 +473,9 @@ class LiveProfilesMixin:
         """The profiles just put back show their images as they are now. One
         that a space hid when the experiment was saved had not followed its
         image any more: it came back with the values of before, and Save
-        stored those."""
+        stored those. Only one whose line goes out of its image, as lines
+        could until 1.81.7, stays as it was saved: measured now it would be cut
+        (_line_on_image)."""
         for name, window, plot in (
             ("z_profile", self.z_profile_window, self.plot_z_profile),
             ("line_slice", self.line_slice_window, self.plot_line_slice),
@@ -480,6 +485,14 @@ class LiveProfilesMixin:
             display = self._display_for_profile_window(window) if isinstance(state, dict) else None
             if display is None:
                 continue
+            if window is not self.z_profile_window:
+                item = (
+                    self._plane_profile_item_for_window(display) if display is self.line_slice_window
+                    else self._target_for_id(display.item_id)[0]
+                )
+                part = line_in_image(item.stack.x_coords, item.stack.y_coords, *window._line_points)
+                if part is None or not np.array_equal(part, window._line_points):
+                    continue
             plane = window is self.line_slice_window
             kept = np.asarray(window._slice_image if plane else window._y)
             plot(show_errors=False, bring_to_front=False, source_display=display)
@@ -488,36 +501,11 @@ class LiveProfilesMixin:
                 # Zoomed as it was: plotting shows the whole profile.
                 self._restore_plot_range(window.plot if plane else window.plot_widget, state)
 
-    def _update_plane_measurement_report(self, first, second) -> None:
-        report = self._plane_measurement_report
-        if report is None or self.line_slice_window is None:
-            return
-        values = self.line_slice_window.distance_measurement_values()
-        x1, y1 = values["first"]
-        x2, y2 = values["second"]
-        positions = (
-            '<span style="color:#d32f2f"><b>Cursor 1</b>: '
-            f"x={x1:.7g}, y={y1:.7g}</span><br>"
-            '<span style="color:#1976d2"><b>Cursor 2</b>: '
-            f"x={x2:.7g}, y={y2:.7g}</span>"
-        )
-        plane = self.line_slice_window
-        units = plane.measurement_units()
-        lines = report_lines(
-            values, units, plane._measurement_scale != 1.0, plane._measurement_reciprocal, plane._measurement_two_pi,
-            bare=not (units and isinstance(units, UnlikeUnits)),  # µm and nm: which one the distance is in
-        )
-        report.set_report("distance", "\n".join(lines), positions)
-        report.set_markings_available(False)
-
     def _plane_profile_used(self) -> None:
         self._last_measurement_surface = "plane"
-        self._sync_measurement_panel()
 
     def _plane_profile_hidden(self) -> None:
-        if self._plane_measurement_report is not None:
-            self._stop_plane_measurement()
-        self._sync_measurement_panel()
+        self._stop_plane_measurement()
 
     def _display_for_profile_window(
         self,
@@ -852,9 +840,6 @@ class LiveProfilesMixin:
                 self.save_plane_profile
             )
             self.line_slice_window.activated.connect(self._plane_profile_used)
-            self.line_slice_window.distance_measurement_changed.connect(
-                self._update_plane_measurement_report
-            )
             self.line_slice_window.reverse_requested.connect(
                 lambda: self.reverse_line_profile_direction(
                     self.line_slice_window
@@ -981,18 +966,22 @@ class LiveProfilesMixin:
         if points is None:
             return
         line_points, sides = points[:2], points[2:]
+        placed = self._preset_line(line_points, display)
+        if placed is None:
+            return
+        line_on_image, note = placed
         width = saved_width = int(params["profile_width"])
         if sides:
             item, _window = self._target_for_id(display.item_id)
             width = strip_width_px(item.stack, line_points, sides)
         self.line_profile_width = width
-        self._put_profile_line(display, line_points, self.line_profile_width)
+        self._put_profile_line(display, line_on_image, self.line_profile_width)
         # The plane profile along the line of the image too: it stayed on the
         # line before when that was hidden (Draw > Circle).
         self._replot_live_profiles({display.item_id})
         self.plot_line_profile(show_errors=False, source_display=display)
         self._say_restored(
-            "Restored line-profile parameters.", params, display,
+            "Restored line-profile parameters.", params, display, note,
             f"for its pixel size width {width} px (saved: {saved_width})" if width != saved_width else "",
         )
 
@@ -1017,6 +1006,65 @@ class LiveProfilesMixin:
         if viewer.has_line_profile_roi() or hidden:  # a plane profile is its own viewer
             return viewer.get_line_profile_points()
         return window._line_points if follows and self._follows(window, item) else None
+
+    # Whether an image has its new axes, and its line not yet
+    # (_windows_to_new_axes: profiles measured then are measured again).
+    _lines_to_follow = False
+
+    def _line_on_image(self, display, window, line, item: ExperimentItem):
+        """The part of ``line`` on the image it is measured on: of one drawn
+        on another image, or before a crop, the rest had points without a
+        value. The line drawn becomes that part. None where nothing of it is
+        on the image; ``window``, the profile along it, shows no curve then."""
+        if self._lines_to_follow:
+            return line
+        part = line_in_image(item.stack.x_coords, item.stack.y_coords, *line)
+        if part is None:
+            self._no_profile(window, item, f"The line is off {item.name}: no profile.")
+            return None
+        if np.array_equal(part, line):
+            return line
+        viewer = display.viewer
+        if viewer.line_profile_is_defined():
+            with signals_blocked(viewer.line_roi):
+                viewer._set_line_roi_points(*(QPointF(*end) for end in part))
+            viewer.line_roi.isMoving = False  # a drag would go on from where the line was
+            self._on_display_line_changed(display.item_id)  # the other profiles along it
+        self.statusBar().showMessage(f"The line went out of {item.name}: it ends at the edge now.")
+        return part
+
+    def _no_profile(self, window, item: ExperimentItem, text: str) -> None:
+        """There is no profile of ``item`` along its line, for the reason
+        ``text``: ``window`` does not go on showing the one of before."""
+        follows = self._follows(window, item)
+        if follows and window.info_label.text() == text:
+            return  # once, not at every layer
+        self.statusBar().showMessage(text)
+        if not follows:
+            return
+        if window is self.line_slice_window:
+            along = self.line_profile_window
+            if along is not None and self._display_for_profile_window(along) is window:
+                self._no_profile(along, self._plane_profile_item_for_window(window), text)
+            window.clear_profile()
+        else:
+            window.forget_curve()
+            if isinstance(window, XPSProfileWindow):
+                self.update_xps_profile_comparison(window)
+            else:
+                self.update_line_profile_comparison()
+            self._refresh_1d_operations_target(window)
+        window.info_label.setText(text)
+
+    def _preset_line(self, line_points, display):
+        """The line of saved parameters on the image of ``display``, and a
+        word where it is cut there; None, said, where it is off the image."""
+        item, _window = self._target_for_id(display.item_id)
+        part = line_in_image(item.stack.x_coords, item.stack.y_coords, *line_points)
+        if part is None:
+            self.notify(f"Saved parameters not restored on {item.name}: their line is off this image.")
+            return None
+        return part, "" if np.array_equal(part, line_points) else "the line went out of this image and ends at its edge"
 
     @staticmethod
     def _profile_area(display, window, item: ExperimentItem):
@@ -1412,26 +1460,25 @@ class LiveProfilesMixin:
             restore_geometry = window.take_quiet_action_geometry()
         elif window is not None and window.isVisible():
             restore_geometry = QRect(window.geometry())
+        start_xy, end_xy = line
+        self._move_profile_line(display, window, (end_xy, start_xy), restore_geometry)
+
+    def _move_profile_line(
+        self, display, window, line, restore_geometry: QRect | None = None, *, typed: bool = False
+    ) -> None:
+        """Put the line of a profile elsewhere on its image (Reverse, or its
+        ends typed): the profiles along it follow, as when it is dragged."""
         if not isinstance(display, LineSliceWindow):
             # First: the other profiles along the line follow the active image.
             self._set_active_window(display.item_id, display)
-        start_xy, end_xy = line
         viewer = display.viewer
         shown = viewer.has_line_profile_roi()
         if shown or viewer.line_profile_is_defined():
-            # Both ends at once: with one moved after the other the line had no
-            # length in between, and a scale set by hand was lost with that.
-            viewer.line_roi.blockSignals(True)
-            try:
-                viewer._set_line_roi_points(QPointF(*end_xy), QPointF(*start_xy))
-            finally:
-                viewer.line_roi.blockSignals(False)
-            viewer.line_roi.sigRegionChanged.emit(viewer.line_roi)
-            viewer.line_roi.sigRegionChangeFinished.emit(viewer.line_roi)
+            viewer._set_line_roi_points(*(QPointF(*end) for end in line), typed=typed)
         if shown:
             viewer.set_line_profile_defined(True)
         else:  # hidden (Draw > Circle), it tells nobody; given up, it is the profile's own
-            window._line_points = (end_xy, start_xy)
+            window._line_points = tuple(line)
             self._on_display_line_changed(display.item_id)
         if isinstance(window, XPSProfileWindow):
             self.plot_xps_profile(
@@ -1454,6 +1501,70 @@ class LiveProfilesMixin:
                 source_display=display,
                 restore_geometry=restore_geometry,
             )
+
+    def _show_places(self, window, display) -> None:
+        """The ends of the line, or the middle of the area, of a profile in
+        the fields over its graph, in the numbers of the image's axes."""
+        row = getattr(window, "places", None)
+        if row is None:
+            return
+        if isinstance(window, ZProfileWindow):
+            area = window.selection_geometry()
+            places = [] if area is None else [area_middle(area)]
+        else:
+            places = window._line_points or []
+        if isinstance(display, LineSliceWindow):
+            names, units = zip(*map(label_parts, (display._x_label, display._y_label)))
+        else:
+            item = self.experiment.get(display.item_id) or self._interactive_xmcd_items.get(display.item_id)
+            if item is None or item.stack is None:
+                return
+            names = [label_parts(item.stack.axis_label(axis))[0] for axis in "xy"]
+            units = [item.stack.axis_units(axis) for axis in "xy"]
+        row.move_to = partial(self._move_to_typed, window)
+        row.show_places(places, display.viewer._axes(), short_names(*names), unit_of_places(*units))
+
+    def _move_to_typed(self, window, places) -> bool:
+        """The line or area of a profile goes where it was typed, as if it was
+        dragged there: a number outside the image becomes that of the edge,
+        and this is said. False: it stays, and why is said."""
+        display = self._display_for_profile_window(window)
+        if display is None:
+            return False
+        row, axes = window.places, display.viewer._axes()
+        ends_at = "the line ends at" if row.of == "line" else "the middle is at"
+        said, inside = [], []
+        for place, before in zip(places, row.places):
+            kept = place_on_image(*axes, *place)
+            # (A number that was not typed stays: a line may begin half a pixel farther out.)
+            inside.append(tuple(now if typed != old else old for now, typed, old in zip(kept, place, before)))
+            for name, coords, typed, now in zip(row.names, axes, place, inside[-1]):
+                typed, now, low, high = (place_text(value, coords) for value in (typed, now, *image_reach(coords)))
+                if typed != now:
+                    said.append(f"{name} = {typed} is outside the image ({low} to {high}): {ends_at} {now}.")
+        if row.of == "line":
+            start, end = (tuple(map(place_text, place, axes)) for place in inside)
+            if start == end:
+                row.say(NO_LINE_LENGTH)
+                return False
+            self._move_profile_line(display, window, tuple(inside), typed=True)
+        else:
+            self._move_profile_area(display, window, inside[0])
+        if said:
+            row.say(" ".join(said))
+        return True
+
+    def _move_profile_area(self, display, window, middle) -> None:
+        self._set_active_window(display.item_id, display)  # the profiles of an area follow the active image
+        viewer = display.viewer
+        shown = viewer.has_area_selection()
+        area = viewer.selection_geometry() if shown else window.selection_geometry()
+        by = [new - old for new, old in zip(middle, area_middle(area))]
+        if shown:
+            viewer.move_area_selection(*by)
+        else:  # a line that was drawn took it off the image: it is the profile's own
+            window._selection_geometry = moved_area(area, *by)
+        self.plot_z_profile(show_errors=False, bring_to_front=False, source_display=display)
 
     def _plane_profile_item_for_window(
         self,
@@ -1534,6 +1645,9 @@ class LiveProfilesMixin:
         display.viewer.set_line_endpoint_labels_visible(True)
         try:
             item = self._plane_profile_item_for_window(display)
+            line = self._line_on_image(display, self.line_profile_window, line, item)
+            if line is None:
+                return
             sample = sample_line_profile_from_surface(
                 item.stack,
                 display,
@@ -1699,6 +1813,9 @@ class LiveProfilesMixin:
                     "the line profile will be plotted.",
                 )
             return
+        line = self._line_on_image(display, self.line_profile_window, line, item)
+        if line is None:
+            return
         width = int(self.line_profile_width)
         display.set_line_width(width)
         display.viewer.set_line_endpoint_labels_visible(True)
@@ -1819,6 +1936,9 @@ class LiveProfilesMixin:
                     "Draw a line ROI in the active image window, then "
                     "the plane profile will be plotted.",
                 )
+            return
+        line = self._line_on_image(display, self.line_slice_window, line, item)
+        if line is None:
             return
         width = self._window_profile_width(self.line_slice_window)
         display.set_line_width(width)
@@ -2223,8 +2343,6 @@ class LiveProfilesMixin:
         self.line_slice_window: LineSliceWindow | None = None
         self._profiles_follow_layer = False  # while they do (_profile_drawn)
         self._last_measurement_surface = "image"
-        # The image's report window the plane profile's Measure is shown in.
-        self._plane_measurement_report = None
         self._pending_line_profile_width = plot_defaults().line_profile_width
         self._saved_z_profile_parameters: dict | None = None
         self._saved_line_profile_parameters: dict | None = None

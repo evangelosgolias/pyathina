@@ -207,7 +207,8 @@ class TypedOnThePageTests(PageAxesTestCase):
         dialog = self.dialog(figure)
         self.assertEqual(shown(dialog), {
             "title": ("E − E₀ (eV)", False), "from": ("701", False), "to": ("729", False), "step": ("7", False),
-            "minor": ("1", False), "decimals": ("1", False), "ticks": ("Inside", False),
+            "minor": ("1", False), "decimals": ("1", False), "ticks": ("Inside", False), "reverse": (False, True),
+            "labels": ("Numbers and title", True),
         })
         self.assertEqual([label.text() for label in dialog.units], ["eV", "eV"])
         self.assertTrue(dialog.chk_frame.isChecked())

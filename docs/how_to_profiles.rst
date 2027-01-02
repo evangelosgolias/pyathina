@@ -20,7 +20,8 @@ Essential shortcuts remain available:
   (rectangle, circle, ellipse, polygon or point).
 * Or drag a marquee, click inside it and choose **Z-profile** or **Save ROI**.
 * Click inside an ROI for its menu (Z-profile, Remove ROI).
-* Line ROIs can be dragged by their endpoints or body after they are created.
+* Line ROIs can be dragged by their endpoints or body after they are created, or
+  their ends typed over the graph of the profile (:ref:`typed-ends`).
 
 Z profiles
 ----------
@@ -48,8 +49,10 @@ If no line is already present, pressing ``Plot line profile`` selects line
 drawing and waits for you to draw it.
 
 Saved line profiles can be shown together in one graph: select them in the
-Data Browser, right-click and choose **Append to graph**. To compare line
-shapes, **Analysis > Spectra** (and the 1D data processing panel) has, among
+Data Browser and press **Display** (or right-click > **Display**), or
+right-click and choose **Append to graph** for a graph that is open. Each added
+curve takes the color of its mark on the image, or another one when the graph
+has that color already. To compare line shapes, **Analysis > Spectra** (and the 1D data processing panel) has, among
 others:
 
 ``Mean = 1``
@@ -101,7 +104,7 @@ Plane profiles
 ``Plot plane profile`` extracts a slice through a stack along a line ROI. The
 horizontal axis follows distance along the line; the vertical axis follows the
 stack/layer coordinate. Image-distance measurements for plane-profile windows
-reuse the Explore Images measurement logic, including scale handling and cursor
+use the panel of the images (:ref:`measuring`), with the same scale and cursor
 colors.
 If no line is already present, pressing ``Plot plane profile`` selects line
 drawing and waits for you to draw it.
@@ -281,6 +284,9 @@ Axes, titles, legend and drawing
 Double-click the numbers of an axis, its title, a name in the legend or a curve to change how it looks; **⌘T** opens the
 drawing tools. The data stay as they are. All of it: :doc:`how_to_axes_legend`.
 
+**Graph > Save Graph…** keeps the graph of a saved profile under a name, with all curves you added, its legend, axes and
+drawing. **Graph > Saved Graphs** opens it again (:ref:`saved graphs of curves <saved-curve-graphs>`).
+
 Measuring distances in profile graphs
 -------------------------------------
 
@@ -300,7 +306,7 @@ principles:
    In a z-profile, ``Scale`` asks for the known Δx and Δy between the
    cursors, and the plotted axes stay as they are. A scale holds for the axis
    it was set on: where its points are other distances apart since (``Set
-   scale``, Set dataset scaling of a saved profile), it is let go. Where all
+   scale``, **Change Scaling…** of a saved profile), it is let go. Where all
    are moved by the same amount, it stays.
 5. Turn on ``Reciprocal`` when you need reciprocal distances.
 6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
@@ -326,19 +332,14 @@ Measurement markings
 --------------------
 
 A marked distance or angle on an image is a drawing object with its value in
-a lightly transparent label (:ref:`drawing`). ``Edit`` opens the drawing
+a lightly transparent label (:ref:`drawing`). ``Edit…`` opens the drawing
 tools: drag a mark or its ends and the value follows, double-click the label
 to put your own name in place of ``D`` or ``R``, and press Delete to remove
-the selected mark (⌘Z brings it back). Use ``Clear markings`` to remove every
+the selected mark (⌘Z brings it back). Use ``Clear`` to remove every
 mark of the active image, on all layers.
 
-Explore Images distance measurements
-------------------------------------
+Distances on images
+-------------------
 
-The Explore Images ``Measure distance`` tool places a red cursor 1 and a blue
-cursor 2 on the active image. Drag either cursor to update the report. If the
-mouse press starts on a measurement cursor, Shift-drag moves both cursors
-together while preserving their separation.
-
-Closing the measurement report ends the measurement operation and removes its
-cursors.
+Key **I** measures on the image in front, with a red cursor 1 and a blue cursor 2:
+see :ref:`measuring`.

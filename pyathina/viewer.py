@@ -31,10 +31,14 @@ from pyathina.graph_axis import LookAxis
 from pyathina.graph_look import ImageLook
 from pyathina.plot_marquee import install_marquee
 from pyathina.icons import set_icon
+from pyathina.image_rois import EllipseOnImage, LineOnImage, PolygonOnImage, RectangleOnImage
 # The edges of the pixels along an axis, one more than there are centres. The
 # image windows and most tool windows draw their images with it, and Particle
 # analysis measures areas with it.
-from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven, line_band, nearest_pixel, place_in_pixels, place_of_pixel
+from pyathina.models import (
+    _coord_edges, _rounded_span, even_grid, image_reach, is_uneven, line_band, nearest_pixel, place_in_pixels,
+    place_of_pixel, place_on_image,
+)
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
@@ -782,7 +786,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.addItem(self.hist)
         self.hist.hide()
 
-        self.roi = pg.ROI([0.5, 0.5], [1.0, 1.0], movable=True, resizable=True, rotatable=False)
+        self.roi = RectangleOnImage(
+            [0.5, 0.5], [1.0, 1.0], axes=self._axes, movable=True, resizable=True, rotatable=False
+        )
         self.roi.addScaleHandle([1, 1], [0, 0])
         self.roi.addScaleHandle([0, 0], [1, 1])
         self.plot.addItem(self.roi)
@@ -908,7 +914,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_profile_band.hide()
         self._line_endpoint_labels_visible = True
 
-        self.line_roi = pg.LineSegmentROI([[0.6, 0.6], [1.8, 1.4]], pen=pg.mkPen("y", width=2), hoverPen=pg.mkPen("c", width=2))
+        self.line_roi = LineOnImage(
+            [[0.6, 0.6], [1.8, 1.4]], axes=self._axes, pen=pg.mkPen("y", width=2), hoverPen=pg.mkPen("c", width=2)
+        )
         style_line_roi_endpoint_handles(self.line_roi)
         self.plot.addItem(self.line_roi)
         self.line_roi.hide()
@@ -921,9 +929,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
         selection_pen = pg.mkPen("#00acc1", width=2)
         selection_hover_pen = pg.mkPen("#ffffff", width=3)
-        self.ellipse_roi = pg.EllipseROI(
+        self.ellipse_roi = EllipseOnImage(
             [0.6, 0.6],
             [1.2, 0.8],
+            axes=self._axes,
             pen=selection_pen,
             hoverPen=selection_hover_pen,
             movable=True,
@@ -949,9 +958,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.point_selection.setZValue(24)
         self.plot.addItem(self.point_selection)
         self.point_selection.hide()
-        self.point_selection.sigPositionChanged.connect(
-            self._on_area_selection_changed
-        )
+        self.point_selection.sigPositionChanged.connect(self._point_moved)
         self.polygon_roi = None
         self.polygon_preview = pg.PlotDataItem(
             pen=selection_pen,
@@ -989,6 +996,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._measurement_raw_positions: list[tuple[float, float]] = []
         self._measurement_last_positions: list[tuple[float, float]] = []
         self.measurement_targets = []
+        self.cursor_marks = []  # of cursors A to D, while the window has them
         for index, (color, size, width) in enumerate((
             ("#d32f2f", 13, 2.5),
             ("#1976d2", 13, 2.5),
@@ -1205,6 +1213,13 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.measurement_targets[2].setVisible(
             self._measurement_mode == "angle"
         )
+        self._measurement_last_positions = self.measurement_points()
+        self._update_measurement_visuals()
+
+    def move_measurement_point(self, index: int, x: float, y: float) -> None:
+        """A cursor to a typed place."""
+        self._measurement_raw_positions = self.measurement_points()
+        self._measurement_raw_positions[index] = (float(x), float(y))
         self._measurement_last_positions = self.measurement_points()
         self._update_measurement_visuals()
 
@@ -1709,6 +1724,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.look = ImageLook(
             window, self.plot, self.fit_image_tight, self._image_rect, is_drawing=self.drawing_layer.is_active
         )
+        self.drawing_layer.reversed = self.look.reversed
         self.look.begin()
 
     def shows_whole(self) -> bool:
@@ -2300,6 +2316,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         area.show()
         self._on_area_selection_changed()
 
+    def move_area_selection(self, dx: float, dy: float) -> None:
+        """Move the area that is shown, as the mouse does."""
+        for area in self._area_selection_items():
+            area.setPos(area.pos() + pg.Point(dx, dy))
+
     @staticmethod
     def _place_area(area, x: float, y: float, width: float, height: float) -> None:
         # A size of a kept area can be negative: up to 1.51.0 that of Use ROI
@@ -2323,6 +2344,17 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         except (KeyError, ValueError):
             return empty
         return mask if mask.shape == empty.shape else empty
+
+    def _axes(self) -> tuple[np.ndarray, np.ndarray]:
+        return self.x_coords, self.y_coords
+
+    def _point_moved(self, point) -> None:
+        if point.moving:  # dragged: it stays on the image, as the other areas' middle does
+            place = place_on_image(*self._axes(), point.pos().x(), point.pos().y())
+            if place != (point.pos().x(), point.pos().y()):
+                point.setPos(*place)  # (and comes back here)
+                return
+        self._on_area_selection_changed()
 
     def _on_area_selection_changed(self, *_args) -> None:
         geometry = self.selection_geometry()
@@ -2744,6 +2776,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def get_line_profile_points(self) -> tuple[tuple[float, float], tuple[float, float]]:
         if not (self.line_roi.isVisible() or self._line_profile_defined):
             raise ValueError("Line ROI is not visible")
+        if self.line_roi.typed_ends is not None:
+            return self.line_roi.typed_ends
         # A view changed just now (Set scaling) moves its items later: the
         # first positions read were those of before.
         self.plot.vb.updateMatrix()
@@ -2883,7 +2917,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     and event.button() == Qt.MouseButton.LeftButton
                 ):
                     scene_pos = self.mapToScene(event.position().toPoint())
-                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    point = self._scene_pos_to_image_point(scene_pos)
                     if point is None:
                         return False
                     if self._draw_mode == "point":
@@ -2907,7 +2941,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     return True
                 if etype == QEvent.Type.MouseMove and self._draw_drag_active:
                     scene_pos = self.mapToScene(event.position().toPoint())
-                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    point = self._scene_pos_to_image_point(scene_pos)
                     if point is not None:
                         self._set_area_selection_from_points(
                             self._draw_mode,
@@ -2921,7 +2955,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     and self._draw_drag_active
                 ):
                     scene_pos = self.mapToScene(event.position().toPoint())
-                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    point = self._scene_pos_to_image_point(scene_pos)
                     if point is not None:
                         self._set_area_selection_from_points(
                             self._draw_mode,
@@ -2944,11 +2978,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 )
             ):
                 scene_pos = self.mapToScene(event.position().toPoint())
-                if self._is_on_target(self.measurement_targets, scene_pos):
-                    # Let the TargetItem own this drag. The paired-target
-                    # handler moves both main cursors while Shift is held.
+                if self._is_on_target((*self.measurement_targets, *self.cursor_marks), scene_pos):
+                    # Let the TargetItem own this drag: both cursors of a
+                    # pair move while Shift is held.
                     return False
-                start = self._scene_pos_to_image_point(scene_pos, clip=True)
+                start = self._scene_pos_to_image_point(scene_pos)
                 if start is None:
                     return False
                 self._roi_drag_active = True
@@ -2968,7 +3002,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     self.clear_area_selection()
                 if self._roi_drag_moved:
                     scene_pos = self.mapToScene(event.position().toPoint())
-                    end = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    end = self._scene_pos_to_image_point(scene_pos)
                     if end is not None:
                         self._set_rectangular_roi_from_points(
                             self._roi_drag_start, end
@@ -2980,7 +3014,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 and event.button() == Qt.MouseButton.LeftButton
             ):
                 scene_pos = self.mapToScene(event.position().toPoint())
-                end = self._scene_pos_to_image_point(scene_pos, clip=True)
+                end = self._scene_pos_to_image_point(scene_pos)
                 if self._roi_drag_moved and end is not None:
                     self._set_rectangular_roi_from_points(self._roi_drag_start, end)
                 elif not self._roi_drag_moved and not self._inside_area_selection(
@@ -2999,7 +3033,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     # and waits for the line at the same time. (Elsewhere the
                     # user has chosen the tool: it draws from a crosshair too.)
                     return super().eventFilter(watched, event)
-                start = self._scene_pos_to_image_point(scene_pos, clip=False)
+                start = self._scene_pos_to_line_end(scene_pos)
                 if start is None:
                     return False
                 self._line_start = start
@@ -3010,7 +3044,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 return True
             if etype == QEvent.Type.MouseMove and self._line_drag_active:
                 scene_pos = self.mapToScene(event.position().toPoint())
-                end = self._scene_pos_to_image_point(scene_pos, clip=False)
+                end = self._scene_pos_to_line_end(scene_pos)
                 if end is None:
                     return True
                 self._set_line_roi_points(self._line_start, end)
@@ -3018,7 +3052,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 return True
             if etype == QEvent.Type.MouseButtonRelease and self._line_drag_active and event.button() == Qt.MouseButton.LeftButton:
                 scene_pos = self.mapToScene(event.position().toPoint())
-                end = self._scene_pos_to_image_point(scene_pos, clip=False)
+                end = self._scene_pos_to_line_end(scene_pos)
                 if end is None:
                     end = self._line_start
                 self._set_line_roi_points(self._line_start, end)
@@ -3063,24 +3097,30 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         x0, x1 = sorted((float(start.x()), float(end.x())))
         y0, y1 = sorted((float(start.y()), float(end.y())))
         if mode == "circle":
-            side = max(
-                abs(float(end.x()) - float(start.x())),
-                abs(float(end.y()) - float(start.y())),
+            # To the side of the pointer, and no larger than its middle
+            # stays on the image.
+            x, y = float(start.x()), float(start.y())
+            rooms = (
+                self._circle_room(self.x_coords, x, float(end.x())),
+                self._circle_room(self.y_coords, y, float(end.y())),
             )
-            x_end = float(start.x()) + (
-                side if float(end.x()) >= float(start.x()) else -side
-            )
-            y_end = float(start.y()) + (
-                side if float(end.y()) >= float(start.y()) else -side
-            )
-            x0, x1 = sorted((float(start.x()), x_end))
-            y0, y1 = sorted((float(start.y()), y_end))
+            side = min(max(x1 - x0, y1 - y0), *map(abs, rooms))
+            x0, x1 = sorted((x, x + np.copysign(side, rooms[0])))
+            y0, y1 = sorted((y, y + np.copysign(side, rooms[1])))
         width = max(x1 - x0, np.finfo(float).eps)
         height = max(y1 - y0, np.finfo(float).eps)
         target = self.roi if mode == "rectangle" else self.ellipse_roi
         target.setPos(x0, y0)
         target.setSize((width, height))
         target.show()
+
+    @staticmethod
+    def _circle_room(coords, start: float, end: float) -> float:
+        """The size a circle drawn from ``start`` towards ``end`` can have
+        along an axis; negative towards its low values."""
+        low, high = image_reach(coords)
+        below, above = 2.0 * max(start - low, 0.0), 2.0 * max(high - start, 0.0)
+        return above if end > start or end == start and above >= below else -below
 
     def _update_polygon_preview(self) -> None:
         if not self._polygon_points:
@@ -3105,8 +3145,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             (float(point.x()), float(point.y()))
             for point in self._polygon_points
         ]
-        self.polygon_roi = pg.PolyLineROI(
+        self.polygon_roi = PolygonOnImage(
             points,
+            axes=self._axes,
             closed=True,
             pen=pg.mkPen("#00acc1", width=2),
             hoverPen=pg.mkPen("#ffffff", width=3),
@@ -3125,7 +3166,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._draw_mode = None
         self._on_area_selection_changed()
 
-    def _set_line_roi_points(self, start: QPointF, end: QPointF) -> None:
+    def _set_line_roi_points(self, start: QPointF, end: QPointF, *, typed: bool = False) -> None:
         x1, y1 = float(start.x()), float(start.y())
         x2, y2 = float(end.x()), float(end.y())
         state = self.line_roi.saveState()
@@ -3133,24 +3174,36 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         state["size"] = (1.0, 1.0)
         state["angle"] = 0.0
         state["points"] = [(x1, y1), (x2, y2)]
-        self.line_roi.setState(state)
+        # It moves one end after the other and tells of each: in between the line
+        # had no length, or went out of the image, and was measured like that.
+        with signals_blocked(self.line_roi):
+            self.line_roi.setState(state)
+        if typed:
+            self.line_roi.typed_ends = (x1, y1), (x2, y2)
         self.line_roi.setZValue(20)
         self._update_line_profile_band()
+        self.line_roi.sigRegionChanged.emit(self.line_roi)
+        self.line_roi.sigRegionChangeFinished.emit(self.line_roi)
 
-    def _scene_pos_to_image_point(self, scene_pos, clip: bool) -> QPointF | None:
+    def _scene_pos_to_image_point(self, scene_pos) -> QPointF | None:
+        """Where a corner of an area is drawn: on the image."""
         if self.current_image is None or self.x_coords.size == 0 or self.y_coords.size == 0:
             return None
         view_pos = self.plot.vb.mapSceneToView(scene_pos)
-        x = float(view_pos.x())
-        y = float(view_pos.y())
-        if clip:
-            # To the image's edges, not to the centres of its outer pixels:
-            # a polygon with its corners there held them or not by rounding,
-            # and an image of one row had no room for a rectangle.
-            image = self._image_rect().normalized()
-            x = min(max(x, image.left()), image.right())
-            y = min(max(y, image.top()), image.bottom())
+        # To the image's edges, not to the centres of its outer pixels:
+        # a polygon with its corners there held them or not by rounding,
+        # and an image of one row had no room for a rectangle.
+        image = self._image_rect().normalized()
+        x = min(max(float(view_pos.x()), image.left()), image.right())
+        y = min(max(float(view_pos.y()), image.top()), image.bottom())
         return QPointF(x, y)
+
+    def _scene_pos_to_line_end(self, scene_pos) -> QPointF | None:
+        """Where an end of a line is drawn: on the image (image_rois)."""
+        if self.current_image is None or self.x_coords.size == 0 or self.y_coords.size == 0:
+            return None
+        place = self.plot.vb.mapSceneToView(scene_pos)
+        return QPointF(*place_on_image(*self._axes(), place.x(), place.y()))
 
     def _coord_to_nearest_index(self, axis_vals: np.ndarray, value: float) -> int:
         return nearest_pixel(axis_vals, value)

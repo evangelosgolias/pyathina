@@ -64,7 +64,7 @@ MENU_ACTIONS = (
     ("action_hdf_import_profile", "File > Import"),
     ("action_supported_files", "File > Import"),
     ("action_export_image", "File > Export"),
-    ("action_export_profile_txt", "File > Export"),
+    ("action_export_profiles", "File > Export"),
     ("action_undo", "Edit"),
     ("action_redo", "Edit"),
     ("action_preferences", "Edit"),
@@ -247,13 +247,13 @@ class CommandsMixin:
             return (
                 item is not None
                 and item.kind != "backup"
-                and not (self._alignment_running and item.item_id == self._alignment_target_id)
+                and not self._is_aligning(item)
             )
 
         def can_edit_selected() -> bool:
-            """For what changes the dataset selected in the Data Browser,
+            """For what changes the datasets selected in the Data Browser,
             whichever image is active."""
-            return is_free(self.experiment.get(self.workspace.selected_item_id() or ""))
+            return any(is_free(self.experiment.get(item_id)) for item_id in self.workspace.selected_item_ids())
 
         def has_backup() -> bool:
             context = self._active_context(show_message=False, complex_ok=True)
@@ -295,8 +295,8 @@ class CommandsMixin:
         commands = [
             UserCommand(
                 "display",
-                "Display selected dataset",
-                lambda: self.workspace._emit_display_selected(),
+                "Display selected datasets",
+                self.workspace.display_selected_items,
                 "Data",
                 has_selection,
             ),
@@ -323,7 +323,7 @@ class CommandsMixin:
             ),
             UserCommand(
                 "scaling",
-                "Set dataset scaling",
+                "Change scaling of the selected datasets",
                 lambda: self.workspace._emit_scaling_selected(),
                 "Data",
                 can_edit_selected,
@@ -590,7 +590,7 @@ class CommandsMixin:
             ),
             UserCommand(
                 "save_graph",
-                "Save graph of the active image (Graph > Saved Graphs recreates it)",
+                "Save graph: keep the image or graph in front (Graph > Saved Graphs recreates it)",
                 self.save_graph,
                 "Plot",
                 lambda: self._graph_target() is not None,
@@ -736,14 +736,14 @@ class CommandsMixin:
             # The command id stays: saved keys, Favorites and Recent use it.
             UserCommand(
                 "save_display_defaults",
-                "Grab window settings (range and Lock, colormap, 1:1, Tight)",
+                "Get settings of active window (range and Lock, colormap, 1:1, Tight)",
                 self.grab_active_display_settings,
                 "Graph",
                 has_active,
             ),
             UserCommand(
                 "apply_display_settings",
-                "Apply grabbed settings to active window",
+                "Set settings of active window (as kept with Get settings)",
                 self.apply_grabbed_display_settings,
                 "Graph",
                 has_active,
@@ -776,8 +776,8 @@ class CommandsMixin:
             ),
             UserCommand(
                 "measure_distance",
-                "Measure distance",
-                lambda: self.start_active_measurement("distance"),
+                "Measure distances",
+                self.start_active_measurement,
                 "Measurements",
                 has_active,
                 "I",
@@ -792,7 +792,7 @@ class CommandsMixin:
             ),
             UserCommand(
                 "info_cursor",
-                "Show info: cursor A on the image or graph",
+                "Show info: cursors on the image or graph",
                 self.toggle_info_cursor,
                 "Graph",
                 lambda: not browser_focus()
@@ -1110,8 +1110,8 @@ class CommandsMixin:
             return target is not None and bool(target.can_undo() if name == "action_undo" else target.can_redo())
         if name == "action_export_image":
             return self._image_export_item() is not None
-        if name == "action_export_profile_txt":
-            return self._profile_export_item() is not None
+        if name == "action_export_profiles":
+            return self._can_export_profiles()
         return getattr(self, name).isEnabled()
 
     def _run_menu_action(self, name: str) -> None:

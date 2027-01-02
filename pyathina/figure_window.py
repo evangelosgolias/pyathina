@@ -70,7 +70,7 @@ from pyathina.figure_page import (
 )
 from pyathina.figure_panels import FONTS, ImagePanel, font_family, length_text, range_texts
 from pyathina.formatting import in_units, plain_number
-from pyathina.graph_axis import KEYS
+from pyathina.graph_axis import FOR_ALL, KEYS, low_to_high, typed_range
 from pyathina.info_cursor import label_parts
 from pyathina.journals import Journal, Width
 from pyathina.plain_text import plain_label
@@ -593,8 +593,11 @@ class PanelAxes(QObject):
         return self._panel is not None and self._content() is not None
 
     def typed(self, name: str) -> dict:
-        word = self._panel.words.get(name)
-        return {**self._content().axes[name].own, **({} if word is None else {"title": word})}
+        word, content = self._panel.words.get(name), self._content()
+        now, usual = content.turned[name]
+        typed = low_to_high(content.axes[name].own, now, self.on_image)
+        typed.pop("reverse", None)
+        return {**typed, **({} if word is None else {"title": word}), **({} if now == usual else {"reverse": now})}
 
     def usual(self, name: str) -> str:
         return self._content().real[name]
@@ -602,7 +605,8 @@ class PanelAxes(QObject):
     def now(self, name: str) -> dict:
         plot, upright = self.window.laid.of(self.key).drawn, name == "left"
         length = (plot.height if upright else plot.width) if plot is not None else 1.0
-        return {"title": self.usual(name), **self._content().axes[name].now(length, upright=upright)}
+        content = self._content()
+        return {"title": self.usual(name), "reverse": content.turned[name][0], **content.axes[name].now(length, upright=upright)}
 
     def unit(self, name: str) -> str:
         return label_parts(self.usual(name))[1]
@@ -619,6 +623,15 @@ class PanelAxes(QObject):
 
     def set(self, name: str, key: str, value) -> None:
         self.window.do(lambda: self._set(name, key, value), typing=f"{self.key} {name} {key}")
+
+    def set_range(self, name: str, low: float | None, high: float | None, reverse: bool, *, box: str = "") -> None:
+        typed = typed_range(low, high, reverse, self._content().turned[name][1], self.on_image)
+
+        def change() -> None:
+            for key, value in typed.items():
+                self._set(name, key, value)
+
+        self.window.do(change, typing=box and f"{self.key} {name} {box}")
 
     def _set(self, name: str, key: str, value) -> None:
         panel, content = self._panel, self._content()
@@ -641,6 +654,22 @@ class PanelAxes(QObject):
 
     def set_frame(self, shown: bool) -> None:
         self.window.do(lambda: self._set_frame(shown))
+
+    def set_all(self, key: str, value) -> None:
+        def change() -> None:
+            for name in self.axes:
+                self._set(name, key, value)
+
+        self.window.do(change, typing=f"{self.key} all {key}")
+
+    def all_automatic(self) -> None:
+        def change() -> None:
+            for name in self.axes:
+                for key in FOR_ALL:
+                    self._set(name, key, None)
+            self._set_frame(False)
+
+        self.window.do(change)
 
     def automatic(self, name: str) -> None:
         def change() -> None:
@@ -1321,8 +1350,8 @@ class FigureWindow(QMainWindow):
         for key, look in looks.items():
             panel, window = self.page.panel(key), self._follows[key]
             if size_only and panel.kind == "graph":
-                # (Opened with the experiment, the window has no Plot Options;
-                # the page has them still.)
+                # (Opened with an experiment of athina 1.81.7 or earlier, the
+                # window has no Plot Options; the page has them still.)
                 panel.look = {**panel.look, "plot": look.get("plot")}
             else:
                 panel.look = self.context.whole_look(window) or panel.look

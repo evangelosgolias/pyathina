@@ -59,9 +59,10 @@ from pyathina.image_operations import (
     rotate_axes,
     select_stack_layers,
 )
+from pyathina.image_rois import AreaOnImage, PathOnImage
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
-from pyathina.models import ImageStack, layers_counted, pixel_places
+from pyathina.models import ImageStack, layers_counted, pixel_places, place_on_image
 from pyathina.number_boxes import being_typed
 from pyathina.settings import app_settings
 from pyathina.shortcut_cheatsheet import native_shortcut_text
@@ -329,6 +330,40 @@ class _Graphics(pg.GraphicsLayoutWidget):
         event.accept()
 
 
+class _DrawingSheet(pg.GraphicsObject):
+    """Over a view while something is drawn in it: takes the mouse from all
+    that lies there. A drag from where the cuts cross (Γ, say) moved a cut, a
+    click on a line drawn before added a point to it."""
+
+    def __init__(self, box: pg.ViewBox, dragged: Callable) -> None:
+        super().__init__(box)
+        self._dragged = dragged
+        self.setZValue(1000)
+        self.hide()
+        box.sigResized.connect(lambda *_args: self.prepareGeometryChange())
+
+    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt API)
+        return self.parentItem().rect()
+
+    def paint(self, *_args) -> None:
+        pass
+
+    def hoverEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        if not event.isExit():
+            event.acceptDrags(Qt.MouseButton.LeftButton)
+            # Not accepted when they come: SliceView._mouse_clicked has them.
+            event.acceptClicks(Qt.MouseButton.LeftButton)
+            event.acceptClicks(Qt.MouseButton.RightButton)
+
+    def mouseDragEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self._dragged(event)
+
+    def mouseClickEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        pass
+
+
 class SliceView(QWidget):
     """One cut: its boxes above, the picture, and its histogram below."""
 
@@ -418,18 +453,24 @@ class SliceView(QWidget):
             self.plot.addItem(line)
             line.sigDragged.connect(lambda moved, axis=axis: self._line_dragged(axis, moved))
             self.lines[axis] = line
-        # What Line width takes around each line, when a profile uses it.
-        self.bands: dict[str, pg.LinearRegionItem] = {}
+        # Around each line, filled: the slices averaged in the view cut there
+        # (Average); two dashed lines: those a profile along it averages
+        # (Line width).
+        self.average_bands: dict[str, pg.LinearRegionItem] = {}
+        self.width_bands: dict[str, pg.LinearRegionItem] = {}
         for axis, orientation in ((cut.across, "vertical"), (cut.up, "horizontal")):
             colour = QColor(CUT_OF[axis].colour)
+            edges = pg.mkPen(colour, width=1.5, dash=[4, 4])
             colour.setAlpha(55)
-            band = pg.LinearRegionItem(
-                orientation=orientation, movable=False, brush=pg.mkBrush(colour), pen=pg.mkPen(None)
-            )
-            band.setZValue(15)
-            band.hide()
-            self.plot.addItem(band, ignoreBounds=True)
-            self.bands[axis] = band
+            for bands, brush, pen in (
+                (self.average_bands, pg.mkBrush(colour), pg.mkPen(None)),
+                (self.width_bands, pg.mkBrush(None), edges),
+            ):
+                band = pg.LinearRegionItem(orientation=orientation, movable=False, brush=brush, pen=pen)
+                band.setZValue(15)
+                band.hide()
+                self.plot.addItem(band, ignoreBounds=True)
+                bands[axis] = band
 
         self.hist = pg.HistogramLUTItem(orientation="horizontal")
         style_histogram_gradient_ticks(self.hist)
@@ -440,9 +481,8 @@ class SliceView(QWidget):
         self.docked = False
         self.top: pg.PlotItem | None = None  # the docked profiles
         self.dock_side: pg.PlotItem | None = None
-        self.drawing: str | None = None  # "line" or "area" while one is drawn
-        own_drag = self.box.mouseDragEvent
-        self.box.mouseDragEvent = lambda event, axis=None: self._dragged(event, axis, own_drag)
+        self.drawing: str | None = None  # "line", "path" or "area" while one is drawn
+        self.sheet = _DrawingSheet(self.box, self._dragged)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -461,6 +501,7 @@ class SliceView(QWidget):
             self.graphics, lambda by: self.stepped.emit(self, "cut", by)
         )
         self.box.sigRangeChanged.connect(lambda *_args: self._range_moved())
+        self.box.sigStateChanged.connect(self._orient_dock)
         self.hist.sigLevelsChanged.connect(lambda *_args: self._levels_changed())
         self.hist.gradient.sigGradientChanged.connect(lambda *_args: self._colours_changed())
 
@@ -483,7 +524,7 @@ class SliceView(QWidget):
         self.value_typed.emit(self.cut.axis, math.nan if value is None else value)
 
     def _mouse_clicked(self, event) -> None:
-        if event.isAccepted() and self.drawing != "line":
+        if event.isAccepted():
             # A click the drawn path took (a point added on a segment, the
             # menu of one of its points): the cuts stay, and one menu opens.
             return
@@ -496,7 +537,7 @@ class SliceView(QWidget):
             return
         if self.box.sceneBoundingRect().contains(event.scenePos()):
             event.accept()
-            if self.drawing == "line":  # a point of a path; the cuts stay
+            if self.drawing == "path":  # one of its points; the cuts stay
                 self.path_clicked.emit(self, self.box.mapSceneToView(event.scenePos()), bool(event.double()))
             elif event.double():
                 self.whole_wanted.emit()
@@ -524,13 +565,25 @@ class SliceView(QWidget):
             self.colours_changed.emit(self)
 
     # ------------------------------------------------------- drawing
-    def _dragged(self, event, axis, own_drag) -> None:
-        """With Line or Area on, a drag draws one; else the view moves."""
-        if self.drawing is None or event.button() != Qt.MouseButton.LeftButton:
-            own_drag(event, axis=axis)
-            return
-        event.accept()
+    SLOW_CLICK = 5  # pixels of the screen
+
+    def set_drawing(self, tool: str | None) -> None:
+        self.drawing = tool
+        self.sheet.setVisible(tool is not None)
+        # It keeps who takes the next click: asked anew, also when the mouse
+        # does not move before it.
+        self.graphics.scene().lastHoverEvent = None
+
+    def _dragged(self, event) -> None:
+        """A drag while drawing: a line or an area from end to end."""
         start = self.box.mapSceneToView(event.buttonDownScenePos())
+        if self.drawing == "path":
+            # Only clicks set its points. A slow click of an unsteady hand
+            # comes as a drag of a few pixels: it was lost.
+            moved = event.scenePos() - event.buttonDownScenePos()
+            if event.isFinish() and moved.manhattanLength() <= self.SLOW_CLICK:
+                self.path_clicked.emit(self, start, False)
+            return
         end = self.box.mapSceneToView(event.scenePos())
         self.drawn.emit(self, self.drawing, start, end, bool(event.isFinish()))
 
@@ -600,7 +653,7 @@ class SliceView(QWidget):
                 self.plot.getAxis("right").setStyle(showValues=False)
             self.plot.getAxis(value_side).setWidth(self.AXIS)
             self.plot.getAxis("bottom").setHeight(self.BOTTOM)
-            self.dock_side.getViewBox().invertY(self.box.yInverted())
+            self._orient_dock()
             picture = 1 if self.outer_side() == "left" else 0
             ci.addItem(self.top, row=0, col=picture)
             ci.addItem(self.plot, row=1, col=picture)
@@ -647,16 +700,18 @@ class SliceView(QWidget):
         self.top.enableAutoRange(axis="y")
         self.dock_side.enableAutoRange(axis="x")
 
-    def show_band(self, axis: str, span: tuple[float, float] | None) -> None:
-        """The slices the line at ``axis`` averages, or none."""
-        band = self.bands[axis]
+    @staticmethod
+    def show_band(band: pg.LinearRegionItem, span: tuple[float, float] | None) -> None:
+        """Show ``band`` over the slices ``span``, or not at all."""
         band.setVisible(span is not None)
         if span is not None:
             band.setRegion(span)
 
-    def orient_dock(self) -> None:
-        if self.dock_side is not None:
-            self.dock_side.getViewBox().invertY(self.box.yInverted())
+    def _orient_dock(self, *_args) -> None:
+        """The docked graphs run as the picture does."""
+        if self.top is not None:
+            self.top.invertX(self.box.xInverted())
+            self.dock_side.invertY(self.box.yInverted())
 
     # --------------------------------------------------------- what is shown
     def set_title(self, shown: str, where: str) -> None:
@@ -793,6 +848,7 @@ class SliceViewerWindow(QMainWindow):
 
     save_requested = pyqtSignal(str, list, int)  # item, [(axis, index)], width
     profile_save_requested = pyqtSignal(str, str)  # item, which profile (profile_data)
+    scaling_requested = pyqtSignal(str)
     closed = pyqtSignal(object)
 
     def __init__(
@@ -838,7 +894,7 @@ class SliceViewerWindow(QMainWindow):
         self.spin_average.setKeyboardTracking(False)
         self.spin_average.setToolTip(
             "How many neighbouring slices each view averages, around the one\n"
-            "chosen (1: that slice alone)"
+            "chosen (1: that slice alone). The colored bands show them."
         )
         self.chk_same = QCheckBox("Same contrast in all")
         self.chk_same.setToolTip(
@@ -851,23 +907,36 @@ class SliceViewerWindow(QMainWindow):
             tooltip="The Profiles column: curves where the cuts cross, along a line, over an area",
         )
         # "Draw …": the column's pages are called Line and Area too.
+        back = native_shortcut_text("Backspace")
+        leave = (
+            "\nEsc leaves drawing and keeps what is there; this button again,\n"
+            f"{back} or the trash button of the column removes it"
+        )
         self.btn_line = ToolButton(
-            "Draw path", "line", checkable=True,
-            tooltip="Drag in a view for a straight line, or click the points of a path\n"
-            "and double-click (or press Return) at its end: the profile along it,\n"
-            f"and the plane under it. Esc leaves drawing; {native_shortcut_text('Backspace')} removes the path",
+            "Draw line", "line", checkable=True,
+            tooltip="Drag in a view for a straight line: the profile along it, and\n"
+            f"the plane under it.{leave}",
+        )
+        self.btn_path = ToolButton(
+            "Draw path", "path", checkable=True,
+            tooltip="Click the points of a path in a view, and double-click (or press\n"
+            f"Return) at its end; {back} takes the last point back. Then: the profile\n"
+            f"along it, and the plane under it.{leave}",
         )
         self.btn_area = ToolButton(
             "Draw area", "rectangle", checkable=True,
-            tooltip="Drag in a view to draw an area: its mean along the view's cut axis.\n"
-            f"Esc leaves drawing; {native_shortcut_text('Backspace')} removes the area",
+            tooltip="Drag in a view for an area: its mean along the view's cut axis."
+            f"{leave}",
         )
+        self.draw_buttons = {"line": self.btn_line, "path": self.btn_path, "area": self.btn_area}
         self.spin_line_width = QSpinBox()
         self.spin_line_width.setRange(1, MAX_LINE_WIDTH)
         self.spin_line_width.setSuffix(" px")
         self.spin_line_width.setKeyboardTracking(False)
         self.spin_line_width.setToolTip(
-            "How many pixels across each profile line are averaged"
+            "How many pixels across each profile line are averaged: of a line or\n"
+            "path drawn, of a view's profiles and of the crossing curves.\n"
+            "(The views themselves have Average.)"
         )
         self.btn_copy = ToolButton(
             "Copy", "copy",
@@ -886,8 +955,8 @@ class SliceViewerWindow(QMainWindow):
         toolbar.add_group(captioned(self.spin_average, "Average"))
         toolbar.add_group(self.chk_same)
         toolbar.add_group(self.chk_y_up)
-        toolbar.add_group(self.btn_profiles, self.btn_line, self.btn_area)
-        toolbar.add_group(captioned(self.spin_line_width, "Line width"))
+        toolbar.add_group(self.btn_profiles)
+        toolbar.add_group(*self.draw_buttons.values(), captioned(self.spin_line_width, "Line width"))
         toolbar.add_end(self.btn_copy, self.btn_save)
         self.toolbar = toolbar
 
@@ -927,6 +996,8 @@ class SliceViewerWindow(QMainWindow):
         self.line_band: QGraphicsPathItem | None = None  # its width
         self.band_corners: list = []  # of each segment, as drawn
         self._pending: list[tuple[float, float]] = []  # a path being clicked
+        self._first_point: pg.ScatterPlotItem | None = None  # while it is the only one
+        self._path_begun = False  # the line shown is the path being clicked
         self.path_names: list[str] = []
         self._named_points: list[tuple[float, float]] = []  # the path's, when last seen
         self._pending_view: SliceView | None = None
@@ -970,8 +1041,9 @@ class SliceViewerWindow(QMainWindow):
             view.drawing_key.connect(self.drawing_key)
             view.btn_profile.toggled.connect(lambda on, view=view: self._dock_toggled(view, on))
         self.btn_profiles.toggled.connect(self._show_panel)
-        self.btn_line.toggled.connect(lambda on: self._draw_toggled("line", on))
-        self.btn_area.toggled.connect(lambda on: self._draw_toggled("area", on))
+        for tool, button in self.draw_buttons.items():
+            button.toggled.connect(lambda on, tool=tool: self._draw_toggled(tool, on))
+            button.clicked.connect(lambda on, tool=tool: self._draw_pressed(tool, on))
         self.spin_line_width.valueChanged.connect(lambda _width: self._width_changed())
         self.panel.mode_chosen.connect(self._mode_chosen)
         self.panel.cut_dragged.connect(self.set_own_value)
@@ -1043,13 +1115,17 @@ class SliceViewerWindow(QMainWindow):
         }
         same_axes = other_data and not changed
         self._line = self._area = self._line_vectors = None  # of the data before
-        for kind, view in (("line", self.line_view), ("area", self.area_view)):
+        for view, remove in (
+            (self.line_view, self._remove_line),
+            (self._pending_view, self._forget_path_begun),
+            (self.area_view, lambda: self.remove_drawn("area")),
+        ):
             # Drawn on the axes before (Change Scaling, a crop): at those
             # numbers the line would lie somewhere else, or nowhere. Energies
             # calibrated, or layers taken out, leave a path through kx and ky
             # where it is: it went with the names typed for its points.
             if changed and (view is None or changed & {view.cut.across, view.cut.up}):
-                self.remove_drawn(kind)
+                remove()
         self._show_slices()
         if not same_axes:
             self.show_everything()
@@ -1120,7 +1196,7 @@ class SliceViewerWindow(QMainWindow):
         if what != "cut":  # the way it goes on the screen
             if coords[0] > coords[-1]:
                 by = -by
-            if what == "up" and view.box.yInverted():
+            if view.box.yInverted() if what == "up" else view.box.xInverted():
                 by = -by
         self.set_index(axis, self.indices[axis] + by)
 
@@ -1145,8 +1221,11 @@ class SliceViewerWindow(QMainWindow):
         self._view_hovered(None, None)
 
     def _view_hovered(self, view: SliceView | None, point) -> None:
-        """The line below the views: the value under the mouse, else the one
-        where the lines cross."""
+        """The line below the views: while drawing, what to do; else the
+        value under the mouse, or the one where the lines cross."""
+        if self.drawing() is not None:
+            self.readout.setText(self._drawing_hint())
+            return
         at = dict(self.indices)
         if view is not None and point is not None:
             for axis, value in ((view.cut.across, point.x()), (view.cut.up, point.y())):
@@ -1256,8 +1335,7 @@ class SliceViewerWindow(QMainWindow):
 
     # -------------------------------------------------------------- the axes
     def _orient(self) -> None:
-        self.views["z"].box.invertY(not self.chk_y_up.isChecked())
-        self.views["z"].orient_dock()
+        self.views["z"].look.set_usually_turned(1, not self.chk_y_up.isChecked())
 
     def _y_up_toggled(self, up: bool) -> None:
         app_settings().setValue(Y_UP_KEY, bool(up))
@@ -1361,22 +1439,34 @@ class SliceViewerWindow(QMainWindow):
             self._show_area()
 
     def _show_bands(self) -> None:
-        """Line width on the lines: around the cut lines that a profile
-        uses (the docked view's two, or all of them for the crossing
-        curves), and along a drawn line."""
-        width = self.line_width()
+        """What is averaged, on the lines. Filled: the Average slices of the
+        view that is cut there. Dashed: the Line width of the profiles along
+        the lines (the docked view's two, or all of them for the crossing
+        curves). And the band of a drawn line."""
+        average, width = self.average_width(), self.line_width()
         crossing = not self.panel.isHidden() and self.panel.mode() == "crossing"
         for view in self.views.values():
-            for axis in view.bands:
-                used = width > 1 and (view.docked or crossing)
-                view.show_band(axis, slices_band(self.stack, axis, *self._range(axis, width)) if used else None)
+            for axis in view.lines:
+                for band, count, used in (
+                    (view.average_bands[axis], average, True),
+                    (view.width_bands[axis], width, view.docked or crossing),
+                ):
+                    span = slices_band(self.stack, axis, *self._range(axis, count)) if used and count > 1 else None
+                    view.show_band(band, span)
         self._show_line_band()
+
+    def _show_drawn(self) -> None:
+        """What is drawn shows while the Profiles column does, which has what
+        came of it."""
+        for roi in (self.line_roi, self.area_roi):
+            if roi is not None:
+                roi.setVisible(not self.panel.isHidden())
 
     def _show_line_band(self) -> None:
         if self.line_band is None:
             return
         width = self.line_width()
-        self.line_band.setVisible(width > 1)
+        self.line_band.setVisible(width > 1 and not self.panel.isHidden())
         self.band_corners = []
         if width > 1:
             cut = self.line_view.cut
@@ -1396,7 +1486,7 @@ class SliceViewerWindow(QMainWindow):
             if label.scene() is not None:
                 label.scene().removeItem(label)
         self._path_labels = []
-        if self.line_roi is None:
+        if self.line_roi is None or self.panel.isHidden():
             return
         points = self.line_points()
         names = self.point_names(len(points))
@@ -1460,6 +1550,9 @@ class SliceViewerWindow(QMainWindow):
     # The Profiles column.
     def _show_panel(self, shown: bool) -> None:
         self.panel.setVisible(bool(shown))
+        if not shown:
+            self._stop_drawing()
+        self._show_drawn()
         self._show_profiles()
         self._even_timer.start()
 
@@ -1490,31 +1583,65 @@ class SliceViewerWindow(QMainWindow):
             )
 
     # Drawn: a line and an area, in any view.
-    def _draw_toggled(self, kind: str, on: bool) -> None:
-        other = self.btn_area if kind == "line" else self.btn_line
+    def drawing(self) -> str | None:
+        """"line", "path" or "area" while its button is on."""
+        return next((tool for tool, button in self.draw_buttons.items() if button.isChecked()), None)
+
+    def _draw_toggled(self, tool: str, on: bool) -> None:
         if on:
-            if other.isChecked():
-                other.setChecked(False)
+            for other, button in self.draw_buttons.items():
+                if other != tool:
+                    button.setChecked(False)
             self.btn_profiles.setChecked(True)
-            self._mode_chosen(kind)
-        elif kind == "line":
-            self._pending = []  # points clicked and left: not part of the next path
-        drawing = "line" if self.btn_line.isChecked() else "area" if self.btn_area.isChecked() else None
+            self._mode_chosen("area" if tool == "area" else "line")
+            self._path_begun = False
+        drawing = self.drawing()
         for view in self.views.values():
-            view.drawing = drawing
-            # A drag draws wherever it starts: from the place where the cuts
-            # cross (Γ, say) it took a cut along, and nothing was drawn.
-            for line in view.lines.values():
-                line.setMovable(drawing is None)
-        for drawn in (self.line_roi, self.area_roi):
-            if drawn is not None:
-                drawn.translatable = drawing is None
-                for handle in drawn.getHandles():
-                    handle.setVisible(drawing is None)
+            view.set_drawing(drawing)
+        self._set_pending([])  # points clicked and left: not part of the next path
+
+    def _draw_pressed(self, tool: str, on: bool) -> None:
+        """Its button pressed again, and nothing new was drawn: that takes
+        away the one there was (Esc keeps it)."""
+        if not on and not self._path_begun:
+            self.remove_drawn("area" if tool == "area" else "line")
+
+    def _stop_drawing(self) -> None:
+        for button in self.draw_buttons.values():
+            button.setChecked(False)
+
+    def _drawing_hint(self) -> str:
+        """What to do now, for the line below the views."""
+        tool = self.drawing()
+        old = self.area_roi if tool == "area" else self.line_roi
+        how = {
+            "line": "Draw line: drag in a view from end to end.",
+            "path": "Draw path: click its points, double-click or Return ends it",
+            "area": "Draw area: drag in a view from corner to corner.",
+        }[tool]
+        if tool == "path":
+            if self._pending or old is None:
+                return f"{how}, {native_shortcut_text('Backspace')} takes the last point back, Esc leaves."
+            how += "."
+        if old is None:
+            return f"{how} Esc leaves."
+        name = "area" if tool == "area" else self._line_kind()
+        return f"{how} Esc keeps the {name} that is there, the button again removes it."
+
+    def _line_kind(self) -> str:
+        return "path" if len(self.line_points()) > 2 else "line"
+
+    def _view_axes(self, view: SliceView) -> tuple[np.ndarray, np.ndarray]:
+        return self._coords(view.cut.across), self._coords(view.cut.up)
+
+    def _on_view(self, view: SliceView, point: QPointF, beyond: float = 0.0) -> QPointF:
+        """The point, or where on the view one beside it is drawn (image_rois)."""
+        return QPointF(*place_on_image(*self._view_axes(view), point.x(), point.y(), beyond))
 
     def _drawn(self, view: SliceView, kind: str, start: QPointF, end: QPointF, done: bool) -> None:
+        # (The corners of an area reach to the edges, as in the image windows.)
+        start, end = (self._on_view(view, point, 0.5 if kind == "area" else 0.0) for point in (start, end))
         if kind == "line":
-            self._pending = []  # a drag is a line of its own
             self._forget_names()
             self._set_path(view, [(start.x(), start.y()), (end.x(), end.y())])
         else:
@@ -1523,17 +1650,21 @@ class SliceViewerWindow(QMainWindow):
             corner = QPointF(min(start.x(), end.x()), min(start.y(), end.y()))
             size = QPointF(abs(end.x() - start.x()), abs(end.y() - start.y()))
             if self.area_roi is None:
-                roi = pg.RectROI(corner, size, rotatable=False, pen=pg.mkPen(LINE_COLOUR, width=2), hoverPen=pg.mkPen(LINE_COLOUR, width=3))
+                roi = AreaOnImage(
+                    corner, size, axes=lambda: self._view_axes(view), rotatable=False,
+                    pen=pg.mkPen(LINE_COLOUR, width=2), hoverPen=pg.mkPen(LINE_COLOUR, width=3),
+                )
                 roi.setZValue(30)
                 view.plot.addItem(roi)
                 roi.sigRegionChanged.connect(lambda *_args: self._drawn_moved("area"))
                 self.area_roi, self.area_view = roi, view
+                self._show_drawn()
                 self._drawn_moved("area")
             else:
                 self.area_roi.setPos(corner, update=False)
                 self.area_roi.setSize(size)
         if done:
-            (self.btn_line if kind == "line" else self.btn_area).setChecked(False)
+            self._stop_drawing()
             self.btn_profiles.setChecked(True)  # what came of it
             self._mode_chosen(kind)
 
@@ -1542,12 +1673,10 @@ class SliceViewerWindow(QMainWindow):
         place of the one there was."""
         points = [(float(x), float(y)) for x, y in points]
         if self.line_view is not view:
-            pending = self._pending  # removing a path forgets the one being clicked
-            self.remove_drawn("line")
-            self._pending = pending
+            self._remove_line()
         if self.line_roi is None:
-            roi = pg.PolyLineROI(
-                points, closed=False,
+            roi = PathOnImage(
+                points, axes=lambda: self._view_axes(view), closed=False,
                 pen=pg.mkPen(LINE_COLOUR, width=2.5),
                 hoverPen=pg.mkPen(LINE_COLOUR, width=4),
                 handlePen=pg.mkPen(LINE_COLOUR),
@@ -1562,8 +1691,10 @@ class SliceViewerWindow(QMainWindow):
             self.line_band.setBrush(QBrush(colour))
             self.line_band.setPen(QPen(Qt.PenStyle.NoPen))
             self.line_band.setZValue(25)
+            self._show_drawn()
         else:
             self.line_roi.blockSignals(True)
+            self.line_roi.setAngle(0.0, update=False)  # Option-drag had turned it
             self.line_roi.setPos(0.0, 0.0)
             self.line_roi.setPoints(points)
             self.line_roi.blockSignals(False)
@@ -1572,24 +1703,49 @@ class SliceViewerWindow(QMainWindow):
     def _path_clicked(self, view: SliceView, point: QPointF, double: bool) -> None:
         """Draw path is on and a view was clicked: the next point of the
         path; a double-click is its last."""
+        if double:  # (it comes after the click that set its point)
+            self.finish_path()
+            return
+        point = self._on_view(view, point)
         place = (float(point.x()), float(point.y()))
-        if self._pending_view is not view or not self._pending:
-            if not double:
-                self._pending_view = view  # a path lies in one view
-                self._pending = [place]
-                self.readout.setText("Click the next points of the path; double-click or Return ends it.")
-            return
-        if not double:  # (a double-click comes after the click that set its point)
+        pending = self._pending if self._pending_view is view else []  # a path lies in one view
+        if pending:
             reach = self._click_reach(view)
-            if all(abs(new - old) <= near for new, old, near in zip(place, self._pending[-1], reach)):
+            if all(abs(new - old) <= near for new, old, near in zip(place, pending[-1], reach)):
                 return  # the same place again (a slow double-click): one point
-            self._pending.append(place)
-            if len(self._pending) == 2:
-                self._forget_names()  # those of the path this one replaces
-            if len(self._pending) >= 2:
-                self._set_path(view, self._pending)
-            return
-        self.finish_path()
+        self._pending_view = view
+        self._set_pending([*pending, place])
+        if len(self._pending) == 2:
+            self._forget_names()  # those of the path this one replaces
+        if len(self._pending) >= 2:
+            self._set_path(view, self._pending)
+            self._path_begun = True
+
+    def _set_pending(self, points: list) -> None:
+        """The points clicked so far. The first has no line yet: a square
+        shows it."""
+        if self._first_point is not None:
+            self._first_point.getViewBox().removeItem(self._first_point)
+            self._first_point = None
+        self._pending = points
+        if len(points) == 1:
+            self._first_point = pg.ScatterPlotItem(
+                *zip(*points), symbol="s", size=9, pen=pg.mkPen(LINE_COLOUR, width=1.5), brush=pg.mkBrush(None)
+            )
+            self._first_point.setZValue(31)
+            self._pending_view.box.addItem(self._first_point, ignoreBounds=True)
+        self._view_hovered(None, None)
+
+    def _take_point_back(self) -> None:
+        """⌫ while a path is clicked. With no point left it does nothing: one
+        ⌫ too many would remove what was drawn before."""
+        before, points = self._pending, self._pending[:-1]
+        if len(points) >= 2:
+            self._set_path(self._pending_view, points)
+        elif len(before) == 2:
+            self._remove_line()
+            self._path_begun = False
+        self._set_pending(points)
 
     @staticmethod
     def _click_reach(view: SliceView) -> tuple[float, float]:
@@ -1605,14 +1761,10 @@ class SliceViewerWindow(QMainWindow):
         self.panel.set_names([])
 
     def finish_path(self) -> None:
-        """End the path being clicked (a double-click, Return)."""
-        drawn = len(self._pending) >= 2
-        self._pending = []
-        if drawn:
-            self.btn_line.setChecked(False)
-            self.btn_profiles.setChecked(True)
-            self._mode_chosen("line")
-            self._view_hovered(None, None)  # the readout says the place again
+        """End the path being clicked (a double-click, Return); one point is
+        none yet."""
+        if len(self._pending) >= 2:
+            self._stop_drawing()
 
     def draw_line(self, axis: str, start, end) -> None:
         """A line from ``start`` to ``end`` (across, up) in the view cut
@@ -1622,10 +1774,11 @@ class SliceViewerWindow(QMainWindow):
     def draw_path(self, axis: str, points) -> None:
         """A path through ``points`` (across, up) in the view cut across
         ``axis``, as if clicked there."""
-        self._pending = []
+        view = self.views[axis]
+        points = [self._on_view(view, QPointF(*point)) for point in points]
+        self._stop_drawing()
         self._forget_names()
-        self._set_path(self.views[axis], points)
-        self.btn_line.setChecked(False)
+        self._set_path(view, [(point.x(), point.y()) for point in points])
         self.btn_profiles.setChecked(True)
         self._mode_chosen("line")
 
@@ -1671,21 +1824,29 @@ class SliceViewerWindow(QMainWindow):
                 self._show_area()
 
     def remove_drawn(self, kind: str) -> None:
-        roi, view = (self.line_roi, self.line_view) if kind == "line" else (self.area_roi, self.area_view)
-        if roi is not None and view is not None:
-            view.plot.removeItem(roi)
         if kind == "line":
-            if self.line_band is not None and self.line_band.scene() is not None:
-                self.line_band.scene().removeItem(self.line_band)
-            self.line_roi = self.line_view = self._line = self._line_vectors = self.line_band = None
-            self._pending, self.band_corners = [], []
-            self.path_names, self._named_points = [], []
-            self.panel.set_names([])
-            self._show_path_labels()
-            self.panel.clear_line()
-        else:
-            self.area_roi = self.area_view = self._area = None
-            self.panel.clear_area()
+            self._remove_line()
+            self._forget_path_begun()
+            return
+        if self.area_roi is not None:
+            self.area_view.plot.removeItem(self.area_roi)
+        self.area_roi = self.area_view = self._area = None
+        self.panel.clear_area()
+        self._view_hovered(None, None)
+
+    def _forget_path_begun(self) -> None:
+        self._path_begun = False
+        self._set_pending([])
+
+    def _remove_line(self) -> None:
+        if self.line_roi is not None:
+            self.line_view.plot.removeItem(self.line_roi)
+            self.line_band.scene().removeItem(self.line_band)
+        self.line_roi = self.line_view = self._line = self._line_vectors = self.line_band = None
+        self.band_corners = []
+        self._forget_names()
+        self._show_path_labels()
+        self.panel.clear_line()
 
     def line_points(self) -> list[tuple[float, float]]:
         """The points of the drawn line or path (across, up), in order."""
@@ -1804,9 +1965,11 @@ class SliceViewerWindow(QMainWindow):
         if not self.panel.isHidden() and self.panel.mode() == "crossing":
             for axis in ("z", "x", "y"):
                 entries.append((f"cross:{axis}", f"Along {axis_name(self.dataset, axis)} Where the Cuts Cross"))
-        if self.line_result() is not None:  # (a path without length has none)
+        # What is drawn, while it shows. (A path without length has no profile.)
+        shown = not self.panel.isHidden()
+        if shown and self.line_result() is not None:
             entries += [("line", "Line Profile"), ("plane", "Plane under the Line")]
-        if self.area_roi is not None:
+        if shown and self.area_roi is not None:
             entries.append(("area", "Mean over the Area"))
         return entries
 
@@ -1982,21 +2145,22 @@ class SliceViewerWindow(QMainWindow):
 
     # ------------------------------------------------------- keys and menus
     def drawing_key(self, key: int) -> None:
-        """Esc leaves drawing; ⌫ or Delete removes what is drawn: of the
+        """Esc leaves drawing. ⌫ or Delete takes back the last point of a
+        path being clicked; else it removes what is drawn and shows: of the
         page the column shows, else the line, else the area."""
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.finish_path()
             return
         if key == Qt.Key.Key_Escape:
-            if len(self._pending) == 1:
-                self._view_hovered(None, None)  # one point is no path
-            self._pending = []
-            self.btn_line.setChecked(False)
-            self.btn_area.setChecked(False)
+            self._stop_drawing()
             return
-        shown = self.panel.mode() if not self.panel.isHidden() else ""
+        if self.drawing() == "path":
+            self._take_point_back()
+            return
+        if self.panel.isHidden():
+            return
         drawn = {"line": self.line_roi, "area": self.area_roi}
-        for kind in ([shown] if shown in drawn else []) + ["line", "area"]:
+        for kind in sorted(drawn, key=lambda kind: kind != self.panel.mode()):
             if drawn[kind] is not None:
                 self.remove_drawn(kind)
                 return
@@ -2021,14 +2185,16 @@ class SliceViewerWindow(QMainWindow):
         profiles.setChecked(view.docked)
         profiles.triggered.connect(view.btn_profile.setChecked)
         menu.addSeparator()
-        menu.addAction("Draw path", lambda: self.btn_line.setChecked(True))
-        menu.addAction("Draw area", lambda: self.btn_area.setChecked(True))
-        if self.line_roi is not None and self.line_view is view:
-            menu.addAction("Remove the path", lambda: self.remove_drawn("line"))
-        if self.area_roi is not None and self.area_view is view:
+        for button in self.draw_buttons.values():
+            menu.addAction(button.text(), lambda button=button: button.setChecked(True))
+        shown = not self.panel.isHidden()
+        if shown and self.line_view is view:
+            menu.addAction(f"Remove the {self._line_kind()}", lambda: self.remove_drawn("line"))
+        if shown and self.area_view is view:
             menu.addAction("Remove the area", lambda: self.remove_drawn("area"))
         menu.addSeparator()
         menu.addAction("Axis…", view.look.open_dialog)
+        menu.addAction("Change Scaling…", lambda: self.scaling_requested.emit(self.item_id))
         menu.addAction("Show everything", self.show_everything)
         menu.exec(where)
 

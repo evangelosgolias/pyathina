@@ -519,12 +519,14 @@ class OperationsWindowsMixin:
             window.activateWindow()
 
     def _link_graph_window(self, window, display) -> None:
-        """Note which image window a profile window shows a profile of."""
+        """Note which image window a profile window shows a profile of, and
+        show where on it."""
         self._watch_graph_zoom(window)
         window._source_display_item_id = str(display.item_id)
         window._source_display_id = str(
             getattr(display, "display_id", display.item_id)
         )
+        self._show_places(window, display)
 
     def _watch_graph_zoom(self, window) -> None:
         """A graph's zoom is saved with it: the title bar shows that it
@@ -535,7 +537,7 @@ class OperationsWindowsMixin:
         plot = window.plot if isinstance(window, LineSliceWindow) else window.plot_widget.plotItem
         plot.vb.sigRangeChanged.connect(self._window_view_changed)
         window.graph_look.changed.connect(self._window_view_changed)
-        self._offer_drawing_tools(window.graph_look)
+        self._offer_in_graph_menu(window.graph_look)
         # Not in the Width box, where a Mac began: ⌘T and the letters are typed there.
         plot.getViewWidget().setFocus()
 

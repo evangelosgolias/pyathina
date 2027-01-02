@@ -26,7 +26,7 @@ source file does not provide calibration, athina uses pixel indices for
 A 4D dataset adds an outer axis ``t``, Igor's fourth dimension ("chunks"):
 the array is ``(t, z, y, x)``, one 3D stack per chunk, for example one energy
 stack per time step. ``t`` has its own values, label and units, like the
-other axes (Set Dataset Scaling, or ``SetScale t`` in the console). A dataset
+other axes (**Change Scaling…**, or ``SetScale t`` in the console). A dataset
 with a single chunk is stored as an ordinary 3D stack.
 
 ``ImageStack.chunk(i)``

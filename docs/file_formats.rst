@@ -338,8 +338,10 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
   athina guesses no units a file does not give.
 * A **last line without an end** may be cut off within its last number (a
   file still being written, a copy that stopped): the status bar says so.
-* **athina's own text export** is read as it was written: its values, names
-  and units come back as they were, without the rules above.
+* **athina's own text export** (:ref:`export-profiles`) comes back with its values, names
+  and units: with metadata, a file of one dataset without the rules above. In a file
+  with x and y for each dataset every spectrum has its own x. athina knows such a file by
+  its names: ``Fe: Energy (eV)``, ``Fe (counts)``, ``Co: Energy (eV)``, ``Co (counts)``.
 
 Each dataset records the file, its column, the separator and the header
 lines (``text_spectrum`` in its metadata). Spectra are no images: **Load as

@@ -3139,22 +3139,43 @@ def op_modifyimage(runtime, cursor, name) -> None:
     _complex_view_request(runtime, item, "image", view, name, f"'{item.name}'")
 
 
+def _labels_of_axis(cursor) -> tuple[str | None, str]:
+    """(axis) = n of noLabel; None: all axes."""
+    axis = None
+    if cursor.accept("("):
+        axis = cursor.word("an axis").casefold()
+        cursor.expect(")", "')'")
+    cursor.expect("=", "'='")
+    value = cursor.number()
+    if value not in (0, 1, 2):
+        raise IgorError("ModifyGraph: noLabel is 0 (numbers and title), 1 (title only) or 2 (none)")
+    return axis, ("both", "title", "none")[int(value)]
+
+
 @operation(
     "ModifyGraph",
     summary="ModifyGraph cmplxMode[(trace)]=c (0 real and imaginary, 1 real, 2 imaginary, "
-    "3 magnitude, 4 phase; athina takes cmplxMode only)",
+    "3 magnitude, 4 phase), noLabel[(axis)]=n (0 numbers and title, 1 title only, 2 none); "
+    "athina takes these two only",
 )
 def op_modifygraph(runtime, cursor, name) -> None:
     """What curve windows show of complex values (Igor's cmplxMode: 0 both
     parts, 1 real, 2 imaginary, 3 magnitude, 4 phase in radians), for the
-    trace named or, without one, the front curve window. Igor's other graph
+    trace named or, without one, the front curve window; and what is written
+    at the axes of the graph in front (Igor's noLabel: 0 numbers and title,
+    1 the title, 2 nothing), at the axis named or at all. Igor's other graph
     settings are not available."""
     cursor.flags()
-    changes = []
+    changes, labels = [], []
     while True:
         keyword = cursor.word("a keyword")
+        if keyword.casefold() == "nolabel":
+            labels.append(_labels_of_axis(cursor))
+            if not cursor.accept(","):
+                break
+            continue
         if keyword.casefold() != "cmplxmode":
-            raise IgorError(f"ModifyGraph: athina takes cmplxMode only, not {keyword}")
+            raise IgorError(f"ModifyGraph: athina takes cmplxMode and noLabel only, not {keyword}")
         trace = None
         if cursor.accept("("):
             trace = cursor.wave()
@@ -3178,6 +3199,15 @@ def op_modifygraph(runtime, cursor, name) -> None:
             raise IgorError(f"ModifyGraph: '{trace.name}' is not a curve (ModifyImage imCmplxMode for images)")
         what = f"'{trace.name}'" if trace is not None else "a curve in front"
         _complex_view_request(runtime, trace, "curve", view, name, what)
+    for axis, wanted in labels:
+        try:
+            axes = runtime.session.set_axis_labels(axis, wanted)
+        except RuntimeError as error:
+            raise IgorError(f"{name}: {error}") from error
+        if not axes:
+            raise IgorError(f"{name}: no graph or image is in front (Display it first)")
+        if axis is not None and axis not in axes:
+            raise IgorError(f"{name}: no axis {axis} there, its axes are {' and '.join(axes)}")
 
 
 @operation("Edit", summary="Edit wave, … (opens Edit data)", any_flags=True)

@@ -900,7 +900,10 @@ class XPSProfilesMixin:
         )
         if points is None:
             return
-        start_xy, end_xy = points[:2]
+        placed = self._preset_line(points[:2], display)
+        if placed is None:
+            return
+        (start_xy, end_xy), cut = placed
         markers = points[2:4] if isinstance(scale, dict) else None
         display.viewer._set_line_roi_points(
             QPointF(float(start_xy[0]), float(start_xy[1])),
@@ -976,7 +979,7 @@ class XPSProfilesMixin:
         self._replot_live_profiles({item.item_id})  # those along the line of the image
         self._say_restored(
             "Restored XPS-profile parameters on the active dataset.", params, display,
-            note, window.turned_hint().rstrip("."),
+            cut, note, window.turned_hint().rstrip("."),
         )
 
     @staticmethod
@@ -1417,6 +1420,9 @@ class XPSProfilesMixin:
                     "Draw a line ROI in the active image window, then "
                     "the XPS profile will be plotted.",
                 )
+            return
+        line = self._line_on_image(display, window, line, item)
+        if line is None:
             return
         scale = self._xps_scale_on_its_pixels(window, item, scale)
         width = int(self._window_profile_width(window))

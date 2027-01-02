@@ -37,6 +37,7 @@ from pyathina.image_operations import (
     rotate_axes,
     rotate_stack,
 )
+from pyathina.dataset_scaling import Scaling
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.processing import (
@@ -129,17 +130,19 @@ class DriftCorrectionTests(MainWindowTestCase):
         self._start_fake_alignment(item.item_id)
         with patch(
             "pyathina.app_alignment.QMessageBox.information", lambda _parent, _title, text: said.append(text)
-        ), patch("pyathina.app_scaling.run_dialog", side_effect=AssertionError), patch(
+        ), patch(
             "pyathina.app_chunks.QInputDialog.getText", side_effect=AssertionError
         ):
             try:
                 self.assertEqual(on(), [False] * 3)
-                window.subject_actions["processing.waves_buttons.scaling"].trigger()
+                # (Change Scaling says it in its window.)
+                refused = window.scale_datasets({item.item_id: Scaling({"x": (0.0, 1.0)})})
                 window.processing.btn_swap_chunks.click()
                 window.processing.btn_remove_chunks.click()
             finally:
                 self._stop_fake_alignment()
-        self.assertEqual(len(said), 3)
+        self.assertIn("Wait for the drift correction of aligning to finish", refused)
+        self.assertEqual(len(said), 2)
         self.assertTrue(all(text.startswith("Wait for drift correction to finish") for text in said))
         self.assertIs(item.full_stack, before)
         self.assertEqual(on(), [True] * 3)

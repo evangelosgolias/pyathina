@@ -2975,6 +2975,11 @@ def line_profile_from_image(
         x_coords = xs[here] + perp_x[here] * offsets[:, None]
         y_coords = ys[here] + perp_y[here] * offsets[:, None]
         inside = on_image(x_coords, y_coords)
+        # At a corner of the image all pixels of an even width can lie beside
+        # it where the line itself does not: there the pixel under the line.
+        beside = ~inside.any(axis=0)
+        x_coords[:, beside], y_coords[:, beside] = xs[here][beside], ys[here][beside]
+        inside[:, beside] = on_image(xs[here][beside], ys[here][beside])
         if not inside.any():
             continue
         if order == 0:

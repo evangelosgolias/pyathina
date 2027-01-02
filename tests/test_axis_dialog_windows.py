@@ -41,8 +41,11 @@ from tests.test_axis_dialog import (
     double_click,
     drawn_numbers,
     graph_menu,
+    leave,
     numbers_place,
     on_screen,
+    shown,
+    tick_reverse,
     type_in,
     type_over,
 )
@@ -343,12 +346,22 @@ class PeakFitTests(WindowCase):
         look, views = window.look, [window.plot.getViewBox(), window.residual_plot.getViewBox()]
         self.assertTrue(views[0].xInverted())  # binding energies
         look.open_dialog("bottom")
-        self.assertGreater(float(look.dialog.edits["from"].text()), float(look.dialog.edits["to"].text()))
-        type_in(look.dialog, "from", "725")
-        np.testing.assert_allclose(views[0].viewRange()[0][1], 725.0)
-        type_in(look.dialog, "to", "728")  # the other way round
+        found = shown(look.dialog)
+        self.assertEqual(found["reverse"], (True, True))  # by itself
+        self.assertLess(float(found["from"][0]), float(found["to"][0]))
+        type_in(look.dialog, "to", "725")
+        type_in(look.dialog, "from", "728")  # from high to low: as it is
+        leave(look.dialog, "from")
+        leave(look.dialog, "to")
+        found = shown(look.dialog)
+        self.assertEqual((found["from"], found["to"], found["reverse"]), (("725", False), ("728", False), (True, True)))
+        tick_reverse(look.dialog)
         self.assertEqual([view.xInverted() for view in views], [False, False])
+        for view in views:
+            np.testing.assert_allclose(view.viewRange()[0], [725.0, 728.0], atol=0.3)
         type_in(look.dialog, "to", "")
+        self.assertEqual([view.xInverted() for view in views], [False, False])
+        tick_reverse(look.dialog)
         self.assertEqual([view.xInverted() for view in views], [True, True])
         type_in(look.dialog, "to", "703")
         window.set_axis_mode("kinetic")

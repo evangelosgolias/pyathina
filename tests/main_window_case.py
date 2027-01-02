@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,7 +19,7 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication, QDialog, QStyle, QStyleOptionButton
 
 from pyathina.app import MainWindow
 from pyathina.app_alignment import ALIGNMENT_SETTINGS_KEY
@@ -29,9 +29,11 @@ from pyathina.app_image_views import (
     GRABBED_DISPLAY_SETTINGS_KEY,
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
 )
+from pyathina.dataset_scaling import Scaling
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings
+from pyathina.waves_dialogs import ChangeScalingDialog
 from tests.qt_cleanup import dispose
 
 
@@ -60,17 +62,72 @@ def place_asked_for(dialog: QDialog) -> QRect:
     return asked
 
 
+def give_scaling(window: MainWindow, item_id: str, scaling) -> None:
+    """Change Scaling of one dataset: (the first and last value of each axis,
+    their labels, their units), as its Do It gives them."""
+    said = window.scale_datasets({item_id: Scaling(*scaling)})
+    if said:
+        raise AssertionError(said)
+
+
+def click_box(box) -> None:
+    """A real click on the square of a tick box."""
+    option = QStyleOptionButton()
+    option.initFrom(box)
+    square = box.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, box)
+    QTest.mouseClick(box, Qt.MouseButton.LeftButton, pos=square.center())
+
+
+def type_scaling(dialog, letter: str, **texts: str) -> None:
+    """Tick an axis in the window Change Scaling and type into its fields:
+    start, step, end, units, label."""
+    row = dialog.rows[letter]
+    if not row.check.isChecked():
+        click_box(row.check)
+    for key, text in texts.items():
+        edit = row.edits[key]
+        if not (row.check.isChecked() and edit.isEnabled()):
+            raise AssertionError(f"{letter} {key} cannot be typed")
+        edit.selectAll()
+        if text:
+            QTest.keyClicks(edit, text)
+        else:
+            QTest.keyClick(edit, Qt.Key.Key_Backspace)
+
+
+def change_scaling(window: MainWindow, item_ids, fill, **opening) -> bool:
+    """Open the window Change Scaling for these datasets, let ``fill`` type in
+    it, and click Do It. True when it did it; else it was cancelled."""
+    def used(dialog) -> int:
+        dialog.setModal(True)  # as exec() does: the keys are no shortcuts of other windows
+        dialog.show()
+        fill(dialog)
+        QTest.mouseClick(dialog.btn_do, Qt.MouseButton.LeftButton)
+        if not dialog.result():
+            dialog.reject()
+        return dialog.result()
+
+    with patch.object(ChangeScalingDialog, "exec", used):
+        return bool(window.open_change_scaling(item_ids, **opening))
+
+
 def set_scaling(window: MainWindow, item, x_range, y_range, unit: str = "µm") -> None:
-    """Set dataset scaling (Data Browser) of ``item``, x and y as in its dialog. (A
+    """Change Scaling of ``item``, x and y as in its dialog. (A
     stack that is put into the item leaves its saved areas and lines behind:
     no command does that.)"""
-    dialog = MagicMock()
-    dialog.exec.return_value = QDialog.DialogCode.Accepted
     names = {axis: str(item.stack.data_array.coords[axis].attrs.get("long_name", axis)) for axis in "xyz"}
     units = {"x": unit, "y": unit, "z": item.stack.axis_units("z")}
-    dialog.scaling.return_value = ({"x": x_range, "y": y_range, "z": None}, names, units)
-    with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-        window.set_item_scaling(item.item_id)
+    scaling = ({"x": x_range, "y": y_range, "z": None}, names, units)
+    give_scaling(window, item.item_id, scaling)
+
+
+def measured(panel) -> dict[str, list[str]]:
+    """The table of the panel Image measurements: each column by its head, with
+    the texts for the distance, Δx and Δy."""
+    return {
+        head.text(): [cells[column].text() for cells in panel.cells]
+        for column, head in enumerate(panel.heads) if head.text()
+    }
 
 
 class MainWindowTestCase(unittest.TestCase):

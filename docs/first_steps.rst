@@ -133,7 +133,7 @@ A band map
 
 1. Double-click ``band_map``, then **Graph > Slice Viewer**. Drag the lines in the three
    pictures: the cuts follow.
-2. **Draw path** makes a cut along any line.
+2. **Draw line** makes a cut along any line.
 
 The sharp band opens downwards; its top is 0.30 eV below the Fermi level.
 More: :doc:`basics/slice_viewer`, :doc:`how_to_band_maps`.

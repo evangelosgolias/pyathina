@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, measured
 
 import numpy as np
 from PyQt6.QtCore import QPointF, Qt
@@ -43,65 +43,46 @@ class MeasuredWindowTests(MainWindowTestCase):
         for target, point in zip(targets, points):
             target.setPos(*point)
 
-    def _panel(self) -> tuple:
-        """Distance, Angle, Mark dist. enabled, Reciprocal, 2π."""
-        return (
-            self.panel.btn_measure_distance.isChecked(),
-            self.panel.btn_measure_angle.isChecked(),
-            self.panel.btn_mark_distance.isEnabled(),
-            self.panel.chk_reciprocal_measurement.isChecked(),
-            self.panel.chk_inverse_two_pi.isChecked(),
-        )
-
     def _cursors(self, display) -> tuple:
-        """Cursors 1 and 3 shown, the report open."""
+        """Cursors 1 and 3 shown, the panel open."""
         first, _second, corner = display.viewer.measurement_targets
-        return first.isVisible(), corner.isVisible(), display.measurement_report.isVisible()
-
-    OFF = (False, False, False, False, False)
+        return first.isVisible(), corner.isVisible(), display.measurement_panel.isVisible()
 
     def _check_two(self, one, other) -> None:
         self._front(one)
         self.panel.btn_measure_distance.click()
         self._place(one.viewer.measurement_targets, (10, 10), (13, 14))  # 5 px
-        self.panel.chk_reciprocal_measurement.click()
+        one.measurement_panel.btn_reciprocal.click()
         self._front(other)
-        self.assertEqual(self._panel(), self.OFF)
-        self.window.mark_active_measurement("distance")
-        self.assertEqual(other.measurement_marks(), [])
-        self.assertIn("No distance is measured", self.window.statusBar().currentMessage())
+        self.assertEqual(self._cursors(other), (False, False, False))
         # Measured too, in its own way; the first keeps its cursors.
-        self.panel.btn_measure_angle.click()
+        self.panel.btn_measure_distance.click()
+        self.assertEqual(list(measured(other.measurement_panel)), ["Pixels"])
+        other.measurement_panel.btn_angle.click()
         self._place(other.viewer.measurement_targets, (11, 10), (10, 12), (10, 10))
-        self.panel.btn_mark_angle.click()
+        other.measurement_panel.btn_mark_angle.click()
         self.assertEqual([m["label"] for m in other.measurement_marks()], ["90°"])
         self.assertEqual(one.measurement_marks(), [])
-        self.assertEqual(self._panel(), (False, True, True, False, False))
         self._front(one)
         self.assertEqual(self._cursors(one), (True, False, True))
-        self.assertEqual(self._panel(), (True, False, True, True, False))
-        self.panel.btn_mark_distance.click()
+        self.assertEqual(measured(one.measurement_panel)["1/distance (px⁻¹)"][0], "0.2")
+        self.assertEqual(list(measured(other.measurement_panel)), ["Pixels"])
+        one.measurement_panel.btn_mark_distance.click()
         [mark] = one.measurement_marks()
         self.assertEqual(mark["label"], "R = 0.2 px⁻¹")
-        # Mark angle took a third cursor that was not shown.
-        self.panel.btn_mark_angle.click()
-        self.assertEqual(len(one.measurement_marks()), 1)
-        self.assertIn("No angle is measured", self.window.statusBar().currentMessage())
-        # Off, and the report closed, are about their own window only.
-        self.panel.btn_measure_distance.click()
+        # A scale is of its window too: 5 px are 50 here, and nothing there.
+        one.measurement_panel.edit_scale.setText("50")
+        one.measurement_panel.btn_set_scale.click()
+        self.assertEqual(measured(one.measurement_panel)["Scaled (Rec)"][0], "50")
+        self.assertEqual((list(measured(other.measurement_panel)), other.measurement_scale_kind()), (["Pixels"], ""))
+        # An angle has a third cursor: not without it.
+        self.assertFalse(one.measurement_panel.btn_mark_angle.isEnabled())
+        # A panel closed is about its own window only.
+        one.measurement_panel.close()
         self.assertEqual(self._cursors(one), (False, False, False))
         self.assertEqual(self._cursors(other), (True, True, True))
-        other.measurement_report.close()
+        other.measurement_panel.close()
         self.assertEqual(self._cursors(other), (False, False, False))
-        self._front(other)
-        self.assertEqual(self._panel(), self.OFF)
-        self.panel.btn_measure_distance.click()
-        self._front(one)
-        self.panel.btn_measure_distance.click()
-        other.measurement_report.close()  # behind: the button stays
-        self.assertTrue(self.panel.btn_measure_distance.isChecked())
-        one.close()
-        self.assertFalse(self.panel.btn_measure_distance.isChecked())
 
     def test_two_images(self) -> None:
         self._check_two(self.a, self.b)
@@ -121,45 +102,39 @@ class MeasuredWindowTests(MainWindowTestCase):
     def test_an_angle_with_a_plane_profile_just_opened(self) -> None:
         stack = self._image("S", layers=5)
         self._plane(stack)
-        self.panel.btn_measure_angle.click()
+        self.window.start_active_measurement("angle")
         self._place(stack.viewer.measurement_targets, (11, 10), (10, 12), (10, 10))
-        with patch.object(QInputDialog, "getDouble", return_value=(1.0, False)) as ask:
-            self.panel.btn_set_measurement_scale.click()
-        self.assertAlmostEqual(ask.call_args.args[3], 5.0**0.5)
-        self.panel.chk_reciprocal_measurement.click()
-        report = stack.measurement_report
-        self.assertEqual(report.lbl_mode.text(), "Angle measurement")
-        self.assertIn("Angle = 90°", report.lbl_values.text())
+        panel = stack.measurement_panel
+        self.assertTrue(panel.btn_angle.isChecked())
+        self.assertEqual(panel.lbl_angle.text(), "90°")
+        self.assertEqual(panel.cells[0][0].text(), "2.236068")
 
     def test_a_plane_profile_keeps_its_measurement_too(self) -> None:
         stack = self._image("S", layers=5)
         plane = self._plane(stack)
-        report = stack.measurement_report
+        panel = stack.measurement_panel
         self.panel.btn_measure_distance.click()
         self._place(plane._distance_measurement.targets, (1, 0), (4, 4))
-        self.panel.chk_reciprocal_measurement.click()
-        self.assertIn("R distance = 0.2\n", report.lbl_values.text())
-        self.panel.btn_mark_distance.click()  # marks are kept on images
-        self.assertEqual(stack.measurement_marks(), [])
+        panel.btn_reciprocal.click()
+        self.assertEqual(measured(panel)["1/distance (px⁻¹)"][0], "0.2")
+        for button in (panel.btn_mark_distance, panel.btn_mark_angle, panel.btn_angle, panel.btn_clear, panel.btn_edit):
+            self.assertFalse(button.isEnabled())  # marks are kept on images
         self._front(self.b)
-        self.assertEqual(self._panel(), self.OFF)
         self.panel.btn_measure_distance.click()
         self.assertEqual(self._cursors(self.b), (True, False, True))
-        # Its cursors moved: the report opened for it follows.
+        # Its cursors moved: the panel opened for it follows.
         self._place(plane._distance_measurement.targets, (1, 0), (4, 0))
-        self.assertIn("distance = 3\n", report.lbl_values.text())
-        plane.activated.emit()
-        self.assertEqual(self._panel(), (True, False, True, True, False))
+        self.assertEqual(measured(panel)["Axes (px)"][0], "3")
         plane.close()
-        self.assertFalse(plane.distance_measurement_active())
-        self.assertFalse(report.isVisible())
-        self.assertEqual(self._panel(), (True, False, True, False, False))  # B's
-        # Its report closed ends it as well.
+        self.assertFalse(plane.measuring())
+        self.assertFalse(panel.isVisible())
+        self.assertEqual(self._cursors(self.b), (True, False, True))
+        # Its panel closed ends it as well.
         plane = self._plane(stack)
         self.panel.btn_measure_distance.click()
-        report.close()
-        self.assertFalse(plane.distance_measurement_active())
-        self.assertEqual(self._panel()[:3], (False, False, False))
+        self.assertTrue(plane.measuring())
+        panel.close()
+        self.assertFalse(plane.measuring())
 
 
 class ContrastRangeTests(MainWindowTestCase):

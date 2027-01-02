@@ -89,16 +89,25 @@ def leave(dialog, key: str) -> None:
     QTest.keyClick(dialog.edits[key], Qt.Key.Key_Tab)
 
 
-def shown(dialog) -> dict[str, tuple[str, bool]]:
+def shown(dialog) -> dict[str, tuple[str | bool, bool]]:
     """What each box says, and whether it is gray."""
     boxes = {key: (edit.text(), edit) for key, edit in dialog.edits.items()}
     boxes["ticks"] = dialog.cmb_ticks.currentText(), dialog.cmb_ticks
+    boxes["labels"] = dialog.cmb_labels.currentText(), dialog.cmb_labels
+    boxes["reverse"] = dialog.chk_reverse.isChecked(), dialog.chk_reverse
     return {key: (text, box.property("pyathina_style") == "automatic") for key, (text, box) in boxes.items()}
 
 
-def choose_side(dialog, text: str) -> None:
-    """In the list, by the keyboard."""
-    box = dialog.cmb_ticks
+def tick_reverse(dialog) -> None:
+    """Click its box."""
+    box = dialog.chk_reverse
+    QTest.mouseClick(box, LEFT, pos=QPoint(8, box.height() // 2))
+    settle(20)
+
+
+def choose_side(dialog, text: str, box=None) -> None:
+    """In the list Ticks point, or that of ``box``, by the keyboard."""
+    box = box or dialog.cmb_ticks
     box.setFocus()
     QTest.keyClick(box, Qt.Key.Key_Home if box.currentIndex() else Qt.Key.Key_End)
     while box.currentText() != text:
@@ -200,6 +209,7 @@ class MouseTests(GraphCase):
         self.assertEqual(shown(dialog), {
             "title": ("Photon energy (eV)", True), "from": ("696.2", True), "to": ("737.8", True), "step": ("5", True),
             "minor": ("4", True), "decimals": ("0", True), "size": (f"{usual_size():.12g}", True), "ticks": ("Inside", True),
+            "reverse": (False, True), "labels": ("Numbers and title", True),
         })
         self.assertEqual(dialog.hint.text(), "Gray: automatic. Black: set by you.")
         self.assertEqual([label.text() for label in dialog.units], ["eV", "eV"])
@@ -588,7 +598,7 @@ class ValuesThatAreThereTests(GraphCase):
         settle(30)
         look.open_dialog("bottom")
         found = shown(look.dialog)
-        self.assertEqual((found["from"], found["to"]), (("200", True), ("0", True)))
+        self.assertEqual((found["from"], found["to"], found["reverse"]), (("0", True), ("200", True), (True, True)))
         # (How many numbers have room is a matter of the computer's font.)
         numbers = sorted(map(float, drawn_numbers(look.axes["bottom"])))
         self.assertEqual(found["step"], (f"{numbers[1] - numbers[0]:g}", True))
@@ -950,11 +960,11 @@ class OnlyTheLookTests(GraphCase):
             path = Path(directory) / "out.csv"
             exporter.export(str(path))
             found.append(path.read_text(encoding="utf-8"))
-        found.append([(name, curve.getOriginalDataset()) for name, curve in window._info_cursor_traces()])
+        found.append([(curve.item.getOriginalDataset(), curve.own_x) for curve in window._info_cursor_curves()])
         cursor = window.make_info_cursor()
         cursor.show()
         cursor.move_to(window._x[30])  # (it starts in the middle of the view)
-        found += [cursor._refresh_graph(), cursor.values()]
+        found += [cursor.bar.text(), cursor.values()]
         found.append(window._scale_hint())
         bar = getattr(window, "operations_bar", None)
         if bar is not None:

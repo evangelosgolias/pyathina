@@ -172,20 +172,11 @@ class ProcessingPanel(QWidget):
     save_roi_view_requested = pyqtSignal()
     apply_roi_view_requested = pyqtSignal(bool)
     save_image_display_defaults_requested = pyqtSignal()
-    # Apply settings: True with Shift held (every visible image window).
+    # Set settings: True with Shift held (every visible image window).
     apply_image_display_defaults_requested = pyqtSignal(bool)
     linked_view_requested = pyqtSignal()
     rotate_image_from_metadata_requested = pyqtSignal()
     measure_distance_requested = pyqtSignal()
-    measure_angle_requested = pyqtSignal()
-    measurement_stopped_requested = pyqtSignal()
-    mark_distance_requested = pyqtSignal()
-    mark_angle_requested = pyqtSignal()
-    edit_measurement_markings_toggled = pyqtSignal(bool)
-    clear_measurement_markings_requested = pyqtSignal()
-    set_measurement_scale_requested = pyqtSignal()
-    reciprocal_measurement_toggled = pyqtSignal(bool)
-    inverse_two_pi_toggled = pyqtSignal(bool)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -1248,7 +1239,7 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self._compact_group("Values", buttons(
             ("compose", "Compose expression…", "Set waves or variables from an expression (wave assignment)"),
             ("unwrap", "Unwrap…", "Undo a modulus in 1D waves, such as a phase (Unwrap)"),
-            ("scaling", "Change scaling…", "The axes' start, step and units (athina's Set dataset scaling)"),
+            ("scaling", "Change scaling…", "The start, step, units and labels of the axes, of several waves at once (SetScale)"),
         )))
         layout.addWidget(self._compact_group("Names", buttons(
             ("rename", "Rename…", "Rename a wave (Rename)"),
@@ -1407,33 +1398,33 @@ class ProcessingPanel(QWidget):
             "Apply the saved view to the active image window. Hold Shift "
             "to apply it to every visible image window."
         )
-        # Grab keeps the display range (H_low, H_high) with its Lock tick,
-        # the colormap, 1:1 and Tight of the active window; Apply settings
+        # Get settings keeps the display range (H_low, H_high) with its Lock tick,
+        # the colormap, 1:1 and Tight of the active window; Set settings
         # gives them to the active window, whatever image it shows.
         self.btn_save_image_display_defaults = QPushButton(
-            "Grab window settings"
+            "Get window settings"
         )
         self._compact_action_button(
             self.btn_save_image_display_defaults,
-            text="Grab default",
+            text="Get settings",
             tooltip=(
-                "Grab the active window's display range (H_low, H_high) "
-                "with its Lock tick, its colormap, 1:1 and Tight, for Apply "
+                "Get the active window's display range (H_low, H_high) "
+                "with its Lock tick, its colormap, 1:1 and Tight, for Set "
                 "settings. New windows are not changed."
             ),
             expand=True,
         )
         self._button_role(self.btn_save_image_display_defaults, "neutral")
         self.btn_apply_image_display_defaults = QPushButton(
-            "Apply window settings"
+            "Set window settings"
         )
         self._compact_action_button(
             self.btn_apply_image_display_defaults,
-            text="Apply settings",
+            text="Set settings",
             tooltip=(
-                "Apply the grabbed range and Lock, colormap, 1:1 and Tight "
-                "to the active image window. Hold Shift to apply them to "
-                "every visible image window."
+                "Give the active image window the range and Lock, colormap, "
+                "1:1 and Tight kept with Get settings. Hold Shift to give "
+                "them to every visible image window."
             ),
             expand=True,
         )
@@ -1452,90 +1443,12 @@ class ProcessingPanel(QWidget):
             ),
             expand=True,
         )
-        measurement_group = QGroupBox("Measure")
-        measurement_layout = QVBoxLayout(measurement_group)
-        measurement_mode_row = QHBoxLayout()
-        self.btn_measure_distance = QPushButton("Measure distance")
-        self.btn_measure_angle = QPushButton("Measure angle")
+        self.btn_measure_distance = QPushButton("Measure distances")
         self._compact_action_button(
             self.btn_measure_distance,
-            text="Distance",
-            tooltip="Measure distance",
+            tooltip="Distances and angles on the image in front, with a scale, and marks that stay on it",
             expand=True,
         )
-        self._compact_action_button(
-            self.btn_measure_angle,
-            text="Angle",
-            tooltip="Measure angle",
-            expand=True,
-        )
-        for button in (self.btn_measure_distance, self.btn_measure_angle):
-            button.setCheckable(True)
-            self._button_role(button, "toggle")
-        measurement_mode_row.addWidget(self.btn_measure_distance)
-        measurement_mode_row.addWidget(self.btn_measure_angle)
-        mark_row = QHBoxLayout()
-        self.btn_mark_distance = QPushButton("Mark distance")
-        self.btn_mark_angle = QPushButton("Mark angle")
-        self._compact_action_button(
-            self.btn_mark_distance,
-            text="Mark dist.",
-            tooltip="Mark distance",
-            expand=True,
-        )
-        self._compact_action_button(
-            self.btn_mark_angle,
-            text="Mark angle",
-            tooltip="Mark angle",
-            expand=True,
-        )
-        mark_row.addWidget(self.btn_mark_distance)
-        mark_row.addWidget(self.btn_mark_angle)
-        edit_row = QHBoxLayout()
-        self.btn_edit_measurement_markings = QPushButton("Edit markings")
-        self._compact_action_button(
-            self.btn_edit_measurement_markings,
-            text="Edit",
-            tooltip=(
-                "Edit markings: opens the drawing tools, where marks move, "
-                "relabel (double-click), restyle and delete like drawn "
-                f"objects ({native_shortcut_text('Ctrl+Z')} undoes)"
-            ),
-            expand=True,
-        )
-        self.btn_edit_measurement_markings.setCheckable(True)
-        self._button_role(self.btn_edit_measurement_markings, "toggle")
-        self.btn_clear_measurement_markings = QPushButton("Clear markings")
-        self._compact_action_button(
-            self.btn_clear_measurement_markings,
-            text="Clear",
-            tooltip="Clear markings",
-            expand=True,
-        )
-        edit_row.addWidget(self.btn_edit_measurement_markings)
-        edit_row.addWidget(self.btn_clear_measurement_markings)
-        self.btn_set_measurement_scale = QPushButton("Set scale...")
-        self._compact_action_button(self.btn_set_measurement_scale, expand=True)
-        self.chk_reciprocal_measurement = QCheckBox("Reciprocal space")
-        self.chk_inverse_two_pi = QCheckBox("Adjust inverse scale by 2π")
-        self.chk_inverse_two_pi.setEnabled(False)
-        self._measurement_dependent_controls = (
-            self.btn_mark_distance,
-            self.btn_mark_angle,
-            self.btn_set_measurement_scale,
-            self.chk_reciprocal_measurement,
-            self.chk_inverse_two_pi,
-        )
-        self._set_measurement_controls_active(False)
-        scale_row = QHBoxLayout()
-        scale_row.addWidget(self.btn_set_measurement_scale, stretch=1)
-        scale_row.addStretch(1)
-        measurement_layout.addLayout(measurement_mode_row)
-        measurement_layout.addLayout(mark_row)
-        measurement_layout.addLayout(edit_row)
-        measurement_layout.addLayout(scale_row)
-        measurement_layout.addWidget(self.chk_reciprocal_measurement)
-        measurement_layout.addWidget(self.chk_inverse_two_pi)
         self.btn_linked_view.setToolTip(
             "Link the active image window to another displayed window. "
             "Zooming either window synchronizes the physical view, and the "
@@ -1594,7 +1507,7 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.lbl_explore_target)
         layout.addWidget(view_group)
         layout.addWidget(transform_group)
-        layout.addWidget(measurement_group)
+        layout.addWidget(self.btn_measure_distance)
         layout.addStretch()
         self.btn_save_roi_view.clicked.connect(
             self.save_roi_view_requested
@@ -1617,41 +1530,11 @@ class ProcessingPanel(QWidget):
         self.btn_rgb_composite.clicked.connect(
             lambda _checked=False: self.rgb_composite_requested.emit()
         )
-        self.btn_measure_distance.toggled.connect(
-            self._measure_distance_toggled
-        )
-        self.btn_measure_angle.toggled.connect(
-            self._measure_angle_toggled
-        )
-        self.btn_mark_distance.clicked.connect(
-            self.mark_distance_requested
-        )
-        self.btn_mark_angle.clicked.connect(self.mark_angle_requested)
-        self.btn_edit_measurement_markings.toggled.connect(
-            self.edit_measurement_markings_toggled
-        )
-        self.btn_clear_measurement_markings.clicked.connect(
-            self.clear_measurement_markings_requested
-        )
-        self.btn_set_measurement_scale.clicked.connect(
-            self.set_measurement_scale_requested
-        )
-        self.chk_reciprocal_measurement.toggled.connect(
-            self._reciprocal_measurement_changed
-        )
-        self.chk_inverse_two_pi.toggled.connect(
-            self.inverse_two_pi_toggled
+        self.btn_measure_distance.clicked.connect(
+            lambda _checked=False: self.measure_distance_requested.emit()
         )
         self._update_linked_view_style()
         return tab
-
-    def _reciprocal_measurement_changed(self, checked: bool) -> None:
-        active = (
-            self.btn_measure_distance.isChecked()
-            or self.btn_measure_angle.isChecked()
-        )
-        self.chk_inverse_two_pi.setEnabled(bool(checked) and active)
-        self.reciprocal_measurement_toggled.emit(bool(checked))
 
     def _apply_roi_view_clicked(self) -> None:
         shift = bool(
@@ -1666,57 +1549,6 @@ class ProcessingPanel(QWidget):
             & Qt.KeyboardModifier.ShiftModifier
         )
         self.apply_image_display_defaults_requested.emit(shift)
-
-    def _set_measurement_controls_active(self, active: bool) -> None:
-        for widget in self._measurement_dependent_controls:
-            widget.setEnabled(bool(active))
-        self.chk_inverse_two_pi.setEnabled(
-            bool(active) and self.chk_reciprocal_measurement.isChecked()
-        )
-
-    def set_measurement_mode_active(self, mode: str | None) -> None:
-        """Synchronize measurement buttons without re-emitting commands."""
-        distance = str(mode).casefold() == "distance"
-        angle = str(mode).casefold() == "angle"
-        for button, checked in (
-            (self.btn_measure_distance, distance),
-            (self.btn_measure_angle, angle),
-        ):
-            with signals_blocked(button):
-                button.setChecked(checked)
-        self._set_measurement_controls_active(
-            (distance or angle) and self.btn_measure_distance.isEnabled()
-        )
-
-    def show_measurement_state(
-        self, mode: str | None, reciprocal: bool, two_pi: bool
-    ) -> None:
-        """What the window in front measures (None: nothing), and how."""
-        for box, checked in (
-            (self.chk_reciprocal_measurement, reciprocal),
-            (self.chk_inverse_two_pi, two_pi),
-        ):
-            with signals_blocked(box):
-                box.setChecked(bool(checked))
-        self.set_measurement_mode_active(mode)
-
-    def _measure_distance_toggled(self, enabled: bool) -> None:
-        if enabled and self.btn_measure_angle.isChecked():
-            self.btn_measure_angle.setChecked(False)
-        self._set_measurement_controls_active(enabled)
-        if enabled:
-            self.measure_distance_requested.emit()
-        elif not self.btn_measure_angle.isChecked():
-            self.measurement_stopped_requested.emit()
-
-    def _measure_angle_toggled(self, enabled: bool) -> None:
-        if enabled and self.btn_measure_distance.isChecked():
-            self.btn_measure_distance.setChecked(False)
-        self._set_measurement_controls_active(enabled)
-        if enabled:
-            self.measure_angle_requested.emit()
-        elif not self.btn_measure_distance.isChecked():
-            self.measurement_stopped_requested.emit()
 
     def _build_xmcd_tab(self) -> QWidget:
         tab = QWidget()
@@ -2413,13 +2245,6 @@ class ProcessingPanel(QWidget):
             self.btn_linked_view,
             self.btn_rotate_image_from_metadata,
             self.btn_measure_distance,
-            self.btn_measure_angle,
-            self.btn_mark_distance,
-            self.btn_mark_angle,
-            self.btn_edit_measurement_markings,
-            self.btn_clear_measurement_markings,
-            self.btn_set_measurement_scale,
-            self.chk_reciprocal_measurement,
             self.btn_partition_stack,
             self.btn_partition_image,
             self.btn_fft,
@@ -2452,9 +2277,6 @@ class ProcessingPanel(QWidget):
             "Display an image dataset"
         ):
             self.btn_interactive_image_calculation.setToolTip("")
-        self.chk_inverse_two_pi.setEnabled(
-            enabled and self.chk_reciprocal_measurement.isChecked()
-        )
         target_text = (
             f"Target: {item.name}"
             if enabled and item is not None
@@ -2547,13 +2369,6 @@ class ProcessingPanel(QWidget):
         )
         self.set_saved_drift_available(self._saved_drift_available)
         self._update_registration_controls()
-        self._set_measurement_controls_active(
-            enabled
-            and (
-                self.btn_measure_distance.isChecked()
-                or self.btn_measure_angle.isChecked()
-            )
-        )
 
     def _reference_was_typed(self, value: int) -> None:
         self._typed_reference = int(value)
@@ -2619,13 +2434,6 @@ class ProcessingPanel(QWidget):
             self.btn_linked_view,
             self.btn_rotate_image_from_metadata,
             self.btn_measure_distance,
-            self.btn_measure_angle,
-            self.btn_mark_distance,
-            self.btn_mark_angle,
-            self.btn_edit_measurement_markings,
-            self.btn_clear_measurement_markings,
-            self.btn_set_measurement_scale,
-            self.chk_reciprocal_measurement,
             self.btn_partition_stack,
             self.btn_partition_image,
             self.btn_fft,
@@ -2636,7 +2444,6 @@ class ProcessingPanel(QWidget):
         ):
             widget.setEnabled(False)
         self._update_registration_controls()  # Allow…: only where the method can
-        self._set_measurement_controls_active(False)
         self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
         self.progress_align.setValue(0)
         self.progress_align.setFormat("Aligning... %p%")

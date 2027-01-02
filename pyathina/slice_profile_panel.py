@@ -53,8 +53,8 @@ def _graph() -> pg.PlotWidget:
     return graph
 
 
-def _title(text: str) -> str:
-    return f"<span style='font-size:9pt; color:{tokens().muted}'>{html_text(text)}</span>"
+def _put_title(plot: pg.PlotItem, text: str) -> None:
+    plot.setTitle(html_text(text), size="9pt", color=tokens().muted)
 
 
 class _Curve:
@@ -71,7 +71,7 @@ class _Curve:
 
     def show(self, x, y, mark: float | None, *, title: str, label: str, colour: str | None = None, tip: str = "") -> None:
         self.curve.setData(np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64))
-        self.plot.setTitle(_title(title))
+        _put_title(self.plot, title)
         self.graph.setToolTip(tip or title)  # the whole of a title cut short
         self.plot.setLabel("bottom", label)
         if colour is not None:
@@ -149,8 +149,8 @@ class SliceProfilesPanel(QWidget):
         self.plane_mark.setZValue(20)
         self.plane_plot.addItem(self.plane_mark, ignoreBounds=True)
         self.line_hint = self._hint(
-            "<b>Draw path</b> in the toolbar, then drag in a view for a line, or click "
-            "the points of a path and double-click at its end."
+            "<b>Draw line</b> in the toolbar, then drag in a view. Or <b>Draw path</b>, "
+            "then click its points and double-click at its end."
         )
         self.area_hint = self._hint("<b>Draw area</b> in the toolbar, then drag in a view.")
         self.edit_names = QLineEdit()
@@ -272,7 +272,7 @@ class SliceProfilesPanel(QWidget):
             QRectF(float(across[0]), float(up[0]), float(across[-1] - across[0]), float(up[-1] - up[0]))
         )
         self.plane_image.set_axes(positions, cut_coords)
-        self.plane_plot.setTitle(_title("plane under the line"))
+        _put_title(self.plane_plot, "plane under the line")
         self.plane_graph.setToolTip("The plane: along the line, every slice of the view's cut axis")
         self.plane_plot.setLabel("bottom", label)
         self.plane_plot.setLabel("left", cut_label)

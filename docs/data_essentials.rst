@@ -27,8 +27,8 @@ Calibration and ROIs
 
 X and Y describe image coordinates, with labels and units; Z describes layers.
 An uncalibrated import uses indices. Check **Inspector** before interpreting
-lengths, areas, energies, or angles. **Set dataset scaling** changes dataset
-coordinates; measurement **Set scale...** changes reported measurements only.
+lengths, areas, energies, or angles. **Data > Change Scaling…** changes dataset
+coordinates; **Set scale** of the measurements changes reported measurements only.
 A display scale bar uses the calibrated X axis.
 
 A **region of interest (ROI)** selects where to sample or process. Rectangle,

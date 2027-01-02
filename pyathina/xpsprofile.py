@@ -440,6 +440,7 @@ class XPSProfileWindow(LineProfileWindow):
         self.btn_reverse_line.hide()
         # The XPS energy axis has its own scale tool.
         self.btn_scale_line.hide()
+        self.places.hide()
         self.btn_set_scale.setToolTip(
             "Set the energy per pixel (EPP) from the two cursors: enter the\n"
             "energy between them. STV stays at the middle of Low KE and High KE."

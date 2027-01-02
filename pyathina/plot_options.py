@@ -98,10 +98,11 @@ def names_of_options(options, bottom: str, left: str) -> dict[str, str | None]:
     return names if x and y else dict.fromkeys(names)
 
 
-def names_drawn(plot, own_x: tuple[str, str], own_y: tuple[str, str]) -> list[tuple[str, str]]:
-    """The names and units of the x and y drawn, where ``own_x`` and ``own_y``
-    are those of the curves: empty where nobody can say."""
-    ticked = {_BOXES[mode] for mode, on in modes_on(plot).items() if on}
+def names_drawn(modes: dict, own_x: tuple[str, str], own_y: tuple[str, str]) -> list[tuple[str, str]]:
+    """The names and units of the x and y drawn with these ``modes`` on, where
+    ``own_x`` and ``own_y`` are those of the curves: empty where nobody can
+    say."""
+    ticked = {_BOXES[mode] for mode, on in modes.items() if on}
     titles = names_of_options(ticked, *(f"{name} ({unit})" if name and unit else name for name, unit in (own_x, own_y)))
     drawn = {"bottom": own_x, "left": own_y}
     for side, title in titles.items():

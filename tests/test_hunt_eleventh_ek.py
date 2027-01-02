@@ -629,7 +629,7 @@ class EndsOfTheKAxisTests(unittest.TestCase):
 
 
 class DrawFromACutLineTests(MainWindowTestCase):
-    """Draw path and Draw area by the mouse, from where the cuts cross."""
+    """Draw line and Draw area by the mouse, from where the cuts cross."""
 
     CLEAR_SETTINGS = ("slice_viewer",)
 

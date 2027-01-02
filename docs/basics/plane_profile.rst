@@ -23,7 +23,9 @@ Steps
 
 1. Open a stack and draw a line, as for a :doc:`line profile <line_profile>`.
 2. Press **P**, or **Plot plane profile** in the Profilers panel.
-3. Move the line; the slice follows. Set **Width** to average across the line.
+3. Move the line, or type its ends in the fields over the slice
+   (:ref:`typed-ends`); the slice follows. The line stays on the image, as for a
+   :doc:`line profile <line_profile>`. Set **Width** to average across the line.
 4. **Save**.
 
 Good to know
@@ -34,7 +36,7 @@ Good to know
   drawing tools (⌘T) restyle it or give it another tag (:ref:`drawing`).
 * **Auto**, **µ±3σ**, **Hist** and **Lock** work as in the
   :doc:`image window <image_window>`; **Copy** copies the figure.
-* **Measure** (in the Explore panel) works on the slice too, for distances
+* **Measure distances** (I) works on the slice too, for distances
   between features; with **Point trace** on, its two cursors show on the
   line in the image as red and blue dots.
 * **⌘I** shows cursor A on the slice: distance, layer value and the value

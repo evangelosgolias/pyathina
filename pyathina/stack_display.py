@@ -1,6 +1,6 @@
 """Image windows (StackDisplayWindow): an image or a stack of images with
 its toolbar, frame slider and tools, and the windows shown beside it
-(ROI statistics and the measurement report).
+(ROI statistics; the panel Image measurements is in pyathina.measurement_panel).
 """
 
 from __future__ import annotations
@@ -72,21 +72,20 @@ from pyathina.export_dialogs import (
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.formatting import compact_number, same_unit
 from pyathina.icons import set_icon
-from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
+from pyathina.image_cursors import ImageCursor, ImageCursors
+from pyathina.info_cursor import ImageReadout, insert_bar_after
 from pyathina.measurement_marks import (
-    NO_DISTANCE,
     drawing_to_mark,
     mark_distance,
     mark_labels,
     mark_to_drawing,
     mark_units,
-    mark_values,
     now_utc,
-    report_lines,
     xy_units,
 )
+from pyathina.measurement_panel import MeasurementPanel, Measuring, ScaleLine
 from pyathina.models import ImageStack
-from pyathina.plain_text import html_text, plain_label
+from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.rgb_composite import apply_class_colors
 from pyathina.settings import app_settings
@@ -150,117 +149,7 @@ class RegionStatisticsDialog(QDialog):
         layout.addLayout(row)
 
 
-class MeasurementReportWindow(QDialog):
-    closed = pyqtSignal()
-    save_requested = pyqtSignal()
-    angle_toggled = pyqtSignal(bool)
-    undo_requested = pyqtSignal()
-    clear_requested = pyqtSignal()
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent, Qt.WindowType.Window)
-        self.setWindowTitle("Image measurements")
-        self.resize(470, 350)
-        self.setMinimumHeight(330)
-        layout = QVBoxLayout(self)
-        self.lbl_mode = QLabel()
-        self.lbl_mode.setStyleSheet("font-weight: 700;")
-        self.lbl_positions = QLabel()
-        self.lbl_positions.setWordWrap(True)
-        self.lbl_positions.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        self.lbl_values = QLabel()
-        self.lbl_values.setWordWrap(True)
-        self.lbl_values.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        set_label_role(self.lbl_values, "panel")
-        self.lbl_values.setFont(
-            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        )
-        note = QLabel(
-            "Drag red cursor 1 and blue cursor 2 on the image. With Angle "
-            "on, drag the large amber crosshair to set the corner where "
-            "the angle is measured. Save marks the measurement on the "
-            "image."
-        )
-        note.setWordWrap(True)
-        set_label_role(note, "hint")
-        button_row = QHBoxLayout()
-        self.btn_save = QPushButton("Save")
-        self.btn_save.setToolTip(
-            "Mark the current distance (or angle, with Angle on) on the image"
-        )
-        set_button_role(self.btn_save, "primary", padding="3px 12px")
-        self.btn_angle = QPushButton("Angle")
-        self.btn_angle.setCheckable(True)
-        self.btn_angle.setToolTip(
-            "Measure the angle at an extra cursor instead of the distance"
-        )
-        set_button_role(self.btn_angle, "toggle", padding="3px 12px")
-        self.btn_undo = QPushButton("Undo")
-        self.btn_undo.setToolTip("Remove the last saved marking")
-        set_button_role(self.btn_undo, "neutral", padding="3px 12px")
-        self.btn_clear = QPushButton("Clear")
-        self.btn_clear.setToolTip("Remove all saved markings from the image")
-        set_button_role(self.btn_clear, "danger", padding="3px 12px")
-        button_row.addWidget(self.btn_save)
-        button_row.addWidget(self.btn_angle)
-        button_row.addStretch(1)
-        button_row.addWidget(self.btn_undo)
-        button_row.addWidget(self.btn_clear)
-        self.btn_save.clicked.connect(self.save_requested)
-        self.btn_angle.toggled.connect(self.angle_toggled)
-        self.btn_undo.clicked.connect(self.undo_requested)
-        self.btn_clear.clicked.connect(self._confirm_clear)
-        layout.addWidget(self.lbl_mode)
-        layout.addWidget(self.lbl_positions)
-        layout.addWidget(self.lbl_values)
-        layout.addLayout(button_row)
-        layout.addWidget(note)
-
-    def _confirm_clear(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "Clear markings",
-            "Remove all saved measurement markings from this image?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self.clear_requested.emit()
-
-    def set_markings_available(self, available: bool, count: int = 0) -> None:
-        """Enable the buttons (not for plane measurements) and Undo/Clear
-        only when markings exist."""
-        for button in (self.btn_save, self.btn_angle):
-            button.setEnabled(bool(available))
-        for button in (self.btn_undo, self.btn_clear):
-            button.setEnabled(bool(available) and int(count) > 0)
-
-    def set_report(
-        self,
-        mode: str,
-        text: str,
-        positions_html: str = "",
-    ) -> None:
-        self.lbl_mode.setText(
-            "Angle measurement"
-            if str(mode) == "angle"
-            else "Distance measurement"
-        )
-        with signals_blocked(self.btn_angle):
-            self.btn_angle.setChecked(str(mode) == "angle")
-        self.lbl_positions.setText(str(positions_html))
-        self.lbl_values.setText(str(text))
-
-    def closeEvent(self, event) -> None:
-        self.closed.emit()
-        super().closeEvent(event)
-
-
-class StackDisplayWindow(OwnTitle, QMainWindow):
+class StackDisplayWindow(Measuring, OwnTitle, QMainWindow):
     closed = pyqtSignal(str)
     activated = pyqtSignal(str)
     frame_changed = pyqtSignal(str, int)
@@ -275,7 +164,6 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
     source_geometry_requested = pyqtSignal(str)
     profile_overview_requested = pyqtSignal(str)
     measurement_saved = pyqtSignal(str, object)
-    measurement_mode_changed = pyqtSignal(str, str)
     # The drawing's records after each change made with the drawing tools.
     drawing_changed = pyqtSignal(str, object)
     # ⌘⌫ in the window: close it and remove its dataset (the app asks).
@@ -342,31 +230,14 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         # True while the window is laid out for export (figure_export).
         self.is_exporting_figure = False
         self._measurement_mode = "distance"
-        self._measurement_scale = 1.0
-        self._measurement_calibrated = False  # by Set scale…
-        self._measurement_scale_reference: float | None = None
-        self._measurement_reciprocal = False
-        self._measurement_two_pi = False
         self._tight_resize_running = False
         self._tight_resize_axis = "width"
         self._tight_resize_ready = False
         # Viewer size from the saved window defaults, applied at first show.
         self._launch_viewer_size: tuple[int, int] | None = None
         self._syncing_histogram_fields = False
-        self.measurement_report = MeasurementReportWindow(self)
-        self.measurement_report.closed.connect(self.stop_measurement)
-        self.measurement_report.save_requested.connect(
-            lambda: self.save_measurement_mark(self._measurement_mode)
-        )
-        self.measurement_report.angle_toggled.connect(
-            self._measurement_angle_toggled
-        )
-        self.measurement_report.undo_requested.connect(
-            self.undo_measurement_annotation
-        )
-        self.measurement_report.clear_requested.connect(
-            self.clear_measurement_annotations
-        )
+        self.measurement_panel = MeasurementPanel(self)
+        self.measurement_panel.closed.connect(self.stop_measurement)
         self.signals = PEEMSignals()
         self.setWindowTitle(title)
         self.resize(950, 720)
@@ -555,9 +426,11 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             lambda step: self.set_frame(self.current_index + step),
             enabled=lambda: self.stack.n_images > 1,
         )
-        self.viewer.set_measurement_changed_callback(
-            self._update_measurement_report
-        )
+        self.scale_line = ScaleLine(self.viewer.plot)
+        self.viewer.set_measurement_changed_callback(self.measurement_changed)
+        # Another layer, or other data: the values under the cursors.
+        self.viewer.image_item.sigImageChanged.connect(self.measurement_changed)
+        self.windowTitleChanged.connect(lambda _title: self.measurement_changed())
         self.viewer.marquee.add_action(
             "Auto contrast here", self.auto_contrast_in_rect
         )
@@ -767,7 +640,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self._update_chunk_controls()
 
     def grab_display_settings(self) -> dict:
-        """What Grab keeps of this window for Apply settings: the display
+        """What Get settings keeps of this window for Set settings: the display
         range (H_low and H_high) with its Lock tick, the colormap, 1:1 and
         Tight. Nothing else: not the window size, the contrast mode (Auto or
         µ±3σ) or whether Hist is on."""
@@ -789,7 +662,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         }
 
     def apply_grabbed_display_settings(self, settings: dict) -> None:
-        """Give this window what Grab kept (grab_display_settings), whatever
+        """Give this window what Get settings kept (grab_display_settings), whatever
         image it shows: the colormap, 1:1 and Tight, the Lock tick and the
         display range. A class map keeps its class colours and levels."""
         if not isinstance(settings, dict) or not settings:
@@ -1403,7 +1276,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if not self.own_drawing:
             return
         moved = rescaled_drawing(
-            with_drawing({}, self.own_drawing, self._measurement_units()),
+            with_drawing({}, self.own_drawing, self.measurement_units()),
             old_axes, new_axes, xy_units(self.stack), old_units,
         )
         if moved is not None:
@@ -1419,7 +1292,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         saved = self.drawing_records()
         layer = self.viewer.drawing_layer
         layer.x_units = self.stack.axis_units("x").strip()
-        layer.mark_units = self._measurement_units()
+        layer.mark_units = self.measurement_units()
         layer.current_layer = int(self.current_index)
         provider = self.profile_marks
         if callable(provider):
@@ -1441,12 +1314,13 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             layer.set_records(saved)
         else:
             layer.relayout()  # labels follow the units
+        self.measurement_changed()  # (its marks)
 
     def _drawing_records_changed(self, records) -> None:
         """The drawing or a mark changed: keep it with the dataset, or with
         the window when it draws apart (the saved profiles' marks go to the
         dataset either way)."""
-        self._update_marking_buttons()
+        self.measurement_changed()
         if self.own_drawing is not None:
             self.own_drawing = self._without_profile_marks(records)
         self.drawing_changed.emit(self.item_id, records)
@@ -1454,7 +1328,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
     def measurement_marks(self) -> list[dict]:
         """The measurement marks on the image (every layer), in the saved
         format of pyathina.measurement_marks, oldest first."""
-        units = self._measurement_units()
+        units = self.measurement_units()
         return [
             drawing_to_mark(record, units)
             for record in self.viewer.drawing_layer.mark_records()
@@ -1465,65 +1339,59 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             "angle" if str(mode).casefold() == "angle" else "distance"
         )
         self.viewer.show_measurement(self._measurement_mode)
-        self._update_measurement_report()
-        self._update_marking_buttons()
-        if not self.measurement_report.isVisible():
-            self.measurement_report.show()
-            self.measurement_report.raise_()
-
-    def set_measurement_reciprocal(
-        self,
-        reciprocal: bool,
-        *,
-        two_pi: bool | None = None,
-    ) -> None:
-        self._measurement_reciprocal = bool(reciprocal)
-        if two_pi is not None:
-            self._measurement_two_pi = bool(two_pi)
-        self._update_measurement_report()
+        self.measurement_panel.measure(self)
 
     def stop_measurement(self) -> None:
         self.viewer.hide_measurement()
+        self.measurement_changed()
 
-    def set_measurement_scale(self, value: float) -> None:
-        raw = self.measurement_values()["raw_distance"]
-        if raw <= 0.0:
-            raise ValueError(
-                "The two main crosshairs must be at different positions."
-            )
-        if math.isnan(raw):
-            raise ValueError(NO_DISTANCE)
-        scaled_value = float(value)
-        if not np.isfinite(scaled_value) or scaled_value <= 0.0:
-            raise ValueError("Scale distance must be a positive number.")
-        self._measurement_scale = scaled_value / raw
-        # The distance it has on the axes: that takes a calibration off.
-        self._measurement_calibrated = self._measurement_scale != 1.0
-        self._measurement_scale_reference = scaled_value
-        self._update_measurement_report()
+    def measuring(self) -> bool:
+        return self.viewer.measurement_targets[0].isVisible()
+
+    def measurement_mode(self) -> str:
+        return self._measurement_mode
+
+    def measurement_title(self) -> str:
+        return self.windowTitle()
+
+    def measurement_points(self) -> list[tuple[float, float]]:
+        """Cursor 1, cursor 2 and the corner of the angle."""
+        return self.viewer.measurement_points()
+
+    def move_measurement_point(self, index: int, x: float, y: float) -> None:
+        self.viewer.move_measurement_point(index, x, y)
+
+    def measurement_axes(self) -> tuple[np.ndarray, np.ndarray]:
+        return self.viewer.x_coords, self.viewer.y_coords
+
+    def measurement_image(self) -> tuple:
+        """The image shown, the places of its pixels and where it is drawn."""
+        viewer = self.viewer
+        return viewer.current_image, viewer.x_coords, viewer.y_coords, viewer._image_rect()
 
     def rescale_measurement(self, old_axes, new_axes, old_units=None) -> None:
         """Set scaling of the image (``old_axes`` and ``new_axes``: its x and
         y values before and after; ``old_units``: their xy_units before): the
-        Measure cursors stay on their pixels, and a calibration (Set scale…) keeps the distance it gives
-        them, as calibrated marks do."""
+        Measure cursors stay on their pixels, and the place where a scale was set (Set scale) keeps
+        the number it reads, as calibrated marks do."""
         map_x = coordinate_map(old_axes[0], new_axes[0])
         map_y = coordinate_map(old_axes[1], new_axes[1])
         if map_x is None or map_y is None:
             return
-        first, second = self.viewer.measurement_points()[:2]
         if self._measurement_calibrated:
-            units = self._measurement_units()
-            old = mark_distance(first, second, units if old_units is None else mark_units(*old_units))
-            new = mark_distance(
-                (map_x(first[0]), map_y(first[1])),
-                (map_x(second[0]), map_y(second[1])),
-                units,
-            )
+            # From where it was set: the cursors may lie elsewhere by now, and
+            # an axis may be stretched more than the other.
+            units = self.measurement_units()
+            old = mark_distance(*self._scale_points, units if old_units is None else mark_units(*old_units))
+            self._scale_points = tuple((map_x(x), map_y(y)) for x, y in self._scale_points)
+            new = mark_distance(*self._scale_points, units)
             if old > 0.0 and new > 0.0 and math.isfinite(old / new):
                 self._measurement_scale *= old / new
+            else:
+                self.remove_measurement_scale()
+                say_in_window(self, "Measure: the scale is removed, it does not fit the new units of x and y.")
         self.viewer.remap_measurement(map_x, map_y)
-        self._update_measurement_report()
+        self.measurement_changed()
 
     def rescale_selections(self, old_axes, new_axes, zoomed: QRectF | None) -> None:
         """Set scaling of the image: the area, the line and the XPS markers
@@ -1541,65 +1409,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             )
             self.viewer.plot.vb.setRange(rect=QRectF(*corners).normalized(), padding=0.0)
 
-    def measurement_values(self) -> dict:
-        first, second, corner = self.viewer.measurement_points()
-        values = mark_values(
-            [first, second, corner],
-            self._measurement_scale,
-            self._measurement_two_pi,
-            self._measurement_units(),
-        )
-        values["points"] = [first, second, corner]
-        return values
-
-    def _measurement_units(self) -> str:
+    def measurement_units(self) -> str:
         return mark_units(*xy_units(self.stack))
-
-    @staticmethod
-    def _measurement_number(value: float) -> str:
-        return "∞" if not np.isfinite(value) else f"{value:.7g}"
-
-    def _update_measurement_report(self) -> None:
-        if not self.viewer.measurement_targets[0].isVisible():
-            return
-        values = self.measurement_values()
-        unit = self._measurement_units()
-        first, second, corner = values["points"]
-        x_suffix, y_suffix = (
-            html_text(f" {own}") if own else "" for own in (getattr(unit, "x", unit), getattr(unit, "y", unit))
-        )
-        positions = [
-            '<span style="color:#d32f2f"><b>Cursor 1</b>: '
-            f"x={self._measurement_number(first[0])}{x_suffix}, "
-            f"y={self._measurement_number(first[1])}{y_suffix}</span>",
-            '<span style="color:#1976d2"><b>Cursor 2</b>: '
-            f"x={self._measurement_number(second[0])}{x_suffix}, "
-            f"y={self._measurement_number(second[1])}{y_suffix}</span>",
-        ]
-        if self._measurement_mode == "angle":
-            positions.append(
-                '<span style="color:#d81b60"><b>Angle corner</b>: '
-                f"x={self._measurement_number(corner[0])}{x_suffix}, "
-                f"y={self._measurement_number(corner[1])}{y_suffix}</span>"
-            )
-        lines = report_lines(
-            values, unit, self._measurement_calibrated, self._measurement_reciprocal, self._measurement_two_pi
-        )
-        if self._measurement_mode == "angle":
-            angle = values["angle_degrees"]
-            lines.append(
-                "Angle = "
-                + (
-                    "undefined"
-                    if angle is None
-                    else f"{self._measurement_number(angle)}°"
-                )
-            )
-        self.measurement_report.set_report(
-            self._measurement_mode,
-            "\n".join(lines),
-            "<br>".join(positions),
-        )
 
     def measurement_label(self, mode: str) -> str:
         return mark_labels(
@@ -1607,11 +1418,11 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
                 "kind": "angle" if str(mode) == "angle" else "distance",
                 "points": self.measurement_values()["points"],
                 "space": "reciprocal" if self._measurement_reciprocal else "direct",
-                "inverse_two_pi": self._measurement_two_pi,
+                "inverse_two_pi": self.measurement_two_pi(),
                 "scale_factor": self._measurement_scale,
                 "calibrated": self._measurement_calibrated,
             },
-            self._measurement_units(),
+            self.measurement_units(),
         )[1]
 
     def save_measurement_mark(self, mode: str, note: str = "") -> dict:
@@ -1636,7 +1447,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             "space": (
                 "reciprocal" if self._measurement_reciprocal else "direct"
             ),
-            "inverse_two_pi": bool(self._measurement_two_pi),
+            "inverse_two_pi": self.measurement_two_pi(),
             "scale_factor": float(self._measurement_scale),
             "calibrated": self._measurement_calibrated,
             "layer": int(self.current_index),
@@ -1647,7 +1458,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         saved = layer.item(object_id).record if object_id else None
         if saved is None:
             return record
-        record = drawing_to_mark(saved, self._measurement_units())
+        record = drawing_to_mark(saved, self.measurement_units())
         self.measurement_saved.emit(self.item_id, record)
         return record
 
@@ -1656,7 +1467,6 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         brings them back)."""
         layer = self.viewer.drawing_layer
         layer.remove_objects([record["id"] for record in layer.mark_records()])
-        self._update_marking_buttons()
 
     def undo_measurement_annotation(self) -> dict | None:
         """Remove the last saved mark (from the image and metadata)."""
@@ -1668,18 +1478,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             key=lambda index: (str(marks[index].get("created_utc", "")), index),
         )
         self.viewer.drawing_layer.remove_objects([marks[latest]["id"]])
-        self._update_marking_buttons()
         return marks[latest]
-
-    def _measurement_angle_toggled(self, enabled: bool) -> None:
-        mode = "angle" if enabled else "distance"
-        self.start_measurement(mode)
-        self.measurement_mode_changed.emit(self.item_id, mode)
-
-    def _update_marking_buttons(self) -> None:
-        self.measurement_report.set_markings_available(
-            True, len(self.viewer.drawing_layer.mark_records())
-        )
 
     def set_active_indicator(self, active: bool) -> None:
         self._badge_active = bool(active)
@@ -1972,19 +1771,17 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         with signals_blocked(self.btn_all_chunks):
             self.btn_all_chunks.setChecked(bool(enabled))
 
-    def make_info_cursor(self) -> InfoCursor:
-        """Cursor A on the image (⌘I): reads a pixel's value on the layer
-        shown (see pyathina.info_cursor)."""
+    def make_info_cursor(self) -> ImageCursor:
+        """Cursor A of the image's cursors A to D (⌘I), which read the
+        layer shown (see pyathina.image_cursors)."""
         panel = self.centralWidget()
-        cursor = InfoCursor(
-            self.viewer.plot,
-            image_source=self._info_cursor_readout,
-            keys_widget=self,
-            bar_parent=panel,
+        cursors = ImageCursors(
+            self.viewer.plot, self._info_cursor_readout, keys_widget=self, bar_parent=panel
         )
-        insert_bar_after(panel.layout(), self.viewer, cursor.bar)
-        self.viewer.image_item.sigImageChanged.connect(cursor.schedule_refresh)
-        return cursor
+        self.viewer.cursor_marks = [cursor.target for cursor in cursors.cursors.values()]
+        insert_bar_after(panel.layout(), self.viewer, cursors.strip)
+        self.viewer.image_item.sigImageChanged.connect(cursors.schedule_refresh)
+        return cursors.cursors["A"]
 
     def _info_cursor_readout(self) -> ImageReadout | None:
         image = self.viewer.current_image
@@ -2518,7 +2315,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         return contrast_levels(finite, mean_sigma=self._contrast_mode == "mean_sigma")
 
     def closeEvent(self, event) -> None:
-        self.measurement_report.close()
+        self.measurement_panel.close()
         self.closed.emit(self.item_id)  # the drawing tools let go of it
         self.viewer.drawing_layer.set_active(False)
         self.viewer.drawing_layer.cleanup()

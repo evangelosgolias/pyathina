@@ -42,6 +42,7 @@ from pyathina.profile_measurement import (
     measurement_readout_html,
 )
 from pyathina.info_cursor import LogModeWatcher, from_view, label_parts, log_axes, to_view
+from pyathina.place_fields import PlaceRow, unit_of_places
 from pyathina.plain_text import plain_label
 from pyathina.plot_options import GuideLine
 from pyathina.point_trace import PointTrace, point_trace_button
@@ -523,8 +524,11 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             button=self.btn_point_trace,
         )
 
+        self.places = PlaceRow(("From", "to"), "line")
+        self.places.take_before(self.toolbar)
         outer.addWidget(self.toolbar)
         outer.addWidget(self.measurement_toolbar)
+        outer.addWidget(self.places)
         outer.addWidget(self.edit_compare_path)
         outer.addWidget(self.measurement_label)
         outer.addWidget(self.info_label)
@@ -579,6 +583,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._frame_value = np.nan
         self._profile_width = 1
         self._line_points = None
+        self.places.show_places([])
         self._x_label = "distance"
         self._source_name = ""
         self._analysis_metadata = None
@@ -599,6 +604,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         when it was closed is of another line. Added curves stay."""
         self._x = self._y = np.array([], dtype=np.float64)
         self._line_points = None
+        self.places.show_places([])
         self.btn_save_profile.setEnabled(False)
         self.curve.setData([], [])
         self.info_label.setText("No line profile yet: draw a line on an image window and press L.")
@@ -695,10 +701,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         units = geometry.get("axis_units")
         if not isinstance(units, dict):
             return axis_unit(self._x_label)
-        x, y = (str(units.get(axis) or "").strip() for axis in "xy")
-        if x == y:
-            return f" {x}" if x else ""
-        return f" ({x or 'no unit'}, {y or 'no unit'})"
+        unit = unit_of_places(units.get("x"), units.get("y"))
+        return f" {unit}" if unit else ""
 
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)

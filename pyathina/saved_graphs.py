@@ -1,5 +1,5 @@
-"""Saved graphs: an image window kept under a name and recreated later, as
-Igor's window recreation macros.
+"""Saved graphs: an image window or a graph of curves kept under a name and
+recreated later, as Igor's window recreation macros.
 
 A saved graph is a recipe kept in the experiment's metadata, in the list
 under :data:`SAVED_GRAPHS_METADATA_KEY` (in the order saved), so the
@@ -7,7 +7,9 @@ experiment file keeps it: the dataset (its id, and its name when saved),
 the window's size and place, the layer shown, the chunk of 4D data, the
 view (zoom and pan), the display state (colour table, levels, Auto or µ±3σ,
 Lock, Hist, 1:1, Tight), the dataset's drawing and the x and y axes both are
-in, so that the graph follows a later calibration. Names are unique
+in, so that the graph follows a later calibration. A graph of curves has a
+list "curves" instead: each with its dataset and its style, the window's own
+first, and beside it the look of the graph. Names are unique
 ignoring case, as Igor's names are: saving under a name in use replaces
 that graph, after asking (Igor's Replace). The default names are Graph,
 then Graph0, Graph1, …
@@ -15,7 +17,7 @@ then Graph0, Graph1, …
 This module holds the names, the list and the questions (the name, whether
 to replace a graph, and what to do with a drawing changed since). The
 windows' side, Graph > Save Graph…, Graph > Saved Graphs and the save button
-of image windows, is :mod:`pyathina.app_saved_graphs`.
+of the windows, is :mod:`pyathina.app_saved_graphs`.
 """
 
 from __future__ import annotations
@@ -179,7 +181,7 @@ class SaveGraphDialog(QDialog):
     is off while the name is empty; a name in use says that Save replaces
     that graph, and Save asks before it does."""
 
-    def __init__(self, taken: Iterable[str], dataset_name: str, parent=None) -> None:
+    def __init__(self, taken: Iterable[str], dataset_name: str, parent=None, *, curves: bool = False) -> None:
         super().__init__(parent)
         self.setWindowTitle("Save graph")
         self._taken = [str(name) for name in taken]
@@ -191,6 +193,9 @@ class SaveGraphDialog(QDialog):
         row.addWidget(self.edit_name, stretch=1)
         layout.addLayout(row)
         self.lbl_what = plain_label(
+            "Keeps the curves, styles, legend, axes, zoom, drawing and window "
+            f"size of the graph of “{dataset_name}”."
+            if curves else
             "Keeps the colors, zoom and pan, display range, layer, drawing "
             f"and window size of “{dataset_name}”."
         )
@@ -252,10 +257,10 @@ def ask_replace_graph(parent, name: str) -> bool:
     return answer == QMessageBox.StandardButton.Yes
 
 
-def ask_graph_name(parent, taken: Iterable[str], dataset_name: str) -> str | None:
+def ask_graph_name(parent, taken: Iterable[str], dataset_name: str, *, curves: bool = False) -> str | None:
     """Ask for a saved graph's name; None when cancelled. A name in use
     comes back only when the user agreed to replace that graph."""
-    dialog = SaveGraphDialog(taken, dataset_name, parent)
+    dialog = SaveGraphDialog(taken, dataset_name, parent, curves=curves)
     try:
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None

@@ -311,7 +311,7 @@ class ImageRotationWindow(QMainWindow):
             self.status.setText(
                 f"{self.angle():g}°: no preview of {nx:,} × {ny:,} pixels. The image grows so "
                 "because its x and y pixels have very different sizes: make them alike first "
-                "(Resample, or Set dataset scaling)."
+                "(Resample, or Change Scaling)."
             )
             return
         rotated = self.preview_stack()

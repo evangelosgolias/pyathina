@@ -183,13 +183,13 @@ class ImageCursorTests(MainWindowTestCase):
         self.assertEqual((cursor.column, cursor.row), (30, 21))
         self.assertEqual(tuple(cursor.target.pos()), (30.0, 21.0))
         # ⌥ + arrows move it (←/→ alone keep stepping the layers).
-        keys = {s.key().toString(): s for s in cursor._shortcuts}
+        keys = {s.key().toString(): s for s in cursor.cursors.shortcuts}
         self.assertIn("Alt+Right", keys)
         self.assertNotIn("Right", keys)
         self.assertTrue(keys["Alt+Shift+Right"].isEnabled())
         keys["Alt+Shift+Right"].activated.emit()
         self.assertEqual(cursor.column, 40)
-        cursor.bar.btn_close.click()
+        cursor.cursors.strip.btn_close.click()
         self.assertFalse(cursor.is_shown())
         self.assertFalse(keys["Alt+Right"].isEnabled())
 
@@ -240,7 +240,7 @@ class ImageCursorTests(MainWindowTestCase):
         self.assertIn("layer 0", bar.text())
         shown = bar.shown_text()
         self.assertNotEqual(shown, bar.text())
-        self.assertIn(shown, bar._lines)  # a shorter form, not cut
+        self.assertIn(shown, label._lines)  # a shorter form, not cut
         self.assertIn("974", shown)  # the value stays
         self.assertLessEqual(
             label.fontMetrics().horizontalAdvance(shown), label.contentsRect().width()
@@ -253,7 +253,9 @@ class ImageCursorTests(MainWindowTestCase):
         self.assertEqual(self.display.width(), width)
         self.display.resize(1400, 500)  # room for all of it
         self.app.processEvents()
-        self.assertEqual(bar.shown_text(), bar.text())
+        # x and y stand in their fields, the rest beside them.
+        self.assertEqual(bar.shown_text(), "975  ·  p 25, q 19  ·  layer 0")
+        self.assertEqual([field.text() for field in bar.fields.values()], ["25", "19"])
 
     def test_edges_and_new_images(self) -> None:
         self.window.toggle_info_cursor()
@@ -268,12 +270,12 @@ class ImageCursorTests(MainWindowTestCase):
 
     def test_the_menu_of_the_line_goes_when_closed(self) -> None:
         self.window.toggle_info_cursor()
-        bar = info_cursor_for(self.display).bar
+        line = info_cursor_for(self.display).bar.lbl_values
         with patch.object(QMenu, "exec", return_value=None):
             for _ in range(3):
-                bar._show_menu(QPoint(2, 2))
+                line._show_menu(QPoint(2, 2))
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
-        self.assertEqual(bar.findChildren(QMenu), [])
+        self.assertEqual(line.findChildren(QMenu), [])
 
 
 class GraphCursorTests(unittest.TestCase):
@@ -297,6 +299,14 @@ class GraphCursorTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.cursor.hide()
         dispose(self.window)
+
+    def listed(self) -> list[str]:
+        box = self.cursor.bar.cmb_trace
+        return [box.itemText(index) for index in range(box.count())]
+
+    def choose(self, entry: str) -> None:
+        box = self.cursor.bar.cmb_trace
+        box.activated.emit(box.findText(entry))
 
     def test_reads_a_point_of_the_profile(self) -> None:
         values = self.cursor.values()
@@ -327,7 +337,7 @@ class GraphCursorTests(unittest.TestCase):
         point = self.cursor.point
         self.cursor.step(right=1)
         self.assertEqual(self.cursor.point, point + 1)
-        keys = {s.key().toString(): s for s in self.cursor._shortcuts}
+        keys = {s.key().toString(): s for s in self.cursor.cursors.shortcuts}
         keys["Shift+Left"].activated.emit()
         self.assertEqual(self.cursor.point, point - 9)
 
@@ -341,27 +351,29 @@ class GraphCursorTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.cursor.point, point)
         self.assertAlmostEqual(self.cursor.values()["y"], 2.0 * np.sin(self.x[point]))
-        self.assertFalse(self.cursor.bar.cmb_trace.isVisibleTo(self.window))
+        self.assertEqual(self.listed(), ["w2023", "", "Free"])
         self.window.add_dropped_profile("other-id", "other", self.x, np.cos(self.x))
-        traces = self.window._info_cursor_traces()
-        self.assertEqual([name for name, _item in traces], ["w2023", "other"])
+        self.assertEqual([curve.name for curve in self.window._info_cursor_curves()], ["w2023", "other"])
         self.cursor.refresh()
-        self.assertTrue(self.cursor.bar.cmb_trace.isVisibleTo(self.window))
-        self.cursor.bar.trace_chosen.emit(1)
+        self.assertEqual(self.listed(), ["w2023", "other", "", "Free"])
+        self.choose("other")
         self.assertEqual(self.cursor.point, point)  # the same x
         self.assertAlmostEqual(self.cursor.values()["y"], np.cos(self.x[point]))
 
-    def test_a_trace_that_goes_leaves_the_cursor_at_its_x(self) -> None:
+    def test_a_trace_that_goes_takes_the_cursor_along(self) -> None:
         coarse = self.x[::3] + 0.01  # other points: other numbers
         self.window.add_dropped_profile("other-id", "other", coarse, np.cos(coarse))
         self.app.processEvents()
-        self.cursor.bar.trace_chosen.emit(1)
+        self.choose("other")
         self.cursor.move_to(6.0)
         x = self.cursor.values()["x"]
         self.assertAlmostEqual(x, coarse[int(np.argmin(abs(coarse - 6.0)))])
         self.window.remove_dropped_profile(0)
         self.app.processEvents()
-        self.assertEqual(self.cursor.values()["x"], self.x[int(np.argmin(abs(self.x - x)))])
+        self.assertFalse(self.cursor.is_shown())
+        self.assertTrue(self.cursor.cursors.strip.isVisible())
+        self.cursor.show()
+        self.assertEqual(self.cursor.bar.cmb_trace.currentText(), "w2023")
 
     def test_short_profiles_and_hidden_appended_ones(self) -> None:
         # A profile of two points (two layers) is read too; so is an
@@ -374,21 +386,19 @@ class GraphCursorTests(unittest.TestCase):
         self.cursor.move_to(1.0)
         self.assertEqual(self.cursor.values()["y"], 4.0)
         self.window.add_dropped_profile("one-id", "one", [0.5], [7.0])
-        self.assertEqual(
-            [name for name, _item in self.window._info_cursor_traces()],
-            ["w2023", "one"],
-        )
+        self.assertEqual([curve.name for curve in self.window._info_cursor_curves()], ["w2023", "one"])
         self.app.processEvents()  # the cursor reads the list again
-        self.assertTrue(self.cursor.bar.cmb_trace.isVisibleTo(self.window))
-        self.cursor.bar.trace_chosen.emit(1)
+        self.assertEqual(self.listed(), ["w2023", "one", "", "Free"])
+        self.choose("one")
         self.assertEqual(self.cursor.values()["y"], 7.0)
         self.window._set_dropped_profile_visible(0, False)
         self.app.processEvents()
-        self.assertEqual(
-            [name for name, _item in self.window._info_cursor_traces()], ["w2023"]
-        )
-        self.assertFalse(self.cursor.bar.cmb_trace.isVisibleTo(self.window))
-        self.assertEqual(self.cursor.values()["y"], 3.0)
+        # Hidden, it stays on its curve, without a mark, and is back with it.
+        self.assertEqual((self.cursor.bar.text(), self.cursor.values()), ("Curve hidden", {}))
+        self.assertFalse(self.cursor.target.isVisible())
+        self.window._set_dropped_profile_visible(0, True)
+        self.app.processEvents()
+        self.assertEqual(self.cursor.values()["y"], 7.0)
 
     def test_log_axes(self) -> None:
         x = np.linspace(1.0, 8.0, 301)
@@ -483,7 +493,7 @@ class GraphCursorTests(unittest.TestCase):
         name = "a very long trace name " * 12
         self.window.add_dropped_profile("long-id", name, self.x, np.cos(self.x))
         self.cursor.refresh()
-        self.cursor.bar.trace_chosen.emit(1)
+        self.choose(name)
         self.app.processEvents()
         combo = self.cursor.bar.cmb_trace
         self.assertTrue(combo.isVisibleTo(self.window))

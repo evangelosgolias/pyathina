@@ -23,8 +23,9 @@ What is read:
   ``Energy [eV]``) or after a slash (``BE/eV``, known units only) are
   the axis's units. Without names: x and y (y1, y2… for several).
 
-athina's own text export is read as it was written, without these rules
-(``own_export``).
+athina's own text export with metadata is read as it was written, without
+these rules (``own_export``). One with a column of x for each curve is known by
+its names (``_x_columns``): "Fe: Energy (eV)", "Fe (counts)", "Co: Energy (eV)"…
 
 Nothing is guessed beyond the file: units no line gives stay empty, and the
 values are as written, in the file's order.
@@ -66,7 +67,7 @@ _SLASH_UNITS = {unit.casefold() for unit in (
 _DECIMAL_COMMA = re.compile(r"^[+-]?\d*,\d+(?:[eEdD][+-]?\d+)?$")
 # The sign that tells two columns apart (µ+ and µ−, I (+) and I (-)), in words.
 _SIGNS = {**dict.fromkeys(PLUS_SIGNS, "plus"), **dict.fromkeys(MINUS_SIGNS, "minus")}
-_BRACKET_UNITS = re.compile(r"^(?P<name>.*?)\s*[\(\[](?P<units>[^\)\]]*)[\)\]]\s*$")
+_BRACKET_UNITS = re.compile(r"^(?P<name>.*?)\s*[\(\[](?P<units>[^()\[\]]*)[\)\]]\s*$")
 _SLASH = re.compile(r"^(?P<name>.*?)\s*/\s*(?P<units>[^/\s]+)\s*$")
 
 
@@ -97,6 +98,9 @@ class TextSpectra:
     # no number, or missing, or such a line cut them off.
     left_out: list[int] = field(default_factory=list)
     quotes_said: list[str] = field(default_factory=list)  # by whole_records
+    # Of a file with a column of x for each curve: that of each of ``columns``,
+    # as (name, units, values); ``x`` is the first one's. Else empty.
+    own_x: list[tuple[str, str, np.ndarray]] = field(default_factory=list)
 
 
 def _is_comment(line: str) -> bool:
@@ -199,8 +203,9 @@ def _fields(line: str, separator: str | None) -> list[str]:
         # (A line break in a row is one within quotes: "1⏎2" is no two columns.)
         return re.split(r"[^\S\n]+", line.strip()) if "\n" in line else line.split()
     pieces = [piece.strip() for piece in line.split(separator)]
-    if '"' in line and any(piece.count('"') % 2 for piece in pieces):
-        # In quotes it parts no columns: "1,600.5" or "TEY, normalised".
+    if '"' in line and any(piece.count('"') % 2 or '""' in piece[1:-1] for piece in pieces):
+        # In quotes it parts no columns: "1,600.5" or "TEY, normalised"; and
+        # a quote is written twice: "5"" wafer".
         try:
             [pieces] = csv.reader([line], delimiter=separator, skipinitialspace=True)
         except (csv.Error, ValueError):  # quotes, but not as in a CSV file
@@ -497,7 +502,44 @@ def _split_name(text: str) -> tuple[str, str]:
     match = _SLASH.match(text)
     if match and match.group("name").strip() and match.group("units").casefold() in _SLASH_UNITS:
         return match.group("name").strip(), match.group("units")
+    if text.endswith("))"):  # I (counts/(s A))
+        depth = 0
+        for place in range(len(text) - 1, 0, -1):
+            depth += (text[place] == ")") - (text[place] == "(")
+            if depth == 0:
+                name = text[:place].strip()
+                return (name, text[place + 1:-1].strip()) if name else (text, "")
     return text, ""
+
+
+def title_of(name: str, units: str) -> str:
+    """The text above a column from which :func:`read_text_spectra` has this
+    name and these units: ``name (units)``. Without units it is the name, but
+    "Fe (20 min) ()" and "300 ()", which it would take for a unit and for a
+    number."""
+    if not units and _number(name, False) is None and _split_name(name) == (name, ""):
+        return name
+    return f"{name} ({units})"
+
+
+def _x_columns(names: list[str]) -> list[tuple[int, str, list[int]]]:
+    """Of a file with a column of x for each curve, as text_export writes it:
+    the place and the name of each x, and the places of the curves over it (two
+    of complex values). [] of other files. The title of an x begins with the
+    name of its curve and a colon. (With a space alone "TEY raw, TEY" of
+    another program was such a pair, and TEY stood over the values of TEY raw.)"""
+    found, place = [], 0
+    while place < len(names) - 1:
+        curve, count = names[place + 1], 1
+        if curve.endswith(".real") and names[place + 2:place + 3] == [f"{curve.removesuffix('.real')}.imag"]:
+            curve, count = curve.removesuffix(".real"), 2
+        if place == 0 and _is_comment(curve):
+            curve = curve.lstrip("#%!/").strip()  # (as the line of names begins with it, it is without)
+        if not names[place].startswith(f"{curve}: "):
+            return []
+        found.append((place, names[place].removeprefix(f"{curve}: "), list(range(place + 1, place + 1 + count))))
+        place += 1 + count
+    return found if len(found) > 1 and place == len(names) else []
 
 
 def _column_names(line: str, separator: str | None, width: int, first: int, end: int) -> list[str] | None:
@@ -753,12 +795,14 @@ def _own_names(line: str, count: int, x: tuple[str, str], units: str) -> list[tu
     numbers and the units that its header gives. None: not as many names."""
     ending = f" ({units})" if units else ""
     label = f"{x[0]} ({x[1]})" if x[1] else x[0]
-    if line.startswith(f"{label}\t"):
+    for label, ending in ((label, ending), (x[0], "")):  # (or written without the units)
+        if not line.startswith(f"{label}\t"):
+            continue
         cells = line[len(label) + 1 :].split("\t")
         each, more = divmod(len(cells), count - 1)  # (a name may hold a tab)
         if each and not more:  # (each is 0 where a column of two was taken out)
             labels = ["\t".join(cells[at : at + each]) for at in range(0, len(cells), each)]
-            if all(one.endswith(ending) for one in labels):
+            if all(one.endswith(ending) for one in labels) and (ending or not (units and any(_split_name(one)[1] for one in labels))):
                 return [x, *((one.removesuffix(ending), units) for one in labels)]
     cells = line.split("\t")  # names changed by hand
     return [_split_name(cell) for cell in cells] if len(cells) == count else None
@@ -784,8 +828,11 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     # Without the columns that hold no value: a last one, of a separator at
     # the end of every line, and first ones, of a sheet whose column A is
     # empty. (Such a first one was taken for x: no spectrum.)
+    # (One of "nan" has no empty cells: it is a curve without values.)
     filled = np.flatnonzero(~np.isnan(table).all(axis=0))
-    first, end = int(filled[0]), int(filled[-1]) + 1
+    first, end = int(filled[0]), table.shape[1]
+    while end > filled[-1] + 1 and not any(_unquoted(_cells_read[line][end - 1]) for line in block.lines):
+        end -= 1
     header = [line.rstrip() for line in lines[: block.start] if line.strip()]
     count = end - first
     names = None
@@ -794,6 +841,8 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     if above:
         names = _column_names(above[-1], separator, table.shape[1], first, end)
     table = table[:, first:end]
+    written = [_cells_read[line][first:end] for line in block.lines]
+    own_x = []
     if count == 1:
         # Over the point numbers a row without a value is a point, too.
         of_rows = dict(zip(block.lines, table[:, 0]))
@@ -818,10 +867,18 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
             labels = [(f"y{index}", "") for index in range(1, count)]
         x = table[:, 0]
         columns = [
-            (name, units, table[:, index + 1])
-            for index, (name, units) in enumerate(labels)
+            (name, units, _exact([row[index] for row in written], table[:, index]))
+            for index, (name, units) in enumerate(labels, 1)
         ]
         x_is_index = False
+        if over := _x_columns([name for name, _units in split or ()]):
+            columns = []
+            for at, label, curves in over:
+                points = np.flatnonzero(np.isfinite(table[:, at]))  # (the shorter ones end with empty cells)
+                for index in curves if points.size else ():
+                    own_x.append((label, split[at][1], table[points, at]))
+                    columns.append((*split[index], _exact([written[point][index] for point in points], table[points, index])))
+            x_name, x_units, x = own_x[0]
     # Rows without an x are no points of a spectrum.
     last = next(number for number in reversed(range(len(lines))) if lines[number].strip())
     first = _fields(plain_signs(lines[last]), separator)[0]
@@ -834,7 +891,7 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     if not keep.all():
         x = x[keep]
         columns = [(name, units, values[keep]) for name, units, values in columns]
-    if x.size < 2:
+    if x.size < 2 and not own_x:
         raise ValueError(f"{path.name} holds no spectrum: fewer than two points.")
     return TextSpectra(
         x=x,
@@ -850,6 +907,7 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         said=said,
         left_out=[number + 1 for number in left_out],
         quotes_said=records.said(block.start),
+        own_x=own_x,
     )
 
 
@@ -878,11 +936,14 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
     spectra = read_text_spectra(path)
     names = [name for name, _units, _values in spectra.columns]
     arrays = []
-    for (name, units, values), dataset_name in zip(spectra.columns, _dataset_names(path.stem, names)):
+    places = spectra.own_x or [(spectra.x_name, spectra.x_units, spectra.x)] * len(names)
+    for (name, units, values), (x_name, x_units, x), dataset_name in zip(
+        spectra.columns, places, _dataset_names(path.stem, names)
+    ):
         record = {
             "file": str(path.resolve()),
             "column": name,
-            "x_column": spectra.x_name,
+            "x_column": x_name,
             "columns": [spectra.x_name, *names] if not spectra.x_is_index else names,
             "separator": spectra.separator,
             "decimal_comma": bool(spectra.decimal_comma),
@@ -909,9 +970,9 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
                 dims=("x",),
                 coords={
                     "x": xr.DataArray(
-                        np.asarray(spectra.x, dtype=np.float64),
+                        np.asarray(x, dtype=np.float64),
                         dims=("x",),
-                        attrs={"long_name": spectra.x_name, "units": spectra.x_units},
+                        attrs={"long_name": x_name, "units": x_units},
                     )
                 },
                 attrs=attrs,

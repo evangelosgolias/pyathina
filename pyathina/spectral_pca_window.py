@@ -337,7 +337,7 @@ class SpectralPCAWindow(QMainWindow):
                 try:
                     table = _i0_table_with_commas(path, self.source.z_coords)
                 except ValueError:
-                    # Column names without "#" (athina's own Profile as TXT),
+                    # Column names without "#" (athina's own Export Profiles…),
                     # semicolons, decimal commas: read as the reference fit
                     # reads spectra.
                     table = np.column_stack(read_reference_file(path))

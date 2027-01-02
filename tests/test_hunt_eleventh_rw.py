@@ -84,18 +84,19 @@ class WithoutDataBrowserTests(MainWindowTestCase):
         self.assertTrue(self.window.isVisible())
 
     def test_the_saved_profile_in_front_is_exported(self) -> None:
-        # File > Export > Profile as Text was grey for every one of them.
+        # File > Export > Export Profiles… was grey for every one of them.
         self.front("image")
         curve = xr.DataArray(np.arange(9.0), dims=("x",), coords={"x": np.arange(9.0)}, name="curve")
         item = self.window.experiment.add_profile(curve, name="curve", kind="profile")
         self.window._refresh_browser()
         self.window.display_experiment_item(item.item_id)
         shown = self.window.saved_profile_windows[item.item_id]
-        self.assertIsNone(self.window._profile_export_item())
+        self.assertFalse(self.window._can_export_profiles())
         with patch.object(self.window, "_front_window", return_value=shown):
-            self.assertIs(self.window._profile_export_item(), item)
+            (exported,), _said = self.window._curves_of_graph(self.window._graph_to_export())
+            self.assertIs(exported.profile, item.profile)
             self.window._update_export_actions()
-            self.assertTrue(self.window.action_export_profile_txt.isEnabled())
+            self.assertTrue(self.window.action_export_profiles.isEnabled())
 
 
 if __name__ == "__main__":

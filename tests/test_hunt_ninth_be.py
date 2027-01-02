@@ -24,7 +24,6 @@ from pyathina.baseline import BaselineSubtractionWindow
 from pyathina import peak_fit as pf
 from pyathina.fit_maps import fit_maps
 from pyathina.models import ImageStack
-from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
 from pyathina.profile_operations import (
     FormulaDialog,
@@ -467,54 +466,6 @@ class EnergyAxisNameTests(MainWindowTestCase):
             with self.subTest(name=name):
                 self.window._profile_target_axis_labels = lambda _target, name=name: (name, "Counts")
                 self.assertEqual(self.window._is_xps_curve(Target()), kind in ("binding", "kinetic"))
-
-
-class ScalingTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
-    def dialog(self, columns: int) -> DatasetScalingDialog:
-        dialog = DatasetScalingDialog(ImageStack(np.zeros((1, 2, columns)), name="img"))
-        self.addCleanup(dispose, dialog)
-        return dialog
-
-    def test_an_axis_that_ends_at_zero(self) -> None:
-        # The last digit of the step the dialog wrote itself was against it.
-        for columns in (512, 1000, 1024, 2048):
-            for start, end in (("-50", "0"), ("-5", "0"), ("0", "-50"), ("0", "50"), ("-1e-7", "0")):
-                with self.subTest(columns=columns, start=start, end=end):
-                    dialog = self.dialog(columns)
-                    dialog._rows["x"]["start"].setText(start)
-                    dialog._rows["x"]["end"].setText(end)
-                    dialog._rows["y"]["units"].setText("µm")
-                    ranges, _labels, units = dialog.scaling()
-                    self.assertEqual(ranges["x"], (float(start), float(end)))
-                    self.assertEqual(units["y"], "µm")
-                    # Calculated from the step instead: the same axis.
-                    dialog._rows["x"]["calculated"].setCurrentIndex(1)
-                    np.testing.assert_allclose(
-                        dialog.scaling()[0]["x"], (float(start), float(end)), atol=1e-9 * 50
-                    )
-
-    def test_a_decimal_comma(self) -> None:
-        dialog = self.dialog(11)
-        row = dialog._rows["x"]
-        row["calculated"].setCurrentIndex(1)  # the end, from the step
-        row["step"].setText("0,05")
-        row["step"].editingFinished.emit()
-        self.assertEqual(row["end"].text(), "0.5")
-        self.assertEqual(dialog.scaling()[0]["x"], (0.0, 0.5))
-
-    def test_values_that_do_not_fit_together_are_refused(self) -> None:
-        for start, step, end in (("-50", "0.05", "0"), ("-50", "0.0488758554", "0.001"), ("0", "1", "1022")):
-            with self.subTest(start=start, step=step, end=end):
-                dialog = self.dialog(1024)
-                for key, text in (("start", start), ("step", step), ("end", end)):
-                    dialog._rows["x"][key].setText(text)
-                # (The dialog calculates one of the three before it looks.)
-                with patch.object(dialog, "_update_axis_calculated"), self.assertRaises(ValueError):
-                    dialog.scaling()
 
 
 class ExpressionTests(unittest.TestCase):

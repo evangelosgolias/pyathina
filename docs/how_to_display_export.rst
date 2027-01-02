@@ -46,7 +46,8 @@ appear under the toolbar while ``Hist`` is on):
 Save graph (the disk icon before the ``Active`` badge)
    Keep the window as it is under a name: color table, zoom and pan,
    display range, layer, drawing, size and place. **Graph > Saved Graphs**
-   opens it again as it was (:ref:`saved-graphs`).
+   opens it again as it was (:ref:`saved-graphs`). The window of a saved
+   profile has the button too, for its graph with all curves.
 
 A new image window opens with square pixels and fitted to its image (when X
 and Y have the same units and the image is at most 5 times longer than it is
@@ -224,8 +225,56 @@ processing:
   they were;
 * complex datasets export the part their window shows (magnitude, real or
   imaginary part, or phase), which the metadata records; experiment files
-  keep the complex values, and **Profile as TXT…** writes a complex curve's
+  keep the complex values, and **Export Profiles…** writes a complex curve's
   real and imaginary parts as two columns.
+
+.. _export-profiles:
+
+Export profiles: 1D data as text
+--------------------------------
+
+**File > Export > Export Profiles…** writes saved profiles, spectra and other 1D
+datasets as text, one or several at a time. It starts with the 1D datasets selected in
+the Data Browser; with none selected, with the curves of the graph in front. **Export
+Profiles…** is also in the right-click menu of the Data Browser, and in that of a graph,
+where it takes the curves of that graph.
+
+1. Tick the datasets to write, and drag them into the order you want. From the Data
+   Browser they have their own names, from a graph those of its legend, in its order (``Fe_{2}O_{3}``
+   becomes ``Fe2O3``). A second dataset of the same name gets a number: ``Fe_2``.
+2. Choose how they are written:
+
+   * **One file, one x column for all**: x, and a column for each dataset. All need the
+     same x values, up to the rounding of a text file or of single precision, in the same
+     unit. athina names the first dataset that has others and writes nothing: it never
+     interpolates.
+   * **One file, x and y for each dataset**: the x columns are called after their dataset,
+     ``Fe_clean: Energy (eV)``. Shorter datasets end with empty cells.
+   * **A file for each dataset, with its own name**. Signs that a file name cannot have,
+     such as ``/``, become ``_``, and names that are alike on a Mac and on Windows
+     (``Fe`` and ``FE``) get a number. The line at the bottom says so.
+
+3. **CSV (comma) in place of TXT (tab)**, **Names in the first line**, **Units with the
+   names** and **Metadata, in lines with # above** change what is in the file. The preview
+   shows its first lines.
+4. Type the **File name**, choose the folder with **Change…**, and press **Export**.
+
+* All digits are written: read back, the numbers are the same. A column such as 978 and
+  1.125 gets a zero more, ``1.1250``, as nothing else would say that it is not 1125.
+* The **values are those of the datasets**, in their own units, whatever a graph draws of
+  them. A profile that you draw on an image is a dataset after **Save**; until then it is
+  left out, as is the curve of **Compare**, and the window says so.
+* Of **complex** values the real and imaginary parts are two columns, ``wave.real`` and
+  ``wave.imag``. A missing value is ``nan``, infinity ``inf``.
+* The names and units come back when athina loads the file (:doc:`file_formats`). For this
+  a name without units that ends with a bracket, and one that is a number, has an empty
+  bracket behind it: ``Fe (20 min) ()``, ``300 ()``. Keep the names in files with x and y
+  for each dataset: without them nobody can tell which columns are x.
+* athina asks once before it replaces files. Either all files are written or none, and never
+  one that data of the experiment were loaded from.
+
+In the console and in macros, ``Export(w, "Fe.txt")`` writes one spectrum with its metadata,
+``Export(w, "Fe.csv")`` with its name and units alone.
 
 RGB and grayscale conversion
 ----------------------------

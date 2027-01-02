@@ -122,10 +122,10 @@ class ProfileMeasurementTests(unittest.TestCase):
         self.assertAlmostEqual(second_after[0] - second_before[0], 0.5)
         self.assertAlmostEqual(first_after[1] - first_before[1], 0.25)
         self.assertAlmostEqual(second_after[1] - second_before[1], 0.25)
-        raw_distance = window.distance_measurement_values()["raw_distance"]
+        raw_distance = window.measurement_values()["raw_distance"]
         window.set_measurement_scale(2.0 * raw_distance)
         self.assertAlmostEqual(
-            window.distance_measurement_values()["scaled_distance"],
+            window.measurement_values()["scaled_distance"],
             2.0 * raw_distance,
         )
         window.stop_distance_measurement()
@@ -144,19 +144,19 @@ class ProfileMeasurementTests(unittest.TestCase):
         first, second = window._distance_measurement.targets
         first.setPos(1.0, 89.0)
         second.setPos(4.0, 91.5)
-        values = window.distance_measurement_values()
+        values = window.measurement_values()
         self.assertTrue(np.isnan(values["raw_distance"]))
         self.assertEqual((values["raw_dx"], values["raw_dy"]), (3.0, 2.5))
         with self.assertRaisesRegex(ValueError, "different units"):
             window.set_measurement_scale(1.0)
         second.setPos(4.0, 89.0)  # level: along the distance
-        self.assertEqual(window.distance_measurement_values()["raw_distance"], 3.0)
+        self.assertEqual(window.measurement_values()["raw_distance"], 3.0)
         # Moved with Shift, both go along and the line stays level: it had
         # no distance after half of such moves.
         with patch.object(QApplication, "keyboardModifiers", return_value=Qt.KeyboardModifier.ShiftModifier):
             for point in ((1.3, 87.1), (0.7, 90.9), (1.2, 86.7), (0.9, 91.1), (1.1, 88.3), (0.6, 89.9)):
                 first.setPos(*point)
-                values = window.distance_measurement_values()
+                values = window.measurement_values()
                 self.assertEqual(values["raw_dy"], 0.0)
                 self.assertAlmostEqual(values["raw_distance"], 3.0)
 

@@ -51,7 +51,9 @@ Good to know
 * **Average** averages that many neighbouring slices around each cut, against
   noise. At an end of the data there are fewer. The average is that of
   **Average Stack**: of angles the circular mean, and empty where one of the
-  slices is empty.
+  slices is empty. Wider than one, it shows as a colored band around each line:
+  the band in the cut's color covers the slices that are averaged in the view
+  with that frame.
 * Every new slice gets its own contrast, as the image window was set: **Auto** or
   **µ±3σ** (under **Hist**). Levels that you move in a histogram stay, until you
   press one of the two. **Same contrast in all** gives the three views the same
@@ -93,7 +95,8 @@ Curves through the stack, read off the views as you move the cuts.
    (here kx), and the mark shows where the vertical line crosses.
 3. **Along the vertical line**, at the view's outer side, turned on its side
    (here the energy curve). It shares the view's vertical axis.
-4. **Draw path** and **Draw area**: drag in any view to draw a line or an area.
+4. **Draw line**, **Draw path** and **Draw area**: draw in any view. **Line
+   width**, beside them, is for the profiles; the views have **Average**.
 5. **Along the line**, at the view's cut.
 6. **The plane**: the line through every slice of the view's cut axis.
 
@@ -111,11 +114,13 @@ Steps
 ~~~~~
 
 1. Click a view's dot, or press **Profiles**.
-2. For a line or an area, press **Draw path** or **Draw area** and drag in a
-   view. Drag its ends, its edges or itself to move it. **Esc** leaves drawing;
-   **⌫** or the trash button of the column removes what is drawn.
+2. For a straight line or an area, press **Draw line** or **Draw area** and drag
+   in a view. Drag the ends of a line or path, or the edges of an area or the
+   area itself, to move it. The ends of a line and the middle of an area stay
+   on the picture.
 3. For a path of several segments (M–Γ–K–M), press **Draw path** and click its
-   points one after the other; double-click the last, or press **Return**. Its
+   points one after the other; double-click the last, or press **Return**. **⌫**
+   takes the last point back, and a drag does nothing. The
    profile and plane run along the whole path, with a mark at each point. Type
    names for the points above the graphs, with spaces between them
    (:doc:`../how_to_band_maps`). A point added on a segment afterwards is named
@@ -124,14 +129,25 @@ Steps
    column to move its cut.
 5. Choose a profile under **Save**.
 
+While you draw, the line below the views says what to do. There is one line or
+path, and one area: a new one replaces the one before. To remove what is drawn:
+
+* press its button, and press it again without drawing (**Esc** instead leaves
+  drawing and keeps it);
+* or press **⌫**, or the trash button of the column.
+
+What is drawn shows while the **Profiles** column shows. Without the column it
+is hidden, not removed.
+
 Good to know
 ~~~~~~~~~~~~
 
 * **Line width** sets how many slices across each line are averaged: across
   the two lines of a view, across the crossing curves (of each other axis) and
-  across a drawn line. Wider than one, it shows on the lines as a band: in
-  the cut's color around each cut line that a profile uses, and along a drawn
-  line. A docked profile also averages the slices that its view
+  across a drawn line. Wider than one, it shows along a drawn line as a band,
+  and around each cut line that a profile uses as two dashed lines in the cut's
+  color. (The filled band there is **Average**.) The crossing curves take Line
+  width only, not Average. A docked profile also averages the slices that its view
   averages (**Average**), so it is what the view shows along its line; so is the
   profile along a drawn line.
 * The averages of the docked and the crossing curves are those of

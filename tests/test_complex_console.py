@@ -536,7 +536,7 @@ class ComplexViewCommandTests(_Console):
             [("cw", "curve", "phase"), (None, "curve", "magnitude"),
              ("cw", "curve", "real_imaginary"), (None, "curve", "real")],
         )
-        self.assertIn("cmplxMode only", self.run_lines("ModifyGraph lsize=2"))
+        self.assertIn("cmplxMode and noLabel only", self.run_lines("ModifyGraph lsize=2"))
         self.assertIn("cmplxMode is 0", self.run_lines("ModifyGraph cmplxMode=5"))
         self.assertIn("not a curve", self.run_lines("ModifyGraph cmplxMode(img)=1"))
         self.count = 0

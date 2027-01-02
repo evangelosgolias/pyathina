@@ -16,21 +16,21 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF
-from PyQt6.QtWidgets import QDialog, QMessageBox
+from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata, mark_has_place
+from pyathina.analysis import ANALYSIS_ANNOTATION_COLORS, ANALYSIS_METADATA_KEY, get_analysis_metadata, mark_has_place
 from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, bends, saved_records
 from pyathina.measurement_marks import now_utc
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.qt_cleanup import dispose
 
 RECTANGLE = {"type": "rectangular_roi", "physical": [2.0, 3.0, 5.0, 4.0]}
@@ -128,6 +128,43 @@ class ProfileMarkTests(MainWindowTestCase):
     def open_saved(self, item):
         self.window.display_experiment_item(item.item_id)
         return self.window.saved_profile_windows[item.item_id]
+
+    # ----------------------------------------------------------- colors
+    def test_the_colors_count_for_each_image(self) -> None:
+        first, second, third = (self.save_profile(LINE, f"src_{name}") for name in "abc")
+        expected = list(ANALYSIS_ANNOTATION_COLORS)
+        self.assertEqual([self.color(one) for one in (first, second, third)], expected[:3])
+        # The first of another image: the same color as any first one; a
+        # plane profile and one saved without its mark count, too.
+        src, self.source_id = self.source_id, self.window.add_stack_to_experiment(
+            ImageStack(np.random.default_rng(2).random((3, 12, 14)), name="other")
+        )
+        self.assertEqual(self.color(self.save_profile(RECTANGLE, "other_a", show=False)), expected[0])
+        display = self.window.display_experiment_item(self.source_id)
+        self.window._set_active_window(self.source_id, display)
+        display.viewer._set_line_roi_points(QPointF(2.0, 3.0), QPointF(10.0, 3.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        self.window.save_plane_profile()
+        [plane] = [one for one in self.window.experiment.items() if one.kind == "plane profile"]
+        self.assertEqual(self.color(plane), expected[1])
+        self.window.plot_line_profile(source_display=display)
+        self.window.save_line_profile()
+        [line] = [one for one in self.window.experiment.items() if one.kind == "line profile"]
+        self.assertEqual(self.color(line), expected[2])
+        # A removed one frees its color; the others keep theirs.
+        self.source_id = src
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.remove_experiment_items([second.item_id])
+        self.assertIsNone(self.window.experiment.get(second.item_id))
+        again = self.save_profile(LINE, "src_d")
+        self.assertEqual([self.color(one) for one in (first, again, third)], expected[:3])
+        # So does one that got another color; that one is not taken again.
+        layer = self.display.viewer.drawing_layer
+        layer.select([f"{PROFILE_KIND}-{first.item_id}"])
+        layer.apply_style({"line_color": expected[3].upper()})
+        later = [self.color(self.save_profile(LINE, f"src_{name}")) for name in "efghijkl"]
+        self.assertEqual(later, [expected[0], *expected[4:], expected[0]])
 
     # ------------------------------------------------------------ today
     def test_a_saved_z_profile_marks_its_region(self) -> None:
@@ -305,15 +342,12 @@ class ProfileMarkTests(MainWindowTestCase):
 
     def test_set_scaling_keeps_the_marks_on_their_pixels(self) -> None:
         box, line = self.save_profile(RECTANGLE), self.save_profile(XPS_LINE, "src_line")
-        dialog = MagicMock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.scaling.return_value = (  # 0.1 µm per pixel
+        scaling = (  # 0.1 µm per pixel
             {"x": (0.0, 1.3), "y": (0.0, 1.1), "z": (0.0, 2.0)},
             {"x": "", "y": "", "z": ""},
             {"x": "um", "y": "um", "z": ""},
         )
-        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-            self.window.set_item_scaling(self.source_id)
+        give_scaling(self.window, self.source_id, scaling)
         geometry = get_analysis_metadata(self.window.experiment.get(box.item_id))["geometry"]
         np.testing.assert_allclose(geometry["physical"], [0.2, 0.3, 0.5, 0.4])
         geometry = get_analysis_metadata(self.window.experiment.get(line.item_id))["geometry"]
@@ -353,13 +387,10 @@ class ProfileMarkTests(MainWindowTestCase):
                 if mark.kind == PROFILE_KIND and mark.isVisible()
             }
             self.assertEqual(shown(), set(places))
-            dialog = MagicMock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
+            scaling = (
                 {"x": (0.0, 13.0), "y": None, "z": None}, dict.fromkeys("xyz", ""), dict.fromkeys("xyz", "")
             )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                self.window.set_item_scaling(self.source_id)
+            give_scaling(self.window, self.source_id, scaling)
             self.assertEqual(shown(), {item.item_id for item in straight})
             self.assertIn(
                 "its steps changed unevenly, so the marks of 3 saved profiles went off the image",
@@ -389,13 +420,10 @@ class ProfileMarkTests(MainWindowTestCase):
             self.window.display_experiment_item(self.source_id)
             self.window._create_backup(self.source_id)
             before = self.save_profile({"type": "ellipse", "bounds": [1.0, 1.0, 24.0, 9.0]}, "before")
-            dialog = MagicMock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
+            scaling = (
                 {"x": (0.0, 13.0), "y": None, "z": None}, dict.fromkeys("xyz", ""), dict.fromkeys("xyz", "")
             )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                self.window.set_item_scaling(self.source_id)
+            give_scaling(self.window, self.source_id, scaling)
             step = attrs()["pyathina_image_operations"][-1]
             deadline = time.monotonic() + 5.0  # (a clock of 16 ms)
             while now_utc() <= step["created_utc"] and time.monotonic() < deadline:

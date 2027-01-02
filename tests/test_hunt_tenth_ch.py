@@ -50,6 +50,7 @@ from pyathina.macros import Argument, Macro, Outcome
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.profileviewer import SavedProfileWindow
+from pyathina.text_export import Curve
 from pyathina.ui_features import UserCommand
 from pyathina.waves_dialogs import RedimensionDialog
 from tests.main_window_case import MainWindowTestCase
@@ -272,7 +273,7 @@ class DefaultButtonTests(MainWindowTestCase):
     Experiment "Tick all" (2026-12-22)."""
 
     # Dialogs whose fields are live or where Return is the field's: none.
-    NO_DEFAULT = {"ArrowMapDialog", "MarkdownGuide", "MetadataDialog", "PatternGuide", "SaveProgressDialog"}
+    NO_DEFAULT = {"ArrowMapDialog", "MarkdownGuide", "MeasurementPanel", "MetadataDialog", "PatternGuide", "SaveProgressDialog"}
     # They change or remove what is there: Return leaves it.
     CANCEL = {"LateralSizeDialog", "RemoveUserDataDialog"}
 
@@ -316,6 +317,7 @@ class DefaultButtonTests(MainWindowTestCase):
             ),
             "DatasetImageExportDialog": ((Path("s"),), {"stack_size": 12}),
             "ExportFigureDialog": ((Path("s"),), {"title": "Figure 1", "size_mm": (86.0, 80.0)}),
+            "ExportProfilesDialog": (([Curve("s", profile)],), {"folder": Path("s")}),
             "JournalDialog": ((JOURNALS[0], 86.0), {}),
             "FigureNameDialog": (("Figure 1", []), {}),
             "ExportGraphicsDialog": ((Path("s"),), {
@@ -341,7 +343,7 @@ class DefaultButtonTests(MainWindowTestCase):
             "RepeatProcessingDialog": (([("a", "s", [])], [("b", "s2")]), {}),
             "SaveGraphDialog": (((), "s"), {}),
             "RegionStatisticsDialog": (("mean 1",), {}),
-            "MeasurementReportWindow": ((), {}),
+            "MeasurementPanel": ((), {}),
             "CommandPaletteDialog": ((commands, set(), []), {}),
             "MacroDialog": (
                 (Macro("f", 1, "What it does.", "f(n=1)", "def f(n=1): pass\n"), [Argument("n", "whole", 1)], window._macro_context()),
@@ -363,7 +365,7 @@ class DefaultButtonTests(MainWindowTestCase):
             "UpdateWindow": ((), {}),
             "WindowTitleDialog": ((shown,), {}),
             "ZProfileScaleDialog": ((), {"point_count": 9, "start": 0.0, "step": 1.0, "end": 8.0}),
-            "DatasetScalingDialog": ((profile,), {}),
+            "ChangeScalingDialog": ((*waves, [], lambda _scalings: ""), {}),
             **dict.fromkeys(
                 (
                     "MakeWavesDialog", "DuplicateWavesDialog", "ConcatenateDialog", "SplitWaveDialog",
@@ -379,7 +381,7 @@ class DefaultButtonTests(MainWindowTestCase):
     DOES_IT = (
         "OK", "Save", "Apply", "Do It", "Shift", "Convert", "Fit all", "Make maps", "Extract", "Combine",
         "Remove", "Run", "Proceed", "Repeat on", "Save note", "Copy", "Close", "Add to My Macros",
-        "Send E-mail", "Import",
+        "Send E-mail", "Import", "Export",
     )
 
     def _check_every_dialog(self, order: QDialogButtonBox.ButtonLayout) -> None:

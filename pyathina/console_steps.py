@@ -949,10 +949,15 @@ def commands(console) -> list[Callable]:
             sources={"w1": operand(w1), "w2": operand(second)},
         )
 
-    def Scale(wave, units=None, labels=None, **ranges):
-        """Scale(w, z=(635, 660), units={"z": "eV"}): the values of the axes, from the first to the last layer (z), row (y) or column (x), as Set Dataset Scaling sets them.
+    def of_values(stack: ImageStack, wave, units: str) -> "Wave":
+        """``stack`` with this unit of its values."""
+        stack.data_array.attrs["units"] = units
+        return with_step(stack, wave, "set_value_units", "set_value_units", units=units)
 
-        labels: the names of the axes, {"z": "Photon energy"}."""
+    def Scale(wave, units=None, labels=None, **ranges):
+        """Scale(w, z=(635, 660), units={"z": "eV"}): the values of the axes, from the first to the last layer (z), row (y) or column (x), as Change Scaling sets them.
+
+        labels: the names of the axes, {"z": "Photon energy"}. units={"d": "counts"}: the unit of the values, as in SetScale d."""
         an_image(wave, "Scale")
         stack = console._stack_of(wave)
         wrong = [name for name in ranges if name not in stack.axes]
@@ -964,6 +969,12 @@ def commands(console) -> list[Callable]:
                 raise ValueError(f"Scale: {axis} needs two numbers, that of its first and of its last pixel or layer.")
             spans[axis] = tuple(float(value) for value in span)
         texts = {}
+        value_units = None
+        if isinstance(units, dict) and "d" in units:
+            units = dict(units)
+            value_units = str(units.pop("d"))
+            if not (units or labels or spans):
+                return of_values(stack, wave, value_units)
         for what, given in (("units", units), ("labels", labels)):
             if given is not None and (not isinstance(given, dict) or set(given) - set(stack.axes)):
                 raise ValueError(f'Scale: {what} are given by axis, {{"z": "eV"}}.')
@@ -971,10 +982,11 @@ def commands(console) -> list[Callable]:
         result = stack.with_linear_axis_ranges(
             **{f"{axis}_range": span for axis, span in spans.items()}, axis_labels=texts["labels"], axis_units=texts["units"],
         )
-        return with_step(
+        scaled = with_step(
             result, wave, "set_dataset_scaling", "with_linear_axis_ranges", axis_ranges=spans, axis_labels=texts["labels"],
             axis_units=texts["units"], reversed_axes=reversed_axes(stack, result),
         )
+        return scaled if value_units is None else of_values(console._stack_of(scaled), scaled, value_units)
 
     def Spectrum(wave, x=None, y=None, width=None, height=None, statistic="mean"):
         """Spectrum(w, x, y, width, height): the mean of a rectangle (pixels) in every layer, a curve along z; Spectrum(w): of the whole image.
@@ -1182,7 +1194,7 @@ def commands(console) -> list[Callable]:
             return console._wave_for(console._add(data, called, wave))
 
     def Export(wave, file, overwrite=False):
-        """Export(w, file): w as a file. A stack or image as .tif (its values) or as a picture (.png, .pdf …), a spectrum as .txt. In a folder it gets its own name.
+        """Export(w, file): w as a file. A stack or image as .tif (its values) or as a picture (.png, .pdf …), a spectrum as .txt or .csv. In a folder it gets its own name.
 
         overwrite: write over a file that is there."""
         path = exported(wave, file, overwrite)
@@ -1214,8 +1226,8 @@ def commands(console) -> list[Callable]:
         elif data.ndim > 1:
             data = session._as_stack(data, name=name)
         if not isinstance(data, ImageStack):
-            if suffix != ".txt":
-                raise ValueError("A spectrum is exported as text: give the file a name ending in .txt.")
+            if suffix not in (".txt", ".csv"):
+                raise ValueError("A spectrum is exported as text: give the file a name ending in .txt or .csv.")
             if not data.coords:
                 data = data.assign_coords({data.dims[0]: np.arange(data.size, dtype=np.float64)})
             export_profile_item_txt(_unstored(name, profile=data), path)

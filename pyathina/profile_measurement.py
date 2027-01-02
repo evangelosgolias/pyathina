@@ -228,6 +228,15 @@ class TwoTargetDistanceMeasurement:
             for target in self.targets
         ]
 
+    def move(self, index: int, x: float, y: float) -> None:
+        """A cursor to a typed place, alone."""
+        self._syncing = True
+        try:
+            self.targets[index].setPos(x, y)
+        finally:
+            self._syncing = False
+        self._changed()
+
     def _changed(self, moved_index: int | None = None) -> None:
         if not self.targets[0].isVisible():
             return

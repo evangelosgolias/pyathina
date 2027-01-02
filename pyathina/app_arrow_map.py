@@ -705,13 +705,14 @@ class ArrowMapMixin:
         )
 
     def _arrow_map_arrows(self, window, settings: ArrowMapSettings, blocks):
-        view = window.viewer.plot.vb
+        # (As athina draws the image: a reversed one shows its arrows in a mirror.)
+        leftwards, downwards = window.viewer.look.usually_turned
         return arrows_of(
             blocks,
             settings,
             pixel=pixel_size(window.stack.x_coords, window.stack.y_coords),
-            y_down=bool(view.yInverted()),
-            x_right=not bool(view.xInverted()),
+            y_down=downwards,
+            x_right=not leftwards,
             as_map=self._directions_shown(settings),
         )
 

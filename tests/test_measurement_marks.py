@@ -16,9 +16,9 @@ use_isolated_settings()
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QPointF
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication
 
 from pyathina.info_cursor import info_cursor_for
 from pyathina.drawing import (
@@ -39,7 +39,7 @@ from pyathina.measurement_marks import (
     split_records,
 )
 from pyathina.models import ImageStack
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling, measured
 from tests.qt_cleanup import dispose
 
 
@@ -389,21 +389,20 @@ class MarkWindowTests(MainWindowTestCase):
         self.display.set_measurement_scale(2.5)
         self.display.save_measurement_mark("distance")
         for end, plain in ((5.0, 2.5), (20.0, 10.0)):
-            dialog = MagicMock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
+            scaling = (
                 {"x": (0.0, end), "y": (0.0, end), "z": (0.0, 1.0)}, dict.fromkeys("xyz", ""), {"x": "um", "y": "um", "z": ""},
             )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                self.window.set_item_scaling(self.item_id)
+            give_scaling(self.window, self.item_id, scaling)
             raw, calibrated = self.attrs()[MEASUREMENT_METADATA_KEY]
             self.assertAlmostEqual(raw["values"]["scaled_distance"], plain)
             self.assertAlmostEqual(calibrated["values"]["scaled_distance"], 2.5)
             self.assertEqual(calibrated["label"], "D = 2.5")  # (in no unit that is known)
             self.assertAlmostEqual(self.display.measurement_values()["scaled_distance"], 2.5)
-        # Set to what the axes give: that takes the calibration off.
+        # Set to what the axes give, it is a scale all the same, until Remove scale.
         self.display.set_measurement_scale(10.0)
-        self.assertNotEqual(self.display.save_measurement_mark("distance")["label"], "D = 10")
+        self.assertEqual(self.display.save_measurement_mark("distance")["label"], "D = 10")
+        self.display.remove_measurement_scale()
+        self.assertEqual(self.display.save_measurement_mark("distance")["label"], "D = 10 um")
 
     def test_a_mark_of_an_older_file_is_calibrated_by_its_factor(self) -> None:
         for factor, calibrated in ((1.0, False), (2.0, True)):
@@ -411,8 +410,7 @@ class MarkWindowTests(MainWindowTestCase):
             self.assertIs(mark_to_drawing(old)["calibrated"], calibrated)
 
     def test_set_scale_takes_a_distance_of_nanometres_in_metres(self) -> None:
-        # Its field had 8 decimals: 5 nm on axes in m came up as 1e-8, and
-        # could not be typed (2026-12-13).
+        # Its field had 8 decimals: 5 nm on axes in m could not be typed (2026-12-13).
         stack = ImageStack(np.zeros((1, 11, 11)), name="metres").with_linear_axis_ranges(
             x_range=(0.0, 1e-8), y_range=(0.0, 1e-8), axis_units={"x": "m", "y": "m"}
         )
@@ -424,16 +422,8 @@ class MarkWindowTests(MainWindowTestCase):
         first, second, _corner = display.viewer.measurement_targets
         first.setPos(1e-9, 1e-9)
         second.setPos(4e-9, 5e-9)  # 5 nm apart
-        asked = []
-
-        def ask(_parent, _title, _label, value, low, high, decimals):
-            asked.append((value, decimals))
-            return round(6.25e-9, decimals), True  # typed, as the field keeps it
-
-        with patch("PyQt6.QtWidgets.QInputDialog.getDouble", side_effect=ask):
-            self.window.set_active_measurement_scale()
-        value, decimals = asked[0]
-        self.assertAlmostEqual(round(value, decimals) / 5e-9, 1.0, places=4)
+        display.measurement_panel.edit_scale.setText("6.25e-9")
+        display.measurement_panel.btn_set_scale.click()
         values = display.measurement_values()
         self.assertAlmostEqual(values["raw_distance"] / 5e-9, 1.0)
         self.assertAlmostEqual(values["scaled_distance"] / 6.25e-9, 1.0, places=4)
@@ -452,40 +442,32 @@ class MarkWindowTests(MainWindowTestCase):
         _item, display = self.image_with_units("µm", "nm", 10000.0)
         for target, point in zip(display.viewer.measurement_targets, ((1.0, 2000.0), (4.0, 6000.0))):
             target.setPos(*point)
-        report = display.measurement_report.lbl_values.text().splitlines()
-        self.assertEqual(report[1:4], ["  distance = 5 µm", "  Δx = 3 µm", "  Δy = 4000 nm"])
-        self.assertEqual(report[5:8], ["  D distance = 5 µm", "  D horizontal = 3 µm", "  D vertical = 4 µm"])
+        self.assertEqual(
+            measured(display.measurement_panel), {"Pixels": ["5", "3", "4"], "Axes": ["5 µm", "3 µm", "4000 nm"]}
+        )
         self.assertEqual(display.measurement_label("distance"), "D = 5 µm")
         self.assertEqual(display.save_measurement_mark("distance")["label"], "D = 5 µm")
 
         _item, display = self.image_with_units("deg", "eV", 10.0)
         for target, point in zip(display.viewer.measurement_targets, ((1.0, 2.0), (4.0, 6.0))):
             target.setPos(*point)
-        report = display.measurement_report.lbl_values.text().splitlines()
-        self.assertEqual(report[1:4], ["  distance = undefined", "  Δx = 3 deg", "  Δy = 4 eV"])
+        self.assertEqual(measured(display.measurement_panel)["Axes"], ["undefined", "3 deg", "4 eV"])
         self.assertEqual(display.save_measurement_mark("distance")["label"], "Δx = 3 deg, Δy = 4 eV")
-        with (
-            patch("PyQt6.QtWidgets.QInputDialog.getDouble") as ask,
-            patch("pyathina.app_measurement.QMessageBox.warning") as said,
-        ):
-            self.window.set_active_measurement_scale()
-        ask.assert_not_called()
-        self.assertIn("different units", said.call_args.args[2])
+        display.measurement_panel.edit_scale.setText("7")
+        display.measurement_panel.btn_set_scale.click()
+        self.assertIn("different units", display.measurement_panel.lbl_message.text())
+        self.assertEqual(display.measurement_scale_kind(), "")
 
     def test_a_calibrated_distance_keeps_its_value_in_another_unit(self) -> None:
-        # Set Dataset Scaling of y from nm to µm: the same place, the same value.
+        # Change Scaling of y from nm to µm: the same place, the same value.
         item, display = self.image_with_units("µm", "nm", 10000.0)
         for target, point in zip(display.viewer.measurement_targets, ((1.0, 2000.0), (4.0, 6000.0))):
             target.setPos(*point)
         display.set_measurement_scale(50.0)
         self.assertEqual(display.save_measurement_mark("distance")["label"], "D = 50")
-        with patch("pyathina.app_scaling.run_dialog", return_value=True), patch(
-            "pyathina.app_scaling.DatasetScalingDialog"
-        ) as dialog:
-            dialog.return_value.scaling.return_value = (
-                {"x": (0.0, 10.0), "y": (0.0, 10.0), "z": None}, {}, {"x": "µm", "y": "µm"},
-            )
-            self.window.set_item_scaling(item.item_id)
+        give_scaling(
+            self.window, item.item_id, ({"x": (0.0, 10.0), "y": (0.0, 10.0), "z": None}, {}, {"x": "µm", "y": "µm"})
+        )
         self.assertAlmostEqual(display.measurement_values()["scaled_distance"], 50.0)
         [mark] = display.measurement_marks()
         np.testing.assert_allclose(mark["points"], [[1.0, 2.0], [4.0, 6.0]])
@@ -563,15 +545,12 @@ class MarkWindowTests(MainWindowTestCase):
         other_layer.add_record(
             mark_to_drawing({**calibrated, "id": "m2"}), select=False
         )
-        dialog = MagicMock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.scaling.return_value = (
+        scaling = (
             {"x": (0.0, 20.0), "y": (0.0, 20.0), "z": (0.0, 1.0)},
             {"x": "", "y": "", "z": ""},
             {"x": "nm", "y": "nm", "z": ""},
         )
-        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-            self.window.set_item_scaling(self.item_id)
+        give_scaling(self.window, self.item_id, scaling)
         mark, kept = self.attrs()[MEASUREMENT_METADATA_KEY]
         self.assertEqual(mark["points"], [[2.0, 4.0], [8.0, 12.0]])
         self.assertEqual(mark["label"], "D = 10 nm")

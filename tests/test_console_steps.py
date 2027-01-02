@@ -452,14 +452,19 @@ class OtherStepsTests(_Console, unittest.TestCase):
         self.line(f"Export(s, {str(txt)!r})")
         self.line(f"t = Load({str(txt)!r})")
         np.testing.assert_array_equal(self.data("t"), self.data("s"))
+        table = self.folder / "s.csv"  # with the names, without the metadata
+        self.line(f"Export(s, {str(table)!r})")
+        self.assertRegex(table.read_text(encoding="utf-8").splitlines()[0], r"^[^#\t]+,s\b")
+        self.line(f"c = Load({str(table)!r})")
+        np.testing.assert_array_equal(self.data("c"), self.data("s"))
         for call, said in (
             (f"Export(w, {str(self.folder / 'a.png')!r})", "A stack cannot be a PNG"),
-            (f"Export(s, {str(self.folder / 'a.tif')!r})", "ending in .txt"),
+            (f"Export(s, {str(self.folder / 'a.tif')!r})", "ending in .txt or .csv"),
             (f"Export(w, {str(self.folder / 'no' / 'a.tif')!r})", "There is no folder"),
             (f"Export(w, {str(self.folder / 'a.xyz')!r})", "not .xyz"),
         ):
             self.assertIn(said, self.line(call).splitlines()[-1], call)
-        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["s.txt", "w.tif"])
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["s.csv", "s.txt", "w.tif"])
 
     def test_4d_data_are_exported_whole(self) -> None:
         values = np.random.default_rng(3).uniform(size=(2, 3, 8, 9)).astype(np.float32)

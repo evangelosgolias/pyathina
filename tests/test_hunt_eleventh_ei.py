@@ -33,7 +33,7 @@ from pyathina.image_operations import (
     select_stack_layers,
 )
 from pyathina.models import ImageStack
-from pyathina.operation_dialogs import DatasetScalingDialog, ImageFilterDialog
+from pyathina.operation_dialogs import ImageFilterDialog
 from pyathina.scripting import PyAthinaSession
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.wave_console import WaveConsole
@@ -45,7 +45,7 @@ from pyathina.xmcd import (
 )
 from pyathina.xmld import fit_xmld_map
 from pyathina.xmld_angle import k2_meaning
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.qt_cleanup import dispose
 from tests.test_spectrum_sets import AppTestCase, fe_stack
 from tests.test_xmld_angle import _FitWindow
@@ -440,14 +440,10 @@ class InspectFitTests(FourDomains):
     the image was given a scale or turned since."""
 
     def set_scale(self, item_id: str) -> None:
-        """Set Dataset Scaling: 0.1 µm for a pixel."""
+        """Change Scaling: 0.1 µm for a pixel."""
         labels, units = {"x": "x", "y": "y", "z": ""}, {"x": "µm", "y": "µm", "z": "index"}
         ranges = {"x": (0.0, 2.3), "y": (0.0, 1.5), "z": None}
-        with (
-            patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted),
-            patch.object(DatasetScalingDialog, "scaling", return_value=(ranges, labels, units)),
-        ):
-            self.window.set_item_scaling(item_id)
+        give_scaling(self.window, item_id, (ranges, labels, units))
         self.app.processEvents()
 
     def inspect(self, item_id: str):

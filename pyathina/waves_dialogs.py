@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QAction, QFontDatabase, QGuiApplication
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -41,16 +41,33 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSpinBox,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from pyathina.dataset_scaling import (
+    AxisNow,
+    AxisTyped,
+    NUMBERS,
+    START_AND_END,
+    START_AND_STEP,
+    STEP_AND_END,
+    Scaling,
+    axes_now,
+    new_numbers,
+    number_text,
+    scaling_commands,
+    scaling_for,
+    value_attrs,
+)
 from pyathina.experiment import ExperimentItem
-from pyathina.formatting import composed
+from pyathina.formatting import composed, plain_number
 from pyathina.igor_runtime import SYMBOLS, _quote_name
 from pyathina.plain_text import html_text, plain_label
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.theme import set_button_role, set_label_role
 
 # Igor's number types, as the dialogs offer them: (text, flags).
@@ -161,6 +178,7 @@ class WaveList(QWidget):
         super().__init__(parent)
         self.context = context
         self.accept = accept or (lambda item: True)
+        self.only: list[str] | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
@@ -193,21 +211,48 @@ class WaveList(QWidget):
     def refresh(self, *_args) -> None:
         chosen = {item.item_id for item in self.items()}
         folder = self.cmb_folder.currentData()
+        # Datasets of several folders: those that were asked for.
+        only = self.only if self.only is not None else folder if isinstance(folder, list) else None
+        self.cmb_folder.setEnabled(self.only is None)
+        items = self.context.experiment.items(folder) if only is None else [
+            item for item in map(self.context.experiment.get, only) if item is not None
+        ]
+        apart = len({item.parent_id for item in items}) > 1
         text = composed(self.edit_filter.text()).strip().casefold()
         self.list.blockSignals(True)
         self.list.clear()
-        for item in self.context.experiment.items(folder):
+        for item in items:
             if item.kind == "backup" or not self.accept(item):
                 continue
             if text and text not in item.name.casefold():
                 continue
-            entry = QListWidgetItem(item.name)
+            path = self.context.runtime.folder_text(item.parent_id) + item.name
+            entry = QListWidgetItem(path if apart else item.name)
             entry.setData(Qt.ItemDataRole.UserRole, item.item_id)
-            entry.setToolTip(describe(item))
+            entry.setToolTip(describe(item) if only is None else f"{path}\n{describe(item)}")
             self.list.addItem(entry)
             entry.setSelected(item.item_id in chosen)
         self.list.blockSignals(False)
         self.list.itemSelectionChanged.emit()
+
+    def show_only(self, item_ids: list[str] | None) -> None:
+        """List these datasets, whatever folder they are in; None: those of
+        the data folder chosen, as before."""
+        self.only = item_ids
+        self.refresh()
+
+    def choose(self, item_ids: list[str]) -> None:
+        """Select these datasets, all of them: when they are of several
+        folders, the list shows them and no others, until a folder is chosen."""
+        folders = {item.parent_id for item in map(self.context.experiment.get, item_ids) if item is not None}
+        if len(folders) > 1 and self.only is None:
+            if isinstance(self.cmb_folder.itemData(0), list):
+                self.cmb_folder.removeItem(0)
+            self.cmb_folder.insertItem(0, "Several data folders", list(item_ids))
+            self.cmb_folder.setCurrentIndex(0)
+        self.select_ids(item_ids)
+        if chosen := self.list.selectedItems():
+            self.list.scrollToItem(min(chosen, key=self.list.row))
 
     def select_ids(self, item_ids) -> None:
         wanted = set(item_ids)
@@ -337,13 +382,337 @@ class WaveCommandDialog(QDialog):
     def send_to_console(self) -> None:
         text = self.command_text()
         if text is not None:
-            self.context.to_console(text)
+            self.context.to_console(self.console_line(text))
             self.accept()
+
+    def console_line(self, text: str) -> str:
+        """The command as the console's command line takes it."""
+        return text
 
     def copy_command(self) -> None:
         text = self.command_text()
         if text is not None:
             QGuiApplication.clipboard().setText(text)
+
+
+# --------------------------------------------------------- Change Scaling
+class _InTheList(QStyledItemDelegate):
+    """Names longer than the list is wide are cut in their middle: the number
+    at the end tells datasets from each other."""
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802 (Qt API)
+        return QSize(0, super().sizeHint(option, index).height())
+
+
+class _AxisRow:
+    """Set X, Start, Step, End, Units and Label. What was typed stays when
+    other datasets are chosen; the rest shows theirs."""
+
+    def __init__(self, letter: str) -> None:
+        self.letter = letter
+        self.check = QCheckBox(f"Set {letter.upper()}")
+        self.edits = {key: QLineEdit() for key in (*NUMBERS, "units", "label")}
+        for key, edit in self.edits.items():
+            edit.setAccessibleName(f"{letter.upper()} {key}")
+        self.typed: dict[str, str] = {}
+        self.theirs: dict[str, str | None] = {}  # None: they have different ones
+        self.now: list[tuple[ExperimentItem, AxisNow]] = []
+
+    def text_edited(self, key: str, text: str) -> None:
+        if text.strip() or self.theirs.get(key):
+            self.typed[key] = text.strip()
+        else:
+            self.typed.pop(key, None)
+
+    def changed(self, key: str) -> str | None:
+        """What was typed where it is not what the datasets have: that stays
+        typed, for others chosen later, and changes nothing of these."""
+        text = self.typed.get(key)
+        return None if text == self.theirs.get(key) else text
+
+    def calculated(self, kind: str) -> str:
+        """Of one point there is only its place."""
+        return START_AND_STEP if all(now.size < 2 for _item, now in self.now) else kind
+
+    def typed_numbers(self, kind: str) -> AxisTyped:
+        """What the row says; ValueError where a field holds no number."""
+        given: dict = {}
+        for key in NUMBERS:
+            text = self.typed.get(key, self.theirs.get(key))
+            if key == self.calculated(kind) or text is None:
+                continue
+            name = f"{self.letter.upper()} {key}"
+            if not text:
+                raise ValueError(f"Type a number for {name}.")
+            try:
+                given[key] = float(plain_number(text))
+            except ValueError:
+                raise ValueError(f"{name} must be a number, not {text}.") from None
+            if not math.isfinite(given[key]):
+                raise ValueError(f"{name} must be a finite number.")
+        numbers = any(self.changed(key) is not None for key in given)
+        return AxisTyped(
+            **(given if numbers else {}), numbers=numbers, units=self.changed("units"), label=self.changed("label")
+        )
+
+    def show(self, items: list, kind: str) -> None:
+        """The row for the datasets chosen, with ``kind`` calculated."""
+        self.now = [(item, axes[self.letter]) for item, axes in items if self.letter in axes]
+        nows = [now for _item, now in self.now]
+        several = [now for now in nows if now.size > 1]
+        kind = self.calculated(kind)
+        self.check.setEnabled(bool(nows))
+        if not nows:
+            self.check.setChecked(False)
+        for key in self.edits:
+            shown = (several or nows) if key == "step" else nows
+            texts = {getattr(now, key) if key in ("units", "label") else number_text(getattr(now, key)) for now in shown}
+            self.theirs[key] = None if len(texts) > 1 else next(iter(texts), "")
+        self.typed.pop(kind, None)
+        self._show_text(kind, self._result(kind))
+        for key, edit in self.edits.items():
+            if key != kind:
+                self._show_text(key, self.typed.get(key, self.theirs[key]))
+            edit.setEnabled(
+                self.check.isChecked() and key != kind and (key != "step" or bool(several))
+            )
+
+    def _result(self, kind: str) -> str | None:
+        """The calculated number; None: another one for each dataset."""
+        try:
+            typed = self.typed_numbers(kind)
+        except ValueError:
+            return ""
+        if not typed.numbers:
+            return self.theirs[kind]
+        place = NUMBERS.index(kind)
+        texts = {number_text(new_numbers(now, typed, kind)[place]) for _item, now in self.now if kind != "step" or now.size > 1}
+        return None if len(texts) > 1 else next(iter(texts), "")
+
+    def _show_text(self, key: str, text: str | None) -> None:
+        edit = self.edits[key]
+        edit.setPlaceholderText("different" if self.theirs[key] is None and key not in self.typed or text is None else "")
+        if edit.text().strip() != (text or ""):
+            edit.setText(text or "")
+            # A text longer than its field shows its beginning: a step of
+            # 2.857142857 read 85714285714.
+            edit.setCursorPosition(0)
+
+
+class ChangeScalingDialog(WaveCommandDialog):
+    """Start, step, end, units and labels of the axes of one dataset or of
+    several, and the unit of their values."""
+
+    title = "Change Scaling"
+    operation = "SetScale"
+
+    def __init__(
+        self, context: WavesContext, graph: list[str], scale: Callable[[dict], str], *,
+        only_graph: bool = False, note: str = "", parent=None,
+    ) -> None:
+        """``graph``: the datasets of the graph in front, the only ones listed
+        at first with ``only_graph``; ``scale``: gives them their scaling (by
+        their id), and says why not."""
+        self._graph, self._scale, self._only_graph = list(graph), scale, only_graph
+        super().__init__(context, parent)
+        self.btn_do.setToolTip("Change the scaling of the datasets selected")
+        self.resize(max(860, self.sizeHint().width()), max(460, self.sizeHint().height()))
+        if note:
+            self.lbl_error.setText(note)
+            self.lbl_error.show()
+
+    def build(self, form: QWidget) -> None:
+        layout = QHBoxLayout(form)
+        left = QVBoxLayout()
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Type"))
+        self.cmb_type = QComboBox()
+        for text, calculated in (
+            ("Start and step", START_AND_STEP), ("Start and end", START_AND_END), ("Step and end", STEP_AND_END)
+        ):
+            self.cmb_type.addItem(text, calculated)
+        self.cmb_type.setToolTip(
+            "Which two are typed; the third is calculated for each dataset from its number of points"
+        )
+        row.addWidget(self.cmb_type)
+        row.addStretch()
+        left.addLayout(row)
+        grid = QGridLayout()
+        for column, text in enumerate(("Start", "Step", "End", "Units", "Label"), 1):
+            grid.addWidget(QLabel(text), 0, column)
+        self.rows = {letter: _AxisRow(letter) for letter in DIMENSION_AXES}
+        digit = self.fontMetrics().horizontalAdvance("0")
+        for number, one in enumerate(self.rows.values(), 1):
+            grid.addWidget(one.check, number, 0)
+            for column, (key, edit) in enumerate(one.edits.items(), 1):
+                edit.setMinimumWidth(digit * (14 if key == "label" else 9))
+                grid.addWidget(edit, number, column)
+                edit.textEdited.connect(lambda text, one=one, key=key: self._typed(one, key, text))
+            one.check.toggled.connect(self.refresh)
+        grid.setColumnStretch(5, 1)
+        left.addLayout(grid)
+        left.addSpacing(8)
+        row = QHBoxLayout()
+        self.chk_values = QCheckBox("Set units of the values")
+        self.edit_values = QLineEdit()
+        self.edit_values.setAccessibleName("Units of the values")
+        self._values_typed: str | None = None
+        self._values_theirs: str | None = ""
+        self.edit_values.textEdited.connect(self._value_units_typed)
+        self.chk_values.toggled.connect(self.refresh)
+        row.addWidget(self.chk_values)
+        row.addWidget(self.edit_values)
+        row.addStretch()
+        left.addLayout(row)
+        self.lbl_axes = QLabel()
+        self.lbl_axes.setWordWrap(True)
+        # Room for its three lines: the fields stay where they are.
+        self.lbl_axes.setMinimumHeight(3 * self.fontMetrics().lineSpacing())
+        self.lbl_axes.setAlignment(Qt.AlignmentFlag.AlignTop)
+        left.addWidget(self.lbl_axes)
+        left.addStretch()
+        layout.addLayout(left, 3)
+        right = QVBoxLayout()
+        command = native_shortcut_text("Ctrl+A")[:-1].rstrip("+")  # ⌘ or Ctrl
+        right.addWidget(QLabel(f"Datasets (several with {command} or {native_shortcut_text('Shift')})"))
+        self.waves = WaveList(self.context, accept=lambda item: item.full_stack is not None or item.profile is not None)
+        self.waves.list.setItemDelegate(_InTheList(self.waves.list))
+        self.waves.list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        # A folder's long name does not widen the window either.
+        self.waves.cmb_folder.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.waves.cmb_folder.setMinimumContentsLength(8)
+        right.addWidget(self.waves, 1)
+        self.chk_graph = QCheckBox("Only those of the graph in front")
+        self.chk_graph.setEnabled(bool(self._graph))
+        if self._only_graph:
+            self.chk_graph.setChecked(True)
+            self._list_graph(True)
+        self.chk_graph.toggled.connect(self._list_graph)
+        right.addWidget(self.chk_graph)
+        self.lbl_count = plain_label()
+        right.addWidget(self.lbl_count)
+        layout.addLayout(right, 2)
+        self.waves.choose(self.context.selected_ids())
+        self.cmb_type.currentIndexChanged.connect(self._other_type)
+        self.waves.list.itemSelectionChanged.connect(self.refresh)
+
+    def _list_graph(self, only: bool) -> None:
+        chosen = [item.item_id for item in self.waves.items()]
+        self.waves.show_only(self._graph if only else None)
+        if not only and chosen:  # those chosen stay so
+            self.waves.choose(chosen)
+
+    def _typed(self, row: _AxisRow, key: str, text: str) -> None:
+        row.text_edited(key, text)
+        self.refresh()
+
+    def _value_units_typed(self, text: str) -> None:
+        self._values_typed = text.strip() if text.strip() or self._values_theirs else None
+        self.refresh()
+
+    def _other_type(self, _index: int) -> None:
+        """Another of the three is calculated: what the one before showed
+        counts as typed now, where it was made of typed numbers."""
+        for row in self.rows.values():
+            changed = any(row.changed(key) is not None for key in row.typed)
+            for key in NUMBERS:
+                if changed and key not in row.typed and (text := row.edits[key].text()):
+                    row.text_edited(key, text)
+        self.refresh()
+
+    def refresh(self, *_args) -> None:
+        if not hasattr(self, "preview"):
+            return
+        kind = self.cmb_type.currentData()
+        chosen = self.waves.items()
+        self._axes = [(item, axes_now(item)) for item in chosen]
+        for row in self.rows.values():
+            row.show(self._axes, kind)
+        units = {str(value_attrs(item).get("units") or "") for item in chosen}
+        self._values_theirs = None if len(units) > 1 else next(iter(units), "")
+        text = self._values_typed if self._values_typed is not None else self._values_theirs
+        self.chk_values.setEnabled(bool(chosen))
+        self.edit_values.setEnabled(bool(chosen) and self.chk_values.isChecked())
+        self.edit_values.setPlaceholderText("different" if text is None else "")
+        if self.edit_values.text().strip() != (text or ""):
+            self.edit_values.setText(text or "")
+        self.lbl_axes.setText(self._about_the_axes())
+        self.lbl_count.setText(self._count_text(chosen))
+        super().refresh()
+        if self.btn_do.isEnabled() and not self._lines()[0]:  # labels alone: no command
+            self.btn_console.setEnabled(False)
+            self.btn_copy.setEnabled(False)
+
+    def _about_the_axes(self) -> str:
+        text = "Only ticked axes change."
+        if not self._axes:
+            return f"Choose the datasets in the list on the right. {text}"
+        missing = [letter.upper() for letter, row in self.rows.items() if not row.now]
+        if missing:
+            names = " and ".join([", ".join(missing[:-1]), missing[-1]] if missing[1:] else missing)
+            text += f" {names} {'are' if missing[1:] else 'is'} grey: the selected datasets have no such axis."
+        for letter, row in self.rows.items():
+            if row.check.isChecked() and len(row.now) < len(self._axes):
+                text += f" {letter.upper()} changes in {len(row.now)} of the {len(self._axes)}: the others have none."
+        return text
+
+    @staticmethod
+    def _count_text(chosen: list[ExperimentItem]) -> str:
+        if not chosen:
+            return "No dataset selected"
+        text = f"{len(chosen)} dataset{'s' * (len(chosen) > 1)} selected"
+        sizes = sorted({tuple(igor_sizes(item)) for item in chosen})
+        if len(sizes) == 1:
+            return f"{text}, {' × '.join(map(str, sizes[0]))} points{' each' * (len(chosen) > 1)}"
+        if all(len(size) == 1 for size in sizes):
+            return f"{text}, {sizes[0][0]} to {sizes[-1][0]} points"
+        return f"{text}, of different sizes"
+
+    def _wanted(self) -> tuple[dict[str, AxisTyped], str | None]:
+        """What is typed for the ticked axes, and for the values."""
+        kind = self.cmb_type.currentData()
+        typed = {letter: row.typed_numbers(kind) for letter, row in self.rows.items() if row.check.isChecked()}
+        new = self.chk_values.isChecked() and self._values_typed != self._values_theirs
+        return typed, self._values_typed if new else None
+
+    def scalings(self) -> dict[str, Scaling]:
+        """What each dataset gets, by its id; ValueError says what is missing."""
+        if not self._axes:
+            raise ValueError("Choose at least one dataset.")
+        typed, value_units = self._wanted()
+        made = {item.item_id: scaling_for(item, typed, self.cmb_type.currentData(), value_units) for item, _axes in self._axes}
+        made = {item_id: scaling for item_id, scaling in made.items() if scaling is not None}
+        if not made:
+            ticked = any(row.check.isChecked() for row in self.rows.values()) or self.chk_values.isChecked()
+            raise ValueError("Type what is to change." if ticked else "Tick an axis.")
+        return made
+
+    def _lines(self) -> tuple[list[str], list[str]]:
+        typed, value_units = self._wanted()
+        return scaling_commands(
+            [item for item, _axes in self._axes], typed, self.cmb_type.currentData(), value_units,
+            lambda item: wave_ref(self.context.runtime, item),
+        )
+
+    def command(self) -> str:
+        self.scalings()
+        lines, left_out = self._lines()
+        return "\n".join([*lines, *(f"// {text}" for text in left_out)])
+
+    def console_line(self, text: str) -> str:
+        lines, left_out = self._lines()
+        return "; ".join(lines) + (f" // {'; '.join(left_out)}" if left_out else "")
+
+    def do_it(self) -> None:
+        try:
+            refused = self._scale(self.scalings())
+        except ValueError:
+            return  # said in the preview
+        if refused:
+            self.lbl_error.setText(refused)
+            self.lbl_error.show()
+            return
+        self.accept()
 
 
 def _type_combo(*, complex_allowed: bool = False) -> QComboBox:

@@ -19,7 +19,7 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QImage
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication
 
 from pyathina import figure_export, file_checks, saved_graphs, tiff_export
 from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
@@ -30,7 +30,6 @@ from pyathina.experiment import Experiment, with_new_ids
 from pyathina.history_macro import files_typed
 from pyathina.metadata_view import MetadataView
 from pyathina.models import ImageStack
-from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.scans import Finder
 from pyathina.scripting import PyAthinaSession
 from pyathina.spectrum_sets import curve_steps
@@ -38,7 +37,7 @@ from pyathina.wave_console import WaveConsole
 from tests import test_console_steps as steps_tests
 from tests import test_history_macro as history
 from tests import test_scan_notes_copy as copy_tests
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.test_console_steps import _Console
 from tests.test_figure_window import FigureTestCase, spectrum
 from tests.test_scan_window import ScanCase, write_scan
@@ -343,10 +342,7 @@ class HistoryOfACurveTests(MainWindowTestCase):
         axes = ("x", "y", "z", "energy")
         scaling = ({axis: (90.0, 94.0) if axis == "energy" else None for axis in axes},
                    {axis: axis for axis in axes}, {axis: "eV" for axis in axes})
-        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), patch.object(
-            DatasetScalingDialog, "scaling", return_value=scaling
-        ):
-            self.window.set_item_scaling(item.item_id)
+        give_scaling(self.window, item.item_id, scaling)
         self.console("w = w * 2")
         self.shift(item)
         result = self.normalized(item)

@@ -683,6 +683,28 @@ class ArrowMapWindowTests(MainWindowTestCase):
             self.assertLess(float(np.abs(kept - fresh).mean()), 0.5)
         self.assertGreater(item.grid_lines(), 0)
 
+    def test_arrows_of_a_reversed_image_stand_in_a_mirror(self) -> None:
+        # Made before or after the image was reversed, they lie on it alike.
+        dialog = self.open()
+
+        def shafts() -> list[tuple[float, float]]:
+            return [
+                (path.elementAt(at).x, path.elementAt(at).y)
+                for _colour, path, _heads, _more in self.display.arrow_map_item._chunks for at in range(path.elementCount())
+            ]
+
+        before = shafts()
+        self.assertTrue(before)
+        look = self.display.viewer.look
+        look.set_range("top", None, None, True)
+        look.set_range("left", None, None, True)
+        self.assertEqual(shafts(), before)
+        block = dialog.spin_block.value()
+        dialog.spin_block.setValue(block + 2)
+        self.assertNotEqual(shafts(), before)
+        dialog.spin_block.setValue(block)
+        self.assertEqual(shafts(), before)
+
     def test_rows_keep_their_height_whatever_the_status(self) -> None:
         # Qt counted too little height for the wrapping status in its padded
         # box and squeezed the rows above (on the Mac: spin boxes 11 px of

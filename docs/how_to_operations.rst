@@ -46,7 +46,10 @@ Sorting
    Renames the selected dataset or folder.
 
 ``Display``
-   Opens the selected image, stack, or 1D profile in a display window.
+   Opens everything selected: each image or stack in a window of its own, 1D
+   datasets together in one graph, as ``Display w1, w2`` in Igor. The first one
+   clicked is the graph's own curve (w1), the others are added to it as with
+   **Append to graph**.
 
 ``Make stack``
    Combines compatible selected images into a stack. It keeps the unit of
@@ -72,10 +75,44 @@ Sorting
 ``Show metadata``
    Opens a searchable metadata table and the dataset note.
 
-``Set dataset scaling``
-   Edits coordinate scaling and axis units for a dataset. An axis whose
-   start, step and end you leave keeps its points, so uneven energies stay as
-   they are when you type only the pixel size or a unit. Drawings, marks,
+.. _change-scaling:
+
+``Change Scaling…``
+   Sets start, step, end, units and label of the axes, of one dataset or of
+   several at once. It opens
+
+   * with **Data > Change Scaling…**: no dataset is chosen yet;
+   * with a right-click on datasets in the Data Browser: those selected are
+     chosen;
+   * with a right-click on an image, in the Slice viewer, on a saved profile or
+     on a graph with several curves: the datasets of that graph are chosen, and
+     the list shows only them (**Only those of the graph in front**).
+
+   Choose the datasets in the list on the right, several with ⌘ (Ctrl on
+   Windows and Linux) or ⇧. Tick the axes that you want to change: X, Y, Z
+   (layers) and T (chunks). Under **Type** choose which two of start, step and
+   end you type; the third is grey and calculated for each dataset from its
+   number of points. So with **Start and step** images of other sizes get
+   the same pixel size and each its own end, and with **Start and end** each
+   its own step.
+
+   The fields show what the datasets have now. Where they differ, the field is
+   empty and says **different**: as long as you type nothing there, each dataset
+   keeps its own value. What you typed stays when you choose other datasets.
+   An axis without a typed start, step or end keeps its points, so uneven
+   energies stay as they are when you type only a unit or a label. **Set units
+   of the values** is for the unit of the data themselves, such as ``counts``.
+
+   Below is the command of Igor that does the same (``SetScale``). Igor has no
+   command for labels, nor for the unit alone of uneven points: **Do It** sets
+   them, and a line after ``//`` says so. **To Console** and **Copy** take only
+   the command. When one of the datasets cannot be changed now (its drift
+   correction still runs, say), none is changed, and the window says why.
+   Backups are left out. Each dataset has the step in its own history. There is no
+   Undo for all of them together: **Restore** takes an image back to its own
+   backup, when it has one.
+
+   Drawings, marks,
    the area and the line on the image, the areas of saved profiles and the
    Measure cursors stay on their pixels, and a zoomed view on its part of the
    image; a calibrated mark or Measure keeps the value it reads. What a saved
@@ -454,7 +491,7 @@ feature of the sample that is clear of it, and look at the result.
    0), not by their energy; the status bar says so when the two stacks were
    scanned in opposite directions. Where x or y runs the other way in one of the two, they are
    taken for mirror images: the shifts along that axis are turned round, and the status bar says so.
-   When you gave only one of them another scaling (**Set scaling**), give the other one the same first.
+   When you gave only one of them another scaling (**Change Scaling…**), give the other one the same first.
    Layers that they only move are moved by their shift, interpolated as
    **Preferences > Interpolation** sets (as **Correlation** and **Phase**
    moved them); layers that they turn, scale or skew, linearly.
@@ -553,7 +590,7 @@ Processing operations
    the image since the backup stays, unless the pixels moved in between (a
    rotation, a crop, binning): then the drawing of the backup's time comes
    back, in a second window that draws apart too.
-   After Set Dataset Scaling, what is drawn, the saved profiles, the area, the
+   After Change Scaling, what is drawn, the saved profiles, the area, the
    line and Measure stay on their pixels, on the backup's axes again. After Remove
    chunks or Swap z ↔ t, the chunk and layer shown before them are shown.
 
@@ -879,16 +916,16 @@ Explore
    Applies the saved view to the active image. Hold Shift to apply it to all
    visible image windows.
 
-``Grab default``
+``Get settings``
    Keeps four display settings of the active window: the display range
    (H\ :sub:`low` and H\ :sub:`high`) with its **Lock** tick, the colormap,
    **1:1** and **Tight**. Nothing else: not the window size, **Auto** or
    **µ±3σ**, or **Hist**. New windows are not changed; they open with the
    defaults in **Preferences**.
 
-``Apply settings`` (key **⇧C**)
-   Gives the active window, whatever image it shows, the grabbed range and
-   **Lock** tick, colormap, **1:1** and **Tight**. With **Lock** off, the
+``Set settings`` (key **⇧C**)
+   Gives the active window, whatever image it shows, the range and **Lock**
+   tick kept with **Get settings**, and the colormap, **1:1** and **Tight**. With **Lock** off, the
    range holds until you change the layer or show other pixels. A class map
    keeps its class colors. Hold Shift when you click to apply them to all
    visible image windows.
@@ -934,43 +971,10 @@ Explore
    where +89° and −89° (two axes 2° apart) came out near 0°. Its values stay
    what they were.
 
-``Distance``
-   Toggles two image-measurement cursors and reports distance. Each image
-   window keeps its cursors, report and settings when another one comes to
-   the front; the controls here show and change those of the front window.
-   With x in µm and y in nm, the distance and the angle are of both in µm.
-   Where the units do not convert (a band map in deg and eV), only a level or
-   upright line has a distance, in the unit of its axis; else the report and
-   the mark give Δx and Δy, and there is no angle.
-
-``Angle``
-   Toggles angle measurement.
-
-``Mark dist.`` and ``Mark angle``
-   Keep the current distance or angle on the image as a mark, on the layer
-   shown. A mark is a drawing object whose value follows its points. The
-   cursors it takes must be on in the front window.
-
-``Edit``
-   Opens the drawing tools on the image, where marks move, take your own
-   label (double-click) and delete like the other drawing objects
-   (:ref:`drawing`). Off closes them.
-
-``Clear``
-   Removes every measurement mark of the image (all layers) without disabling
-   the measurement mode.
-
-``Set scale``
-   Sets a measurement scale for the active image: type the distance between
-   the two cursors. Scaled distances, also on marks, are numbers without a
-   unit.
-
-``Reciprocal space``
-   Reports measurement values in reciprocal coordinates: 1/distance, in nm⁻¹
-   on an image in nm, and in nm on a diffraction pattern or FFT in 1/nm.
-
-``Adjust inverse scale by 2π``
-   Applies the common reciprocal-space ``2π`` scaling factor.
+``Measure distances``
+   Opens the panel **Image measurements** for the image or plane profile in
+   front (key I): distances and angles between cursors, a scale, real or
+   reciprocal, and marks on the image; see :ref:`measuring`.
 
 Scale bar and color wheel
    Added with the drawing tools (⌘T > **Scale bar…** or **Color wheel…**),
@@ -1212,9 +1216,9 @@ stays open.
    without storing it. A new variable is declared (``Variable scale =
    2*pi``). Igor's Create formula (a dependency) is not offered: athina has
    no dependent waves. **Unwrap…**: undo ``wave = mod(wave, modulus)`` in
-   1D waves, such as a phase (``Unwrap 2*pi, phase``). **Change scaling…**
-   opens athina's **Set dataset scaling** for the wave selected, or from the
-   menu for the graph in front.
+   1D waves, such as a phase (``Unwrap 2*pi, phase``). **Change Scaling…**:
+   start, step, end, units and labels of the axes of several waves at once
+   (:ref:`Change Scaling <change-scaling>`).
 
 **Names**
    **Rename…** and **Kill…** (the console's **Undo** brings killed waves

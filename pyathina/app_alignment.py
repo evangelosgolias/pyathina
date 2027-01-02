@@ -296,10 +296,13 @@ class AlignmentMixin:
             and context[0].item_id == self._alignment_target_id
         )
 
+    def _is_aligning(self, item) -> bool:
+        return self._alignment_running and item.item_id == self._alignment_target_id
+
     def _refuse_while_aligning(self, item, before_what: str) -> bool:
         """True, after telling the user, for the dataset that drift correction
         is still working on: changed, it could not take the result."""
-        if not (self._alignment_running and item.item_id == self._alignment_target_id):
+        if not self._is_aligning(item):
             return False
         QMessageBox.information(
             self, "Alignment running", f"Wait for drift correction to finish before {before_what}."

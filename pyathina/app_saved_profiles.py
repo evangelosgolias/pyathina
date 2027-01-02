@@ -17,6 +17,8 @@ from PyQt6.QtWidgets import QMessageBox
 from pyathina import complex_data
 from pyathina.analysis import (
     add_analysis_annotation,
+    free_color,
+    ANALYSIS_ANNOTATION_COLORS,
     ANALYSIS_ANNOTATION_KEY,
     ANALYSIS_METADATA_KEY,
     analysis_tag,
@@ -126,6 +128,10 @@ class SavedProfilesMixin:
                 )
                 if window is None or not isinstance(state, dict):
                     continue
+                if isinstance(state.get("graph"), dict):
+                    self._restore_graph_window_state(window, state["graph"])
+                    continue
+                # Saved with athina 1.81.7 or earlier.
                 restore_title(window, state)
                 self._restore_geometry_text(window, state.get("geometry"))
                 view = state.get("curve_view")
@@ -285,6 +291,9 @@ class SavedProfilesMixin:
         window.show_all_requested.connect(
             self.show_saved_profiles_overview
         )
+        window.btn_save_graph.clicked.connect(
+            lambda _checked=False, target=window: self.save_graph(target)
+        )
         window.profiles_dropped.connect(
             lambda item_ids, w=window: self._add_dropped_profiles(
                 w,
@@ -297,6 +306,13 @@ class SavedProfilesMixin:
         self._set_1d_operations_target(window)
         return window
 
+    @staticmethod
+    def _profile_value_label(profile, metadata: dict) -> str:
+        """What the y axis of a saved profile is called."""
+        label = str(metadata.get("result", {}).get("y_label", "")).strip()
+        units = str(profile.attrs.get("units", "")).strip()
+        return label or (f"Signal ({units})" if units else "Signal")
+
     def _make_saved_profile_window(self, item: ExperimentItem, parent) -> SavedProfileWindow:
         """The window of a saved profile, not yet one of the open ones."""
         profile, metadata = item.profile, get_analysis_metadata(item) or {}
@@ -306,17 +322,13 @@ class SavedProfilesMixin:
         profile_type = str(
             metadata.get("analysis_type", item.kind)
         ).replace("_", " ")
-        y_label = str(result.get("y_label", "")).strip()
-        if not y_label:
-            units = str(profile.attrs.get("units", "")).strip()
-            y_label = f"Signal ({units})" if units else "Signal"
         return SavedProfileWindow(
             item.item_id,
             item.name,
             profile.coords[axis_name].values,
             profile.values,
             x_label=str(result.get("x_label", self._profile_axis_label(profile))),
-            y_label=y_label,
+            y_label=self._profile_value_label(profile, metadata),
             profile_type=profile_type,
             source_name=str(source.get("name", item.name)),
             # As the curve is when it is asked for: a line of the console may
@@ -403,7 +415,7 @@ class SavedProfilesMixin:
             parent=self,
             source_stack=self._values_stack(source_item),
             list_names=lambda items: self.experiment.list_names(items),
-            graph_made=self._offer_drawing_tools,
+            graph_made=self._offer_in_graph_menu,
         )
         window.closed.connect(
             lambda closed_id: self.saved_profile_overview_windows.pop(
@@ -620,18 +632,6 @@ class SavedProfilesMixin:
     ) -> None:
         self.saved_profile_registry.unregister(window)
 
-    def _next_analysis_color_index(self) -> int:
-        return sum(
-            1
-            for item in self.experiment.items()
-            if isinstance(
-                (get_analysis_metadata(item) or {}).get(
-                    ANALYSIS_ANNOTATION_KEY
-                ),
-                dict,
-            )
-        )
-
     def _annotate_saved_analysis(
         self,
         item: ExperimentItem,
@@ -641,13 +641,20 @@ class SavedProfilesMixin:
         metadata = get_analysis_metadata(item)
         if metadata is None:
             return {}
+        source = metadata.get("source", {})
+        source_id = str(source.get("item_id", "")) if isinstance(source, dict) else ""
+        # One that no other profile saved from this image has: the first of
+        # any image is red.
+        used = [
+            str(stored_analysis_metadata(other)[ANALYSIS_ANNOTATION_KEY].get("color", ""))
+            for other in self._saved_analyses_for_source(source_id)
+            if other.item_id != item.item_id
+        ]
         metadata = add_analysis_annotation(
             metadata,
             label=item.name,
-            color_index=self._next_analysis_color_index(),
+            color=free_color(ANALYSIS_ANNOTATION_COLORS, used),
         )
-        source = metadata.get("source", {})
-        source_id = str(source.get("item_id", "")) if isinstance(source, dict) else ""
         if self.experiment.get(source_id) is None:
             # An interactive XMC(L)D result was never in the experiment (the
             # message was that the source is "no longer present").

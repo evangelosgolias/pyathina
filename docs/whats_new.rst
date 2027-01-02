@@ -10,7 +10,8 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
-Corrections from a long search for wrong numbers through every part of the program: about 170 faults, most of them in cases that are rare,
+Windows and graphs were improved in many places, from a list of wishes: see "New in the windows and graphs" below. There are also
+corrections from a long search for wrong numbers through every part of the program: about 170 faults, most of them in cases that are rare,
 such as uneven axes, missing values and energies measured twice.
 
 Check these results if you have used them
@@ -52,6 +53,11 @@ These could give a wrong number without a word.
 * The mark of a saved polygon, ellipse or slanted line stood over other pixels after uneven steps were made even. It goes off the image
   now, athina says so, and **Restore from backup** brings it back if it was measured before that step. The sum rules no longer take such
   an area.
+* **Measure** on images: with the cursors moved on after **Set scale**, a change of the image's scale gave the scale another number: 10
+  pixels set to 5 could read 10. The scale keeps its number at the place where it was set. Where the new units of x and y allow no
+  distance there, it is removed and athina says so.
+* **Slice Viewer**: a line drawn after a path was turned (Option-drag) lay turned as well, not where the mouse went. After a change of the
+  scale, a point already clicked for a path could stay at its old numbers.
 
 *Drift, layers and the console*
 
@@ -243,6 +249,61 @@ These could give a wrong number without a word.
 * **Spectral PCA**: spectra with a mean of zero are left out whatever the order of the layers; one of them could become the whole first
   component. Clusters are right, too, where the spectra lie on a high background.
 
+New in the windows and graphs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+*Data*
+
+* **Change Scaling…** sets start, step, end, units and labels of several datasets at once, and the unit of their values
+  (:ref:`change-scaling`). It shows the SetScale command that does the same. Pick the datasets in its list, or right-click them in the
+  Data Browser or on a graph.
+* **Display** in the Data Browser shows every dataset that is selected: each image in its window, 1D datasets together in one graph.
+  Before, only one of them came.
+* **Export Profiles…** (**File > Export**) takes the place of Profile as TXT: one or several 1D datasets, or the curves of a graph, as TXT
+  or CSV, with one x column for all, x and y for each, or a file for each (:ref:`export-profiles`). athina loads these files back with
+  their names and units.
+
+*Graphs*
+
+* **Graph > Save Graph…** also keeps the graph of saved profiles, with all its curves, legend, axes, zoom and drawing. **Graph > Saved
+  Graphs** opens it again, and a figure can take it.
+* The **Axis dialog** (:ref:`axis-dialog`) has **Reverse**: an axis runs the other way, in graphs, images, the Slice viewer and figures.
+  Only the drawing turns; the data and what you measure stay. **Labels** shows numbers and title, the title only, or none. **All** in the
+  list **Axis** sets ticks, labels, decimals and text size of all axes at once. In the console, ``ModifyGraph noLabel`` does as in Igor.
+* The **title above a graph**: double-click it to type another, or empty it to take it away. Right-click > **Title** brings it back.
+* **Drag a name in the legend** up or down to change the order of the curves there.
+* Saved profiles get their colors for each image anew: the first one of any image is red, and a removed one frees its color. A curve added
+  to a graph takes a color that the graph does not have yet.
+* Right-click > **Clear drawings** on an image or graph removes what is drawn without the drawing tools.
+
+*Cursors, lines and measuring*
+
+* Images and graphs of curves have **four cursors**, A to D (⌘I): drag the letters from the strip below, or type x and y. Each pair, A–B
+  and C–D, gives Δx and Δy, on images the distance too. On a graph a cursor sits on a curve, or is **Free** and reads the axes where it
+  stands, as in Igor. ⇧-drag moves both of a pair. Right-click a cursor for cross or crosshair, size, color, and to hide its letter
+  (:ref:`cursor-a`).
+* Measuring on images is in one panel, **Image measurements** (key I): distance and angle, the places of the cursors, which can be typed,
+  the scale and the marks. The Operations Panel has one button for it, **Measure distances**.
+* A scale is real or **reciprocal**: for a diffraction pattern, type what the distance between the cursors stands for, and twice as far
+  reads half as much. **Show scale** draws where the scale was set.
+* The **ends of a line** and the **middle of the area** of a Z profile can be typed above the graph of the profile, in the units of the
+  image.
+* Lines and the middles of areas **stay on their image**. A line that ended outside had points without a value. Where athina cuts a line,
+  for example after a crop, it says so.
+* **Slice viewer**: **Draw line** (drag) and **Draw path** (click the points) are two buttons, and ⌫ takes the last point back. A button
+  pressed again removes what was drawn with it. **Average** shows as a colored band around each cut, and **Line width** as two dashed
+  lines.
+
+What works differently
+~~~~~~~~~~~~~~~~~~~~~~
+
+* **Change Scaling…** in the menu **Data** opens with no dataset chosen. It took the image in front before.
+* With a reciprocal scale, the number typed is the reciprocal one, such as 2π over the distance of the lattice. Before, it was the
+  distance itself, and athina showed one over it.
+* A range typed from a high to a low number in the Axis dialog turns the axis (**Reverse**). On images the two numbers were put in order
+  before.
+* **Grab default** and **Apply settings** are called **Get settings** and **Set settings**.
+
 What is said better
 ~~~~~~~~~~~~~~~~~~~
 
@@ -291,6 +352,11 @@ Other corrections
 * The macro of an **Interactive XMC(L)D** result with both a shift and a warp gives slightly other values than a result saved before: w2
   is interpolated once instead of twice, which is nearer the truth.
 * The manual said that a number divided by zero in **Calculate** has no value. It is infinite, as in Igor.
+* **Save Experiment** lost log axes, transforms and the grid of an open graph of saved profiles, and the marks and scale of **Measure**.
+  **Duplicate Graph** lost the grid, and the marks and scale of Measure. Both keep them now.
+* ``SetScale`` of several 1D datasets in the console left their graph with a range from the old to the new places. A graph that showed all
+  its curves still does.
+* A cursor dragged along a curve skips points without a value. It vanished there.
 
 1.81.7 — 30 December 2026
 -------------------------

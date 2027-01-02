@@ -6,25 +6,29 @@ takes these methods from :class:`ExportMixin`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
-from PyQt6.QtWidgets import QFileDialog, QMessageBox
+import numpy as np
+from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.experiment import ExperimentItem
 from pyathina.export_dialogs import (
     DatasetImageExportDialog,
-    beside_sources,
     export_folder,
     file_name,
     in_folder,
-    may_export_to,
 )
+from pyathina.export_profiles import ExportProfilesDialog, made_different
 from pyathina.figure_window import FigureWindow
+from pyathina.graph_text import typed_plain
 from pyathina.image_export import export_image_item, joined_layers_text
+from pyathina.profile_graph import ProfileGraphMixin
+from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import source_data_paths
 from pyathina.stack_display import StackDisplayWindow
-from pyathina.text_export import export_profile_item_txt
+from pyathina.text_export import Curve
 from pyathina.ui_features import run_dialog
 
 # The main window's log, not one of this file's own.
@@ -45,15 +49,45 @@ class ExportMixin:
         active = self.experiment.get(self.active_window_id or "")
         return active if active is not None and active.is_image else None
 
-    def _profile_export_item(self) -> ExperimentItem | None:
-        selected = self._selected_experiment_item()
-        if selected is not None and selected.profile is not None:
-            return selected
+    def _graph_to_export(self):
+        """The graph in front, when it has curves of datasets."""
         front = self._front_window()
-        if self._browser_closed and isinstance(front, SavedProfileWindow):
-            # Nobody can select it: the image is what counts as selected then.
-            return self.experiment.get(front.item_id)
-        return None
+        return front if isinstance(front, (ProfileGraphMixin, SavedProfilesOverviewWindow)) else None
+
+    def _can_export_profiles(self) -> bool:
+        return bool(self.workspace.selected_profile_item_ids() or self._curves_of_graph(self._graph_to_export())[0])
+
+    def _curves_of_graph(self, window) -> tuple[list[Curve], str]:
+        """The datasets whose curves a graph shows, by their names and in
+        the order of its legend, and what is to be said of a curve that is none."""
+        look = getattr(window, "graph_look", None)
+        if look is None:
+            return [], ""
+        if isinstance(window, SavedProfilesOverviewWindow):
+            drawn = {id(curve): item_id for item_id, curve in window.curve_items[window.current_graph()].items()}
+            names = {}
+        else:
+            drawn = {id(entry["curve"]): entry["item_id"] for entry in window._dropped_profiles}
+            names = {id(entry["curve"]): entry["name"] for entry in window._dropped_profiles}
+            if isinstance(window, SavedProfileWindow):
+                drawn[id(window.curve)] = window.item_id
+        curves, missing = [], False
+        for curve, key, _usual in look.rows_in_order():
+            item = self.experiment.get(drawn.get(id(curve), ""))
+            if item is None or item.profile is None:
+                missing = True
+                continue
+            name = names.get(id(curve), item.name)
+            if np.iscomplexobj(item.profile):
+                name = item.name  # (not "Fe_real", the part drawn: both are written)
+            if key in look.names:
+                name = typed_plain(look.names[key])
+            curves.append(self._curve_to_export(item, name))
+        return curves, "Curves that are not saved as datasets are left out." if missing else ""
+
+    @staticmethod
+    def _curve_to_export(item: ExperimentItem, name: str) -> Curve:
+        return Curve(" ".join(name.split()) or item.name, item.profile, dataset=item.name, kind=item.kind)
 
     def _update_export_actions(self) -> None:
         self.action_export_image.setEnabled(
@@ -64,9 +98,7 @@ class ExportMixin:
             f"Graphics…\t{shortcut}" if shortcut else "Graphics…"
         )
         self.action_export_graphics.setEnabled(self._can_export_graphics())
-        self.action_export_profile_txt.setEnabled(
-            self._profile_export_item() is not None
-        )
+        self.action_export_profiles.setEnabled(self._can_export_profiles())
 
     def _export_initial_path(
         self,
@@ -83,43 +115,6 @@ class ExportMixin:
         if not safe_name.lower().endswith(normalized_suffix.lower()):
             safe_name += normalized_suffix
         return directory / safe_name
-
-    def _choose_export_path(
-        self,
-        item: ExperimentItem,
-        title: str,
-        *,
-        suffix: str,
-        file_filter: str,
-        alternate_suffixes: tuple[str, ...] = (),
-    ) -> Path | None:
-        source_files = self._source_data_paths()
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            title,
-            str(beside_sources(self._export_initial_path(item, suffix), source_files)),
-            file_filter,
-        )
-        if not path:
-            return None
-        asked = destination = Path(path).expanduser()
-        normalized_suffix = (
-            suffix if suffix.startswith(".") else f".{suffix}"
-        )
-        accepted_suffixes = {
-            normalized_suffix.lower(),
-            *(
-                value.lower()
-                if value.startswith(".")
-                else f".{value.lower()}"
-                for value in alternate_suffixes
-            ),
-        }
-        if destination.suffix.lower() not in accepted_suffixes:
-            destination = destination.with_name(destination.name + normalized_suffix)
-        if not may_export_to(self, destination, source_files, asked=asked):
-            return None
-        return destination
 
     def export_image_dialog(self) -> bool:
         item = self._image_export_item()
@@ -213,36 +208,45 @@ class ExportMixin:
             return False
         return window.export_graphics()
 
-    def export_profile_txt_dialog(self) -> bool:
-        item = self._profile_export_item()
-        if item is None:
+    def export_profiles(self, item_ids: Sequence[str] = (), window=None) -> bool:
+        """File > Export > Export Profiles…: the datasets ``item_ids``, or the
+        curves of ``window``, a graph; without these, the datasets selected in
+        the Data Browser, or else the curves of the graph in front."""
+        left_out = ""
+        if window is None:
+            ids = list(item_ids)
+            # (In a closed Data Browser the first curve of the graph in front is selected.)
+            if not ids and not (self._browser_closed and self._graph_to_export() is not None):
+                ids = self.workspace.selected_profile_item_ids()
+            curves = [self._curve_to_export(item, item.name) for item in map(self.experiment.get, ids) if item is not None]
+        if window is not None or not curves:
+            curves, left_out = self._curves_of_graph(window or self._graph_to_export())
+        if not curves:
             QMessageBox.information(
-                self,
-                "No profile selected",
-                "Select a saved profile in the Data Browser first.",
+                self if window is None else window,
+                "No saved profile",
+                "Select 1D datasets in the Data Browser first, or open the graph of a saved profile. "
+                "A profile that is drawn on an image is one of them after Save.",
             )
             return False
-        destination = self._choose_export_path(
-            item,
-            "Export profile as text",
-            suffix=".txt",
-            file_filter="Text files (*.txt);;All files (*)",
+        for curve, name in zip(curves, made_different(curve.name for curve in curves)):
+            curve.name = name
+        dialog = ExportProfilesDialog(
+            curves,
+            folder=export_folder(self.project_path.parent if self.project_path is not None else None),
+            source_files=self._source_data_paths(),
+            left_out=left_out,
+            parent=self if window is None else window,
         )
-        if destination is None:
+        offered = dialog.folder
+        if not run_dialog(dialog):
             return False
-        try:
-            export_profile_item_txt(item, destination)
-        except Exception as exc:
-            logger.exception("Profile export failed")
-            QMessageBox.critical(self, "Profile export error", str(exc))
-            return False
-        self.settings.setValue(
-            "export/last_directory",
-            str(destination.parent),
-        )
-        self.statusBar().showMessage(
-            f"Exported {item.name} to {destination.name}"
-        )
+        first, *others = dialog.written
+        self.settings.setValue("export/last_directory", str(first.parent))
+        chosen = dialog.chosen()
+        what = chosen[0].name if len(chosen) == 1 else f"{len(chosen)} datasets"
+        where = f"{len(others) + 1} files" if others else first.name
+        self.statusBar().showMessage(f"Exported {what} to {where}{in_folder(first, offered)}")
         return True
 
     def _source_data_paths(self) -> set[Path]:

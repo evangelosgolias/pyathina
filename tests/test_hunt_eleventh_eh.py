@@ -26,7 +26,7 @@ from pyathina.models import ImageStack
 from pyathina.profile_operations import FormulaDialog, aligned_profile_values
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.zprofile import ZProfileWindow
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, measured
 
 
 class CopyComplexValuesTests(unittest.TestCase):
@@ -309,14 +309,29 @@ class PlaneReportOfAnotherStackTests(LiveProfileCase):
         for target, x in zip(plane._distance_measurement.targets, (10.0, 20.0)):
             target.setPos(x, 2.0)
         plane.set_measurement_scale(1.0)  # 10 px are 1 µm
-        report = window._plane_measurement_report.lbl_values
-        self.assertIn("D distance = 1\n", report.text())
+        self.assertEqual(measured(plane.measurement_panel), {"Axes (px)": ["10", "10", "0"], "Scaled (Real)": ["1", "1", "0"]})
         _item, second = self._image("in µm", data, xy=0.1, xy_units="µm")
         self._line(second, (0.5, 1.0), (4.5, 1.0))
         window.plot_line_slice()
         self.assertEqual(plane._x_label, "distance (µm)")
-        self.assertIn("  distance = 10\n", report.text())  # where the cursors are
-        self.assertIn("D distance = 10\n", report.text())
+        # Where the cursors are, and no scale.
+        self.assertEqual(measured(plane.measurement_panel), {"Axes": ["10 µm", "10 µm", "0"]})
+
+    def test_the_values_on_a_plane_whose_z_falls(self) -> None:
+        window = self.window
+        for name, z in (("rising", np.arange(700.0, 705.0)), ("falling", np.arange(704.0, 699.0, -1.0))):
+            with self.subTest(name):
+                data = z[:, None, None] * np.ones((5, 20, 60))
+                _item, display = self._image(name, data, z=z)
+                self._line(display, (5.0, 10.0), (45.0, 10.0))
+                window.plot_line_slice()
+                plane = window.line_slice_window
+                window.start_active_measurement("distance")
+                for target, energy in zip(plane._distance_measurement.targets, (701.0, 703.0)):
+                    target.setPos(10.0, energy)
+                panel = plane.measurement_panel
+                self.assertEqual([label.text() for label in panel.lbl_pixels[:2]], ["value 701", "value 703"])
+                self.assertEqual(panel.lbl_difference.text(), "2")
 
 
 class ExpressionBesideOtherCurvesTests(LiveProfileCase):

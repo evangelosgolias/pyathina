@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -24,7 +24,7 @@ import xarray as xr
 from PIL import Image
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QImage
-from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from pyathina import figure_export, saved_graphs
 from pyathina.analysis import get_analysis_metadata
@@ -38,7 +38,7 @@ from pyathina.profile_style import ProfileCurveStyle, apply_profile_curve_style
 from pyathina.text_export import export_profile_item_txt
 from pyathina.theme import apply_appearance, tokens
 from pyathina.tiff_export import export_image_item_tiff
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.qt_cleanup import dispose
 from tests.test_figure_export import rgb
 
@@ -384,15 +384,12 @@ class SavedGraphTests(MainWindowTestCase):
             record = window.save_graph(display)
         display.close()
         # x: 0.1 µm a pixel. The energies are not edited.
-        dialog = Mock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.scaling.return_value = (
+        scaling = (
             {"x": (0.0, 3.9), "y": None, "z": None},
             {"x": "x", "y": "y", "z": "layer"},
             {"x": "µm", "y": "eV", "z": ""},
         )
-        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-            window.set_item_scaling(item_id)
+        give_scaling(window, item_id, scaling)
         for axes in (record["axes"], {"x": record["axes"]["x"]}):  # as 1.51 kept them, too
             record["axes"] = axes
             with patch.object(saved_graphs, "ask_drawing_choice") as ask:
@@ -419,15 +416,12 @@ class SliceProfilePlaceTests(MainWindowTestCase):
         viewer.save_profile("line")
         viewer.draw_area("y", (10.0, 702.0), (20.0, 4.0))
         viewer.save_profile("area")
-        dialog = Mock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.scaling.return_value = (  # 0.1 µm a pixel, along x and y
+        scaling = (  # 0.1 µm a pixel, along x and y
             {"x": (0.0, 5.9), "y": (0.0, 3.9), "z": None},
             {"x": "x", "y": "y", "z": "energy"},
             {"x": "µm", "y": "µm", "z": "eV"},
         )
-        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-            window.set_item_scaling(item_id)
+        give_scaling(window, item_id, scaling)
         line, area = (
             get_analysis_metadata(item)["geometry"]
             for item in window.experiment.items() if item.profile is not None
@@ -442,14 +436,11 @@ class SliceProfilePlaceTests(MainWindowTestCase):
         window = self.window
 
         def by_dialog(item_id) -> None:
-            dialog = Mock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
+            scaling = (
                 {"x": None, "y": None, "z": (700.0, 722.0)},
                 {"x": "x", "y": "y", "z": "energy"}, {"x": "", "y": "", "z": "eV"},
             )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                window.set_item_scaling(item_id)
+            give_scaling(window, item_id, scaling)
 
         def by_console(_item_id) -> None:
             window._console_window().run_igor_command('SetScale/P z 700,2,"eV", by_console')
@@ -523,7 +514,12 @@ class EarlierExportTests(unittest.TestCase):
         values = xr.DataArray(np.arange(3.0), dims=("x",), coords={"x": np.arange(3.0)})
         profile = Experiment().add_profile(values, name="p", kind="z profile")
         full = OSError(errno.ENOSPC, "No space left on device")
-        with patch("pyathina.text_export.np.savetxt", side_effect=full), self.assertRaises(OSError):
+
+        def half(*_args):
+            yield "x\tp"
+            raise full
+
+        with patch("pyathina.text_export.curve_lines", half), self.assertRaises(OSError):
             export_profile_item_txt(profile, path)
         self.assertEqual(path.read_text(encoding="utf-8"), "earlier")
         self.assertEqual(list(self.folder.iterdir()), [path])

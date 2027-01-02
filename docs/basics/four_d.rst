@@ -44,8 +44,8 @@ Getting 4D data
   ``Concatenate {stack1, stack2}, ts`` in Igor mode, ``Make("ts", (t, z, y,
   x))`` in Python mode (:doc:`../scripting`).
 
-Calibrate the chunk axis later with **Actions > Set dataset scaling**: 4D data
-have a ``T axis`` row there.
+Calibrate the chunk axis later with **Data > Change Scaling…**: its row
+**Set T** is for 4D data.
 
 One chunk or all chunks
 -----------------------

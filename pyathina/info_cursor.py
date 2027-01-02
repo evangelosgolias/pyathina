@@ -2,12 +2,15 @@
 Graph > Show Info.
 
 ⌘I shows cursor A and a one-line info bar under the graph; ⌘I again (or the
-bar's ×) hides them. On an image the cursor is a crosshair on a pixel: the
-bar reads its column and row (p and q, from 0, as in Igor), its x and y, and
-the value there, and follows the layers as you step through them. On a graph
-the cursor sits on a point of a trace as it is drawn (its slope, with dy/dx on
-in Plot Options): the bar reads the point number (from 0), x and y; when the
-graph has several traces, the bar picks which one.
+bar's ×) hides them. On an image the cursor is on a pixel: the bar reads its
+column and row (p and q, from 0, as in Igor), its x and y, and the value
+there, and follows the layers as you step through them. On a graph the cursor
+sits on a point of a trace as it is drawn (its slope, with dy/dx on in Plot
+Options): the bar reads the point number (from 0), x and y; when the graph has
+several traces, the bar picks which one.
+
+Image windows and the windows of a profile have four such cursors, A to D: see
+pyathina.image_cursors and pyathina.graph_cursors.
 
 The bar never makes its window wider. In a window too narrow for the whole
 line it leaves out the layer, then the pixel or point number, then the
@@ -52,7 +55,6 @@ from pyathina import plot_options
 from pyathina.drawing import above_drawing
 from pyathina.formatting import compact_number
 from pyathina.models import is_uneven, nearest_pixel, pixel_places
-from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.shortcut_cheatsheet import native_shortcut_text
 
@@ -105,7 +107,7 @@ def _pixel_centre(readout: ImageReadout, column: int, row: int) -> tuple[float, 
     )
 
 
-def _pixel_under(readout: ImageReadout, x: float, y: float) -> tuple[int, int]:
+def pixel_under(readout: ImageReadout, x: float, y: float) -> tuple[int, int]:
     """The pixel (column, row) drawn at (x, y), or the nearest."""
     rows, columns = np.asarray(readout.image).shape
     rect = readout.rect
@@ -203,11 +205,6 @@ def _number(value, digits: int = _DIGITS) -> str:
     return compact_number(number, digits)
 
 
-def _quantity(name: str, value, unit: str = "") -> str:
-    text = f"{name} = {_number(value)}"
-    return f"{text} {unit}" if unit else text
-
-
 @dataclass
 class Quantity:
     """One reading of the info line: ``name = number unit``."""
@@ -215,14 +212,32 @@ class Quantity:
     name: str
     value: object
     unit: str = ""
+    digits: int = _DIGITS
+
+    def number(self) -> str:
+        return _number(self.value, self.digits)
 
     def text(self) -> str:
-        return _quantity(self.name, self.value, self.unit)
+        return f"{self.name} = {self.bare()}"
 
     def bare(self) -> str:
         """The number and unit without the name."""
-        number = _number(self.value)
-        return f"{number} {self.unit}" if self.unit else number
+        return f"{self.number()} {self.unit}" if self.unit else self.number()
+
+
+def digits_apart(places, index: int) -> int:
+    """How many digits tell a place from the ones before and after it: with
+    seven, points 0.0001 eV apart at 7112 eV read the same, and all seconds
+    since 1970 too. (What twelve do not tell apart is rounding.)"""
+    here, *beside = (float(places[at]) for at in (index, index - 1, index + 1) if 0 <= at < len(places))
+    beside = [other for other in beside if math.isfinite(other) and not math.isclose(other, here, rel_tol=1e-12)]
+    return next(
+        (
+            digits for digits in range(_DIGITS, 13)
+            if all(_number(here, digits) != _number(other, digits) for other in beside)
+        ),
+        _DIGITS,
+    )
 
 
 def info_lines(
@@ -240,7 +255,7 @@ def info_lines(
         readings.append(value.text())
     units = {quantity.unit for quantity in where}
     if len(where) > 1 and len(units) == 1 and where[0].unit:
-        place = ", ".join(_number(q.value) for q in where) + f" {where[0].unit}"
+        place = ", ".join(q.number() for q in where) + f" {where[0].unit}"
     else:
         place = ", ".join(quantity.bare() for quantity in where)
     bare = [place, value.bare() if value is not None else ""]
@@ -257,6 +272,53 @@ def info_lines(
     return list(dict.fromkeys(line for line in lines if line))
 
 
+@dataclass
+class PixelReading:
+    """What a cursor reads on its pixel (see ImageReadout)."""
+
+    column: int
+    row: int
+    x: Quantity
+    y: Quantity
+    value: Quantity
+    more: list[str]  # further readings of the pixel, as texts
+    extra: list[str]  # the layer
+    short_digits: int | None = None
+    value_alone: bool = False
+
+    @property
+    def index(self) -> str:
+        return f"p {self.column}, q {self.row}"
+
+    def lines(self) -> list[str]:
+        """The whole line and its shorter forms (:func:`info_lines`)."""
+        x, y, value = self.x, self.y, self.value
+        lines = info_lines(self.index, [x, y], value, [*self.more, *self.extra])
+        if self.short_digits:
+            x, y, value = (
+                Quantity(one.name, _number(one.value, self.short_digits), one.unit)
+                for one in (x, y, value)
+            )
+            lines = [lines[0], *info_lines(self.index, [x, y], value)]
+        if self.value_alone:
+            lines.append(value.bare())
+        return list(dict.fromkeys(lines))
+
+
+@dataclass
+class PointReading:
+    """What a cursor reads on a graph: a point of a curve, or a free place."""
+
+    index: str  # "point 12", or "free"
+    x: Quantity
+    y: Quantity
+    side: str = ""  # of its y axis, "left" or "right", on a graph with both
+
+    def lines(self) -> list[str]:
+        """The whole line and its shorter forms (:func:`info_lines`)."""
+        return info_lines(self.index, [self.x, self.y])
+
+
 def _nearest(coords: np.ndarray, value: float) -> int:
     coords = np.asarray(coords, dtype=np.float64)
     if coords.size == 0:
@@ -268,14 +330,100 @@ def _nearest(coords: np.ndarray, value: float) -> int:
     return int(np.nanargmin(distance))
 
 
-class InfoBar(QFrame):
-    """The line under the graph that reads cursor A.
+def _smallest(distance: np.ndarray, beside: int) -> int:
+    """Where the smallest of these (one is finite) is; of two as small, the
+    one nearer to ``beside``."""
+    near = np.flatnonzero(distance == np.nanmin(distance))
+    return int(near[np.argmin(np.abs(near - beside))])
 
-    It never makes the window wider: ``set_lines`` takes the line and its
-    shorter forms, and the bar shows the first that fits (the last cut with
-    "…" when none does). The tooltip and right-click > Copy line give the
-    whole line.
+
+class ReadingLine(QLabel):
+    """A line of readings that never makes its window wider: ``set_lines``
+    takes the line and its shorter forms, and the first that fits shows (the
+    last cut with "…" when none does). The tooltip and right-click > Copy
+    line give the whole line.
     """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # Ignored: the label takes the room there is and asks for none, so
+        # its text never sets the window's minimum width.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_menu)
+        self._whole = ""
+        self._lines: list[str] = [""]
+        self._level = 0  # which of the lines shows
+
+    def set_lines(self, lines: list[str], whole: str | None = None) -> None:
+        """Show the first of ``lines`` that fits. ``whole``: the line to
+        copy, when it is not the first of them."""
+        self._lines = [str(line) for line in lines if str(line)] or [""]
+        self._whole = self._lines[0] if whole is None else whole
+        self._fit(fresh=False)
+
+    def whole(self) -> str:
+        """The whole line, however much of it shows."""
+        return self._whole
+
+    def copy_line(self) -> None:
+        QApplication.clipboard().setText(self._whole)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().resizeEvent(event)
+        self._fit(fresh=True)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._fit(fresh=True)
+
+    def _fit(self, *, fresh: bool) -> None:
+        """Show the most detailed line that fits. A new width (``fresh``)
+        chooses anew; while the cursor moves, a longer form comes back only
+        with room to spare, so numbers of other lengths don't make the line
+        jump between forms."""
+        lines = self._lines
+        metrics = self.fontMetrics()
+        width = max(0, self.contentsRect().width())
+
+        def fits(index: int, slack: int = 0) -> bool:
+            return metrics.horizontalAdvance(lines[index]) + slack <= width
+
+        last = len(lines) - 1
+        level = 0 if fresh else min(self._level, last)
+        if not fits(level):
+            level = next((i for i in range(level + 1, last + 1) if fits(i)), last)
+        elif not fresh:
+            slack = metrics.horizontalAdvance("000")
+            while level > 0 and fits(level - 1, slack):
+                level -= 1
+        self._level = level
+        text = lines[level]
+        if not fits(level):
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+        if self.text() != text:
+            self.setText(text)
+        if text == self._whole:
+            tip = "Select to copy; right-click > Copy line copies all of it"
+        else:
+            tip = f"{self._whole}\n\nRight-click > Copy line copies all of it"
+        self.setToolTip(tip)
+
+    def _show_menu(self, position: QPoint) -> None:
+        menu = QMenu(self)
+        if self.hasSelectedText():
+            selected = self.selectedText()
+            menu.addAction("Copy", lambda: QApplication.clipboard().setText(selected))
+        menu.addAction("Copy line", self.copy_line)
+        menu.exec(self.mapToGlobal(position))
+        menu.deleteLater()
+
+
+class InfoBar(QFrame):
+    """The line under the graph that reads cursor A (see ReadingLine)."""
 
     close_requested = pyqtSignal()
     trace_chosen = pyqtSignal(int)
@@ -307,20 +455,7 @@ class InfoBar(QFrame):
         )
         self.cmb_trace.setMinimumContentsLength(TRACE_NAME_CHARACTERS)
         self.cmb_trace.hide()
-        self.lbl_values = plain_label()
-        self.lbl_values.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        # Ignored: the label takes the room the bar has and asks for none,
-        # so its text never sets the window's minimum width.
-        self.lbl_values.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        self.lbl_values.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.lbl_values.customContextMenuRequested.connect(self._show_menu)
-        self.lbl_values.installEventFilter(self)
-        self._lines: list[str] = [""]
-        self._level = 0  # which of the lines shows
+        self.lbl_values = ReadingLine()
         self.btn_close = QToolButton()
         self.btn_close.setText("×")
         self.btn_close.setAutoRaise(True)
@@ -335,21 +470,17 @@ class InfoBar(QFrame):
     def set_lines(self, lines: list[str]) -> None:
         """Show the first of ``lines`` (the whole line, then shorter forms
         of it) that fits the bar."""
-        self._lines = [str(line) for line in lines if str(line)] or [""]
-        self._fit(fresh=False)
-
-    def set_text(self, text: str) -> None:
-        self.set_lines([text])
+        self.lbl_values.set_lines(lines)
 
     def text(self) -> str:
         """The whole line, however much of it shows."""
-        return self._lines[0]
+        return self.lbl_values.whole()
 
     def shown_text(self) -> str:
         return self.lbl_values.text()
 
     def copy_line(self) -> None:
-        QApplication.clipboard().setText(self.text())
+        self.lbl_values.copy_line()
 
     def set_traces(self, names: list[str], current: int) -> None:
         with signals_blocked(self.cmb_trace):
@@ -362,56 +493,6 @@ class InfoBar(QFrame):
         self.cmb_trace.setToolTip(
             f"The trace cursor A sits on: {name}" if name else "The trace cursor A sits on"
         )
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
-        if watched is self.lbl_values and event.type() in (
-            QEvent.Type.Resize, QEvent.Type.FontChange
-        ):
-            self._fit(fresh=True)
-        return super().eventFilter(watched, event)
-
-    def _fit(self, *, fresh: bool) -> None:
-        """Show the most detailed line that fits. A new width (``fresh``)
-        chooses anew; while the cursor moves, a longer form comes back only
-        with room to spare, so numbers of other lengths don't make the line
-        jump between forms."""
-        label = self.lbl_values
-        lines = self._lines
-        metrics = label.fontMetrics()
-        width = max(0, label.contentsRect().width())
-
-        def fits(index: int, slack: int = 0) -> bool:
-            return metrics.horizontalAdvance(lines[index]) + slack <= width
-
-        last = len(lines) - 1
-        level = 0 if fresh else min(self._level, last)
-        if not fits(level):
-            level = next((i for i in range(level + 1, last + 1) if fits(i)), last)
-        elif not fresh:
-            slack = metrics.horizontalAdvance("000")
-            while level > 0 and fits(level - 1, slack):
-                level -= 1
-        self._level = level
-        text = lines[level]
-        if not fits(level):
-            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
-        if label.text() != text:
-            label.setText(text)
-        whole = lines[0]
-        if text == whole:
-            tip = "Select to copy; right-click > Copy line copies all of it"
-        else:
-            tip = f"{whole}\n\nRight-click > Copy line copies all of it"
-        label.setToolTip(tip)
-
-    def _show_menu(self, position: QPoint) -> None:
-        menu = QMenu(self)
-        if self.lbl_values.hasSelectedText():
-            selected = self.lbl_values.selectedText()
-            menu.addAction("Copy", lambda: QApplication.clipboard().setText(selected))
-        menu.addAction("Copy line", self.copy_line)
-        menu.exec(self.lbl_values.mapToGlobal(position))
-        menu.deleteLater()
 
 
 def default_traces(plot: pg.PlotItem) -> list[tuple[str, pg.PlotDataItem]]:
@@ -441,6 +522,7 @@ class InfoCursor(QObject):
     changed = pyqtSignal()
     # The cursor was removed (⌘I, the bar's ×, or hide()).
     hidden = pyqtSignal()
+    point = 0  # graph: the point on the trace
 
     def __init__(
         self,
@@ -457,26 +539,7 @@ class InfoCursor(QObject):
         self.view_box = plot.getViewBox()
         self._image_source = image_source
         self._traces = traces or (lambda: default_traces(self.plot))
-        self.bar = InfoBar(bar_parent, color)
-        self.bar.hide()
-        self.bar.close_requested.connect(self.hide)
-        self.bar.trace_chosen.connect(self._choose_trace)
-        pen = pg.mkPen(color, width=2.5)
-        self.target = pg.TargetItem(
-            pos=(0.0, 0.0),
-            size=13,
-            symbol="o",
-            pen=pen,
-            hoverPen=pg.mkPen(color, width=4),
-            brush=pg.mkBrush(0, 0, 0, 0),
-            hoverBrush=pg.mkBrush(0, 0, 0, 0),
-            movable=True,
-            label="A",
-            labelOpts={"color": color, "offset": (9, -9)},
-        )
-        hair = pg.mkPen(color, width=1, style=Qt.PenStyle.DashLine)
-        self.vline = pg.InfiniteLine(angle=90, movable=False, pen=hair)
-        self.hline = pg.InfiniteLine(angle=0, movable=False, pen=hair)
+        self._make_parts(bar_parent, color)
         for item, z in ((self.vline, 68), (self.hline, 68), (self.target, 70)):
             item.setZValue(z)
             item.hide()
@@ -488,7 +551,6 @@ class InfoCursor(QObject):
         self._placed = False  # put in the view the first time it shows
         self.column = 0  # image: the pixel
         self.row = 0
-        self.point = 0  # graph: the point on the trace
         self._last_x: float | None = None  # graph: the x read last
         self._trace_item: pg.PlotDataItem | None = None
         self._watched_trace: pg.PlotDataItem | None = None
@@ -496,13 +558,41 @@ class InfoCursor(QObject):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(0)
         self._refresh_timer.timeout.connect(self.refresh)
-        self._shortcuts: list[QShortcut] = []
-        if keys_widget is not None:
-            self._make_shortcuts(keys_widget)
+        self._shortcuts = [] if keys_widget is None else move_shortcuts(
+            keys_widget, self.step, **IMAGE_KEYS if self.is_image() else {}
+        )
         if image_source is None:  # a graph: it can have log axes
             self._log_watcher = LogModeWatcher(plot, self.schedule_refresh)
             for box in plot_options.boxes(plot).values():
                 box.toggled.connect(self.schedule_refresh)
+
+    def _make_parts(self, bar_parent: QWidget | None, color: str) -> None:
+        """The info bar, and the mark and its two lines on the plot."""
+        self.bar = InfoBar(bar_parent, color)
+        self.bar.hide()
+        self.bar.close_requested.connect(self.hide)
+        self.bar.trace_chosen.connect(self._choose_trace)
+        self.target = pg.TargetItem(
+            pos=(0.0, 0.0),
+            size=13,
+            symbol="o",
+            pen=pg.mkPen(color, width=2.5),
+            hoverPen=pg.mkPen(color, width=4),
+            brush=pg.mkBrush(0, 0, 0, 0),
+            hoverBrush=pg.mkBrush(0, 0, 0, 0),
+            movable=True,
+            label="A",
+            labelOpts={"color": color, "offset": (9, -9)},
+        )
+        hair = pg.mkPen(color, width=1, style=Qt.PenStyle.DashLine)
+        self.vline = pg.InfiniteLine(angle=90, movable=False, pen=hair)
+        self.hline = pg.InfiniteLine(angle=0, movable=False, pen=hair)
+
+    def _show_parts(self, shown: bool) -> None:
+        self.target.setVisible(shown)
+        self.vline.setVisible(shown)
+        self.hline.setVisible(shown and self.is_image())
+        self.bar.setVisible(shown)
 
     # ------------------------------------------------------------ state
     def is_image(self) -> bool:
@@ -516,10 +606,7 @@ class InfoCursor(QObject):
             return
         self._shown = True
         self._place_in_view()
-        self.target.show()
-        self.vline.show()
-        self.hline.setVisible(self.is_image())
-        self.bar.show()
+        self._show_parts(True)
         for shortcut in self._shortcuts:
             shortcut.setEnabled(True)
         self.refresh()
@@ -528,9 +615,7 @@ class InfoCursor(QObject):
         if not self._shown:
             return
         self._shown = False
-        for item in (self.target, self.vline, self.hline):
-            item.hide()
-        self.bar.hide()
+        self._show_parts(False)
         for shortcut in self._shortcuts:
             shortcut.setEnabled(False)
         self._watch_trace(None)
@@ -576,7 +661,7 @@ class InfoCursor(QObject):
                 and min(y0, y1) <= current[1] <= max(y0, y1)
             ):
                 return
-            self.column, self.row = _pixel_under(readout, x, y)
+            self.column, self.row = pixel_under(readout, x, y)
             self._placed = True
             return
         traces = self._current_traces()
@@ -664,9 +749,15 @@ class InfoCursor(QObject):
             if getattr(self.view_box, "_autoRangeNeedsUpdate", False):
                 self.view_box.updateAutoRange()
             self._place_in_view()
-        lines = self._refresh_image() if self.is_image() else self._refresh_graph()
-        self.bar.set_lines(lines)
+        self._show_reading(self._read_pixel() if self.is_image() else self._read_point())
         self.changed.emit()
+
+    def _show_reading(self, reading: PixelReading | PointReading | None) -> None:
+        self.bar.set_lines([self._nothing()] if reading is None else reading.lines())
+
+    def _nothing(self) -> str:
+        """What is said where there is no reading."""
+        return "No image" if self.is_image() else "No trace" if self._trace_item is None else "No point"
 
     def _set_target(self, x: float, y: float) -> None:
         self._syncing = True
@@ -677,11 +768,12 @@ class InfoCursor(QObject):
         finally:
             self._syncing = False
 
-    def _refresh_image(self) -> list[str]:
+    def _read_pixel(self) -> PixelReading | None:
+        """Put the cursor on its pixel and read it (None: no image)."""
         readout = self._readout()
         if readout is None:
             self.target.hide()
-            return ["No image"]
+            return None
         image = np.asarray(readout.image)
         rows, columns = image.shape
         self.column = max(0, min(self.column, columns - 1, len(readout.x) - 1))
@@ -695,35 +787,36 @@ class InfoCursor(QObject):
             for name, values, unit in readout.more_values
             if np.shape(values) == image.shape
         ]
-        index = f"p {self.column}, q {self.row}"
-        where = [
-            Quantity(readout.x_label or "x", x, readout.x_units),
-            Quantity(readout.y_label or "y", y, readout.y_units),
-        ]
-        reading = Quantity(readout.value_label or "value", value, readout.value_units)
-        lines = info_lines(index, where, reading, [*more, *readout.extra])
-        if readout.short_digits:
-            for quantity in (*where, reading):
-                quantity.value = _number(quantity.value, readout.short_digits)
-            lines = [lines[0], *info_lines(index, where, reading)]
-        if readout.value_alone:
-            lines.append(reading.bare())
-        return list(dict.fromkeys(lines))
+        return PixelReading(
+            self.column,
+            self.row,
+            Quantity(readout.x_label or "x", x, readout.x_units, digits_apart(readout.x, self.column)),
+            Quantity(readout.y_label or "y", y, readout.y_units, digits_apart(readout.y, self.row)),
+            Quantity(readout.value_label or "value", value, readout.value_units),
+            more,
+            list(readout.extra),
+            readout.short_digits,
+            readout.value_alone,
+        )
 
-    def _refresh_graph(self) -> list[str]:
-        traces = self._current_traces()
-        item = self._trace(traces)
-        self._watch_trace(item)
+    def _list_traces(self, traces, item) -> None:
         names = [name for name, _item in traces]
         index = next(
             (i for i, (_name, trace) in enumerate(traces) if trace is item), 0
         )
         self.bar.set_traces(names, index)
+
+    def _read_point(self) -> PointReading | None:
+        """Put the cursor on its point and read it (None: no point)."""
+        traces = self._current_traces()
+        item = self._trace(traces)
+        self._watch_trace(item)
+        self._list_traces(traces, item)
         position = self._point_position(item)
         if position is None:
             self.target.hide()
             self.vline.hide()
-            return ["No trace" if item is None else "No point"]
+            return None
         x, y = position
         self.point = min(self.point, len(plot_options.curve_drawn(item)[0]) - 1)
         if math.isfinite(x):
@@ -737,16 +830,17 @@ class InfoCursor(QObject):
         self.target.setVisible(math.isfinite(view_x) and math.isfinite(view_y))
         self.vline.setVisible(math.isfinite(view_x))
         x, y = self._axis_values(x, y)
-        own = []
-        for side in ("bottom", "left"):
-            axis = self.plot.getAxis(side)
-            name, unit = label_parts(axis.labelText)
-            own.append((name, unit or str(axis.labelUnits or "")))
-        (x_name, x_unit), (y_name, y_unit) = plot_options.names_drawn(self.plot, *own)
-        return info_lines(
-            f"point {self.point}",
-            [Quantity(x_name or "x", x, x_unit), Quantity(y_name or "y", y, y_unit)],
+        names = plot_options.names_drawn(
+            plot_options.modes_on(self.plot), self._axis_name("bottom"), self._axis_name("left")
         )
+        across, up = (Quantity(name or "xy"[at], (x, y)[at], unit) for at, (name, unit) in enumerate(names))
+        return PointReading(f"point {self.point}", across, up)
+
+    def _axis_name(self, side: str) -> tuple[str, str]:
+        """What an axis is called, and its unit."""
+        axis = self.plot.getAxis(side)
+        name, unit = label_parts(axis.labelText)
+        return name, unit or str(axis.labelUnits or "")
 
     def values(self) -> dict:
         """The cursor's place and value (image: column, row, x, y, value;
@@ -776,24 +870,21 @@ class InfoCursor(QObject):
     def _dragged(self, *_args) -> None:
         if self._syncing or not self._shown:
             return
-        position = self.target.pos()
-        if self.is_image():
-            readout = self._readout()
-            if readout is None:
-                return
-            self.column, self.row = _pixel_under(readout, position.x(), position.y())
-        else:
-            item = self._trace(self._current_traces())
-            if item is None:
-                return
-            self.point = self._nearest_point(item, position)
+        self._take_place(QPointF(self.target.pos()))
         self.refresh()
 
-    def _nearest_point(self, item, position: QPointF) -> int:
-        """The trace's point under ``position`` (in the view: on a log axis
-        the log10 of the value): the nearest in x when x only grows or only
-        falls (the cursor follows the mouse along the trace), else the
-        nearest on screen."""
+    def _take_place(self, position: QPointF) -> None:
+        """The pixel or point for a place of the view."""
+        if self.is_image():
+            readout = self._readout()
+            if readout is not None:
+                self.column, self.row = pixel_under(readout, position.x(), position.y())
+        elif (item := self._trace(self._current_traces())) is not None:
+            self.point = self._nearest_point(item, position)
+
+    def _points_in_view(self, item) -> tuple[np.ndarray, np.ndarray]:
+        """The points of a trace where the view has them (log axes: their
+        log10; NaN: no place)."""
         xs, ys = plot_options.curve_drawn(item)
         log_x, log_y = log_axes(self.plot)
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -803,19 +894,31 @@ class InfoCursor(QObject):
                 xs = np.where(xs > 0, np.log10(np.abs(xs)), np.nan)
             if log_y:
                 ys = np.where(ys > 0, np.log10(np.abs(ys)), np.nan)
-        steps = np.diff(xs[np.isfinite(xs)])
-        if steps.size and (np.all(steps >= 0) or np.all(steps <= 0)):
-            return _nearest(xs, position.x())
+        return xs, ys
+
+    def _pixel_size(self) -> tuple[float, float]:
+        """Of a screen pixel, in the view's numbers."""
         width, height = self.view_box.viewPixelSize()
-        width = width or 1.0
-        height = height or 1.0
+        return width or 1.0, height or 1.0
+
+    def _nearest_point(self, item, position: QPointF) -> int:
+        """The trace's point under ``position`` (in the view: on a log axis
+        the log10 of the value): the nearest in x when x only grows or only
+        falls (the cursor follows the mouse along the trace), else the
+        nearest on screen. Points that are not drawn are left out: the mouse
+        would lose the cursor there. Of two as near, the one beside the
+        cursor's own."""
+        xs, ys = self._points_in_view(item)
+        width, height = self._pixel_size()
+        steps = np.diff(xs[np.isfinite(xs)])
         with np.errstate(invalid="ignore"):
-            distance = np.hypot(
-                (xs - position.x()) / width, (ys - position.y()) / height
-            )
+            if steps.size and (np.all(steps >= 0) or np.all(steps <= 0)):
+                distance = np.where(np.isfinite(ys), np.abs(xs - position.x()), np.nan)
+            else:
+                distance = np.hypot((xs - position.x()) / width, (ys - position.y()) / height)
         if not np.isfinite(distance).any():
             return self.point
-        return int(np.nanargmin(distance))
+        return _smallest(distance, self.point)
 
     def move_to(self, x: float, y: float | None = None) -> None:
         """Put the cursor at the pixel or point nearest to (x, y)."""
@@ -898,21 +1001,29 @@ class InfoCursor(QObject):
         inverted = self.view_box.yInverted()
         return 1 if increasing == inverted else -1
 
-    def _make_shortcuts(self, widget: QWidget) -> None:
-        image = self.is_image()
-        base = "Alt+" if image else ""
-        moves = [("Left", -1, 0), ("Right", 1, 0)]
-        if image:
-            moves += [("Up", 0, -1), ("Down", 0, 1)]
-        for key, right, down in moves:
-            for shift, factor in (("", 1), ("Shift+", 10)):
-                shortcut = QShortcut(QKeySequence(f"{shift}{base}{key}"), widget)
-                shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-                shortcut.activated.connect(
-                    lambda r=right * factor, d=down * factor: self.step(r, d)
-                )
-                shortcut.setEnabled(False)
-                self._shortcuts.append(shortcut)
+
+_MOVES = {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}
+# On an image ←/→ step through the layers.
+IMAGE_KEYS = {"keys": tuple(_MOVES), "held": "Alt+"}
+
+
+def move_shortcuts(
+    widget: QWidget, step: Callable[[int, int], None], *, keys: tuple[str, ...] = ("Left", "Right"), held: str = ""
+) -> list[QShortcut]:
+    """The arrow keys of ``widget`` that call ``step(right, down)``; off
+    until a cursor shows."""
+    shortcuts = []
+    for key in keys:
+        right, down = _MOVES[key]
+        for shift, factor in (("", 1), ("Shift+", 10)):
+            shortcut = QShortcut(QKeySequence(f"{shift}{held}{key}"), widget)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(
+                lambda r=right * factor, d=down * factor: step(r, d)
+            )
+            shortcut.setEnabled(False)
+            shortcuts.append(shortcut)
+    return shortcuts
 
 
 def info_cursor_for(window) -> InfoCursor | None:

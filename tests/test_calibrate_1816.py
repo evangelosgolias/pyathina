@@ -8,13 +8,12 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication
 
 from pyathina.settings import use_isolated_settings
 
@@ -25,11 +24,10 @@ from pyathina import peak_fit as pf
 from pyathina.app_peak_fit import CALIBRATION_METADATA_KEY
 from pyathina.calibrate_dialog import CalibrateDialog, Calibration
 from pyathina.models import ImageStack
-from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.spectrum_sets import SpectrumSet
 from tests import test_calibrate
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.qt_cleanup import dispose
 
 
@@ -189,9 +187,7 @@ class RescaledTests(MainWindowTestCase):
         scaling = {axis: tuple(ends)}, {axis: name}, {axis: unit}
         if item.is_image:
             scaling[0].update(x=None, y=None)
-        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
-                patch.object(DatasetScalingDialog, "scaling", return_value=scaling):
-            self.window.set_item_scaling(item_id)
+        give_scaling(self.window, item_id, scaling)
         self.app.processEvents()
 
     def calibrate(self, open_dialog) -> tuple[bool, float]:

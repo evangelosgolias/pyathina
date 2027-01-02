@@ -589,6 +589,7 @@ _WRITE: dict[str, Callable[["_Writer", Mapping, _Code], _Code]] = {
     **dict.fromkeys(("partition_region", "partition_layer", "partition_wave", "save_current_view", "equal_lateral_dimensions"), _crop),
     **dict.fromkeys(("remove_images", "extract_images", "save_layer", "extract_image_to_folder"), _layers),
     "set_dataset_scaling": _scaled,
+    "set_value_units": lambda _writer, record, stack: _call("Scale", stack, units={"d": str(record["units"])}),
     "spectrum": lambda _writer, record, stack: _call(
         "Spectrum", stack, *(int(value) for value in record["region_pixel"]),
         **({} if record.get("statistic", "mean") == "mean" else {"statistic": record["statistic"]}),

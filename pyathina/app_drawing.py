@@ -9,7 +9,7 @@ from __future__ import annotations
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QThread, QTimer
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata, mark_has_place
@@ -17,9 +17,10 @@ from pyathina.data_browser_menu import show_shortcut_hint
 from pyathina.drawing import PROFILE_KIND, PROFILE_STYLE, DrawingLayer, normalize_style, with_drawing
 from pyathina.drawing_palette import DrawingPalette
 from pyathina.experiment import ExperimentItem
+from pyathina.graph_look import GraphLook
 from pyathina.measurement_marks import mark_units
 from pyathina.window_placement import place_beside
-from pyathina.qt_signals import signals_blocked
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.stack_display import StackDisplayWindow
 
 
@@ -68,6 +69,17 @@ class DrawingMixin:
         if look is not None:
             look.open_dialog()
 
+    def _console_axis_labels(self, axis: str | None, labels: str) -> list[str]:
+        """Igor's ModifyGraph noLabel, for the graph or image in front."""
+        if QThread.currentThread() is not self.thread():
+            raise RuntimeError("The axes of a graph need the athina window's thread.")
+        look = self._look_in_front()
+        if look is None:
+            return []
+        for name in look.axes if axis is None else [axis] if axis in look.axes else []:
+            look.set(name, "labels", labels)
+        return list(look.axes)
+
     def _has_legend_to_show(self) -> bool:
         """Images and plane profiles have none, nor a graph without names."""
         return bool(getattr(self._look_in_front(), "rows", ()))
@@ -94,11 +106,22 @@ class DrawingMixin:
             self._graph_in_front = None
             self._retarget_drawing_palette()
 
+    def _offer_in_graph_menu(self, look) -> None:
+        """What the right-click menu of a graph has of the main window."""
+        if isinstance(look, GraphLook):  # (not the image of a plane profile)
+            look.add_to_menu("Export Profiles…", lambda: self.export_profiles(window=look.window))
+        self._offer_scaling(look)
+        self._offer_drawing_tools(look)
+
     def _offer_drawing_tools(self, look) -> None:
         """Drawing tools in the right-click menu of a graph."""
         look.add_to_menu(
             "Drawing tools", lambda: self.toggle_drawing_tools(look.window),
             lambda action: self._update_drawing_tools_action(action, look.window),
+        )
+        look.add_to_menu(
+            "Clear drawings", lambda: self.clear_drawings(look.window),
+            lambda action: self._update_clear_drawings_action(action, look.window),
         )
 
     def _drawing_tools_open_on(self, window) -> bool:
@@ -137,10 +160,6 @@ class DrawingMixin:
         palette = self.drawing_palette
         if palette is None:
             palette = DrawingPalette(self)
-            # Still visible while it closes: Edit goes off.
-            palette.closed.connect(
-                lambda: self._sync_marking_edit_button(False)
-            )
             self.drawing_palette = palette
         self._draw_on(target)
         if not palette.isVisible():
@@ -148,7 +167,6 @@ class DrawingMixin:
             place_beside(palette, target if target is not None else self)
         palette.show()
         palette.raise_()
-        self._sync_marking_edit_button()
         if target is not None:
             place = "graph" if palette.layer.on_graph else "image"
             self.statusBar().showMessage(
@@ -167,7 +185,6 @@ class DrawingMixin:
         palette = self.drawing_palette
         if palette is not None and palette.isVisible():
             self._draw_on(self._drawing_target())
-            self._sync_marking_edit_button()
 
     def _update_drawing_tools_action(self, action, window) -> None:
         """The Drawing tools item of a window's menu: checked while open there."""
@@ -178,36 +195,29 @@ class DrawingMixin:
             self._effective_command_shortcuts().get("drawing_tools", ""),
         )
 
-    def set_active_measurement_marking_editing(self, enabled: bool) -> None:
-        """Edit (Measurements): marks are drawing objects, so Edit opens
+    def clear_drawings(self, window) -> None:
+        """Clear all of the drawing tools, without opening them (the
+        right-click menu of an image or a graph)."""
+        layer = self._drawing_layer_of(window)
+        if layer is not None and layer.clear_all():
+            tools = self._effective_command_shortcuts().get("drawing_tools", "")
+            self.statusBar().showMessage(
+                f"Cleared the drawings on {window.windowTitle()}. To bring them back: "
+                f"Drawing tools{f' ({native_shortcut_text(tools)})' if tools else ''}, "
+                f"then {native_shortcut_text('Ctrl+Z')}."
+            )
+
+    def _update_clear_drawings_action(self, action, window) -> None:
+        layer = self._drawing_layer_of(window)
+        action.setEnabled(layer is not None and bool(layer.shown_items()))
+
+    def edit_measurement_marks(self, window: StackDisplayWindow) -> None:
+        """Edit… (Image measurements): marks are drawing objects, so it opens
         the drawing tools on the image with the selection tool, where marks
-        move, relabel (double-click), restyle and delete. Edit off closes
-        them."""
-        if enabled and not self._drawing_on_image():
-            self._graph_in_front = None
-            self._open_drawing_tools(self._drawing_target())
-            if self.drawing_palette.layer is not None:
-                self.drawing_palette.layer.set_tool("select")
-        elif not enabled and self._drawing_on_image():
-            self.drawing_palette.close()
-        self._sync_marking_edit_button()
-
-    def _drawing_on_image(self) -> bool:
-        """Whether the drawing tools are open, and not for a graph."""
-        palette = self.drawing_palette
-        return palette is not None and palette.isVisible() and (
-            palette.layer is None or palette.layer is self._drawing_layer_of(self._active_stack_display_window)
-        )
-
-    def _sync_marking_edit_button(self, checked: bool | None = None) -> None:
-        """Edit (Measurements) is checked while the drawing tools are open on
-        an image."""
-        button = self.processing.btn_edit_measurement_markings
-        if checked is None:
-            checked = self._drawing_on_image()
-        if button.isChecked() != checked:
-            with signals_blocked(button):
-                button.setChecked(checked)
+        move, relabel (double-click), restyle and delete."""
+        self._graph_in_front = None
+        self._open_drawing_tools(window)
+        self.drawing_palette.layer.set_tool("select")
 
     @staticmethod
     def _replace_item_attrs(item: ExperimentItem, attrs: dict) -> None:

@@ -33,7 +33,7 @@ The menu bar is **File**, **Edit**, **Data**, **Image**, **Profiles**, **Analysi
   element maps, the reference fit, the OD spectrum, an RGB composite).
 * **Graph** is for what a graph or an image window shows: Plot Y vs X (:ref:`plot-y-vs-x`),
   **Axes…** and **Legend** (:ref:`axes-legend`), the contrast panel, **Display Settings** (views,
-  display ranges, Square Image), Info Cursor, Drawing Tools, **Measure**, Linked View (checked
+  display ranges, Square Image), Info Cursor, Drawing Tools, **Measure Distances** (I), Linked View (checked
   while the front image is linked), Overlay, Slice Viewer, New Figure and Figures, the pages for
   a paper (:ref:`figure-page`), **Duplicate Graph** (⇧D: :ref:`duplicate-graph`), and Save Graph
   and Saved Graphs, which opens a saved graph again as it was (:ref:`saved-graphs`).
@@ -123,19 +123,19 @@ into one large map (:ref:`stitch-images`).
 
 In the **Explore** tab, **Linked view** couples two calibrated windows with
 matching X/Y units: pan, zoom or change the layer of either one. Giving one of them other units
-(**Set dataset scaling**) unlinks them. **Save view / Apply view** (**⇧S** /
-**S**) reuses a view; **Grab default / Apply settings** (**⇧C**) gives another
+(**Change Scaling…**) unlinks them. **Save view / Apply view** (**⇧S** /
+**S**) reuses a view; **Get settings / Set settings** (**⇧C**) gives another
 window the display range with its **Lock**, the colormap, **1:1** and
-**Tight**. Hold Shift on the apply buttons to apply to all visible image
+**Tight**. Hold Shift on **Apply view** or **Set settings** for all visible image
 windows.
 
-**Distance** or **Angle** (key **I**) opens the measurement window: drag the
-cursors, press **Save** to mark the result on the image, **Undo** or **Clear**
-to remove markings. **⌘T** opens the drawing tools for text, arrows and
+**Measure distances** (key **I**) opens the panel **Image measurements**: drag the
+cursors or type their places, read the distance and the angle, set a scale, and mark
+the result on the image (:ref:`measuring`). **⌘T** opens the drawing tools for text, arrows and
 shapes on the image or graph in front, a calibrated scale bar and a color wheel (a key for maps
 of angles) (:ref:`drawing`). Double-click the numbers of an axis, its title or a name in
 the legend to change how it looks (:doc:`how_to_axes_legend`).
-Measurement **Set scale...** does not rewrite dataset coordinates. More:
+Its **Set scale** does not rewrite dataset coordinates. More:
 :doc:`how_to_display_export`, :doc:`how_to_profiles`.
 
 XPS profiles
@@ -344,7 +344,7 @@ confirmation because unsaved work will be discarded.
 For a figure, use **Copy** in the image window or ⌘C in any graph or image
 window: it copies the figure with axes. For dataset
 interchange select the item and choose **File > Export > Image/stack...**; for curves
-choose **File > Export > Profile as TXT...**. Rendered figures reflect contrast and
+choose **File > Export > Export Profiles…** (:ref:`export-profiles`). Rendered figures reflect contrast and
 annotations. Choose numerical TIFF output when you need image values rather
 than the displayed colors. More: :doc:`how_to_display_export`.
 

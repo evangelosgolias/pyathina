@@ -29,12 +29,19 @@ What to do with the mouse
    * - Change the title of an axis
      - **Double-click it** and type. Return or a click elsewhere takes it, Esc does not. Nothing typed brings the
        automatic title back.
+   * - Change the title above the graph
+     - **Double-click it** and type. Nothing typed takes it away, and the graph gets its room.
+   * - Show or hide the title above the graph
+     - Right-click > **Title**. On a graph without one you type it there.
    * - Rename a curve in the legend
      - **Double-click its name** and type
    * - Show or hide the legend, also of one curve
      - **Graph > Legend**, or right-click > **Legend**
+   * - Put the names in the legend in another order
+     - **Drag a name** up or down; a line shows where it goes. Each name keeps its color and its curve, and the curves
+       stay as they lie over each other. A curve that you add later comes last.
    * - Move the legend
-     - **Drag** it
+     - **Drag** it by the line beside a name, or drag a name out of it
    * - Change the color, line or symbols of a curve
      - **Double-click the curve**
    * - Write on the graph, draw arrows and shapes
@@ -63,18 +70,26 @@ The dialog Axis
    * - Box
      - What it sets
    * - **Axis**
-     - Which axis you change: **Bottom** or **Left**.
+     - Which axis you change: **Bottom**, **Left** or **All**. **All** sets the minor ticks, where ticks point, labels,
+       decimals and text size of all axes at once; a box is empty where the axes differ. What belongs to one axis is gray
+       there.
    * - **Title**
      - The words beside the axis, with the :ref:`codes <typed-codes>` below.
    * - **Range**
-     - The first and the last number. From a higher to a lower one turns the axis of a graph round, as for binding
-       energies. One of the two boxes can stay automatic.
+     - The lowest and the highest number. One of the two boxes can stay automatic.
+   * - **Reverse**
+     - The axis runs the other way: from high to low in a graph, as for binding energies. It is ticked by itself where
+       athina draws an axis so. A range typed from high to low ticks it, too. Only the drawing turns: the data, their
+       order and what you measure stay, and so does a zoom.
    * - **Ticks every**
      - The step from one number to the next.
    * - **Minor ticks**
      - How many small ticks stand between two numbers; 0 for none.
    * - **Ticks point**
      - **Grid lines**, **Inside**, **Outside** or **No ticks**.
+   * - **Labels**
+     - What is written at the axis: **Numbers and title**, **Title only** or **None**. The graph takes the free room; the
+       ticks and the frame stay. Right-click > **Axis…** is the way back when nothing is left to double-click.
    * - **Decimals**
      - Digits after the point.
    * - **Text size**
@@ -84,12 +99,14 @@ The dialog Axis
 
 * **Gray is automatic, black is yours** (white in the dark appearance). A gray value follows when you zoom; a black one
   stays. Empty a box and it is automatic again.
-* **All Automatic** does so for all boxes of this axis, and takes the frame away.
+* **All Automatic** does so for all boxes of this axis, and takes the frame away. For **All** the titles and ranges stay.
 * **Autoscale** (⌘A) comes back to the range you typed.
-* **Save default** makes new graphs of the same kind begin like this one: ticks, minor ticks, decimals and text size of
-  both axes, the frame and the legend. Titles, ranges and **Ticks every** are not kept. The kinds are line, z, t, plane
+* **Save default** makes new graphs of the same kind begin like this one: ticks, minor ticks, labels, decimals and text
+  size of both axes, the frame and the legend. Titles, ranges and **Ticks every** are not kept. The kinds are line, z, t, plane
   and XPS profiles and saved profiles. Open windows stay as they are. To clear a default, press **All Automatic** for
-  both axes, have the legend as in a new graph, and press **Save default** again.
+  **All**, have the legend as in a new graph, and press **Save default** again.
+* In the :doc:`console <console_guide>`, ``ModifyGraph noLabel(bottom)=1`` leaves the title only, ``=2`` nothing and
+  ``=0`` brings both back, as in Igor; without ``(bottom)`` it is for all axes of the graph or image in front.
 * On a log axis **Ticks every**, **Minor ticks** and **Decimals** do nothing.
 
 .. _typed-codes:
@@ -97,7 +114,7 @@ The dialog Axis
 Subscripts, superscripts and Greek letters
 ------------------------------------------
 
-In titles, in names in the legend and in text you draw:
+In titles, also the one above the graph, in names in the legend and in text you draw:
 
 .. list-table::
    :header-rows: 1
@@ -130,7 +147,10 @@ Images
 Images and stacks have the same dialog for the axes above and at the left, and so have the three views of the
 :doc:`Slice viewer <basics/slice_viewer>`. All layers share it. What is different:
 
-* **Range** is the part of the image you see, up to its edge where a box is automatic. It does not turn the image round.
+* **Range** is the part of the image you see, up to its edge where a box is automatic.
+* **Reverse** turns the image over, against the way athina draws it: with y downwards, and in the x–y view of the Slice
+  viewer as **y up** says. The regions, lines, cursors, drawings, arrows and color wheels on the image turn with it, and
+  all coordinates stay as they are. **Rotate Image…** is what turns the data.
 * With **1:1** on, a range typed for one axis is shown from end to end, and as much of the other axis as has room. With a
   range on both you see all of both, and more along one of them.
 * **Ticks point** has **Outside** and **No ticks** only, since other ticks would lie on the image. There is no frame.
@@ -156,6 +176,8 @@ images (:ref:`drawing`) and work on the profile windows named above.
   its place in the window.
 * While the tools are open the mouse draws: press **Done** to use cursors, titles and legend again.
 * **Scale bar…** and **Color wheel…** are gray on a graph of curves. A plane profile is an image and has them.
+* Right-click > **Clear drawings** removes everything drawn on the graph without opening the tools; ⌘T, then ⌘Z brings it
+  back.
 * The drawing belongs to the window, not to the profile. It shows in a copy, an export and a figure.
 
 In the windows of the tools
@@ -168,13 +190,16 @@ the column of the **Slice viewer**, have the dialog, the titles and, where there
 * The look lasts **while the window is open** and is not kept with the experiment. So it is with the three views of the
   Slice viewer.
 * These graphs have no **Save default**, and the drawing tools do not work on them.
-* Two graphs under each other share the range of their x axis.
+* Two graphs under each other share the range of their x axis, and **Reverse**.
+* **Invert Axis** in the right-click menu of a graph turns that one graph only, and **All Automatic** leaves it so. Turn it back
+  in the same menu.
 * The purple axes at the right of the sum rules cannot be changed.
 
 On the figure page
 ------------------
 
-A panel has the look of its window: titles, range, ticks, frame, legend and drawing (:doc:`figure_page`). Double-click
+A panel has the look of its window: titles, range, ticks, frame, legend and drawing (:doc:`figure_page`). Above it
+stands the title that you typed; the name of a dataset, which a window puts there, does not. Double-click
 the numbers of an axis there for the same dialog. What you type on the page is for this panel only, and stays when the
 window changes. All text has the size of the journal, so there is no **Text size**.
 
@@ -188,16 +213,17 @@ cropped, turned or scaled. Type the title and the range once more if you want th
 The other axis keeps its look. A drawing stays at its numbers: move it if it no longer fits.
 
 When an open profile window or **XMCD sum rules** comes to show another dataset, the name you typed for its curve in the
-legend goes, and comes back with its dataset. Titles, ranges and the drawing stay; a message in the window says so.
+legend goes, and comes back with its dataset. Titles, also the one you typed above the graph, ranges and the
+drawing stay; a message in the window says so.
 
 What is kept
 ------------
 
-* **Save Experiment** keeps the look and the drawing of every open window of a profile, and the look of the axes of every
-  open image. (What you draw on an image is kept with the dataset.)
-* **Closing the window ends its look.** Opened again, the graph is as new. To keep it, leave the window open, or put it in
-  a figure (**Graph > New Figure**), which keeps its look. An image can also be kept as a :ref:`saved graph
-  <saved-graphs>`.
+* **Save Experiment** keeps the look and the drawing of every open window of a profile, for a saved profile also its
+  Plot Options (log axes, grid), and the look of the axes of every open image. (What you draw on an image is kept with the dataset.)
+* **Closing the window ends its look.** Opened again from the Data Browser, the graph is as new. To keep it, choose
+  **Graph > Save Graph…**: a :ref:`saved graph <saved-graphs>` opens again as it was, with all its curves, its legend and
+  its axes. Or put it in a figure (**Graph > New Figure**), which keeps its look too.
 * **Save default** is kept on this computer, for all experiments.
 
 Example: from a Z profile to a figure

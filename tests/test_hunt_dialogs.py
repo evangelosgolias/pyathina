@@ -122,17 +122,6 @@ class DialogTests(MainWindowTestCase):
             dialog.reject()
         asked.assert_not_called()
 
-    def test_a_one_point_axis_follows_its_start(self) -> None:
-        from pyathina.operation_dialogs import DatasetScalingDialog
-
-        dialog = DatasetScalingDialog(ImageStack(np.zeros((1, 4, 4)), name="img"))
-        self.addCleanup(dialog.deleteLater)
-        row = dialog._rows["z"]
-        row["start"].setText("708.5")
-        row["start"].editingFinished.emit()
-        ranges, _labels, _units = dialog.scaling()
-        self.assertEqual(ranges["z"], (708.5, 708.5))
-
 
 if __name__ == "__main__":
     unittest.main()

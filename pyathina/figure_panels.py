@@ -468,6 +468,10 @@ class Axis:
         return self._item.own
 
     @property
+    def labels(self) -> str:
+        return self._item.labels
+
+    @property
     def tick(self) -> float:
         """The length of its ticks, inside the plot where negative. Beside an
         image outside: on a dark one nobody saw those inside."""
@@ -478,11 +482,9 @@ class Axis:
     def now(self, length: float, *, upright: bool) -> dict:
         """What it shows at this length, for the Axis dialog."""
         marks, numbers = self.ticks(length, upright=upright)
-        ends = (self.end, self.start) if upright else (self.start, self.end)
-        if self.on_image:
-            ends = tuple(sorted(ends))
+        ends = sorted((self.start, self.end))
         shown = shown_now(ends, self._item.scale, self._item.logMode, [place for place, _level in marks], numbers, length)
-        return {**shown, "ticks": self.own.get("ticks", "outside" if self.on_image else "inside")}
+        return {**shown, "ticks": self.own.get("ticks", "outside" if self.on_image else "inside"), "labels": self.labels}
 
     def _texts(self, values: Sequence[float], spacing) -> list[str]:
         item = self._item
@@ -574,23 +576,30 @@ def _wrapped(text: str, room: float) -> list[str]:
     )
 
 
+def _line_step(lines: list[str]) -> float:
+    """From one line of a title to the next, clear of small letters."""
+    return 1.12 * TEXT + max((_drop(one) + _rise(next_one) for one, next_one in zip(lines, lines[1:])), default=0.0)
+
+
 def put_axes(drawn: Drawn, sides: Sequence[Side], sizes: Sizes) -> None:
     """Paint the axes around a plot and count the room they take. Titles that
     are longer than their axis go on into the room beside it, and are written
     in two lines before they need more."""
     lengths = {True: drawn.height, False: drawn.width}
-    cap, usual_line = metrics().capHeight(), 1.12 * TEXT
+    cap = metrics().capHeight()
     room = dict.fromkeys(("left", "top", "right", "bottom"), 0.0)
     laid = []
     for side in sides:
         length = lengths[side.upright]
         marks, numbers = side.axis.ticks(length, upright=side.upright)
+        if side.axis.labels != "both":
+            numbers = []
         widest = max((text_width(text) for _place, text in numbers), default=0.0)
         depth = side.out + max(0.0, side.tick)
         if numbers:
             depth += NUMBER_GAP + (widest if side.upright else cap)
         laid.append((side, length, marks, numbers, depth))
-        if not numbers:
+        if not numbers and side.axis.labels == "both":
             drawn.notes.append("its color bar has no numbers" if side.key == "bar" else "an axis has no numbers: show more of it")
         name = "right" if side.key == "bar" else side.key
         room[name] = max(room[name], depth)
@@ -604,22 +613,26 @@ def put_axes(drawn: Drawn, sides: Sequence[Side], sizes: Sizes) -> None:
         sign = -1.0 if side.key in ("left", "top") else 1.0
         zero = 0.0 if side.key in ("left", "top") else (drawn.width if side.upright else drawn.height)
         _paint_axis(drawn.around, side, length, marks, numbers, zero, sign, sizes)
-        numbers_from, numbers_to = zero + sign * side.out, zero + sign * depth
+        # (Without numbers a strip inside the plot, for the double-click on them.)
+        inside = 0.0 if side.axis.labels == "both" else cap
+        numbers_from, numbers_to = zero + sign * (side.out - inside), zero + sign * depth
         low, high = min(numbers_from, numbers_to), max(numbers_from, numbers_to)
         drawn.numbers[side.key] = (
             QRectF(low, 0.0, high - low, length) if side.upright else QRectF(0.0, low, length, high - low)
         )
-        words = side.words
-        if not words and side.axis.factor:
+        words, factor = side.words, side.axis.factor if side.axis.labels == "both" else ""
+        if side.axis.labels == "none":
+            continue
+        if not words and factor:
             words = ""  # the power of ten is said in any case
         elif words == "":
             continue
-        text = "name?" if words is None else " ".join(one for one in (words, side.axis.factor) if one)
+        text = "name?" if words is None else " ".join(one for one in (words, factor) if one)
         # Below the upright axis of a graph, and left of its lower one, there
         # is room already: a title too long goes on there.
         slack = room["bottom"] if side.upright else room["left"]
         lines = _wrapped(text, length + slack)
-        line = usual_line + max((_drop(one) + _rise(next_one) for one, next_one in zip(lines, lines[1:])), default=0.0)
+        line = _line_step(lines)
         longest = max(map(text_width, lines))
         middle = 0.5 * length
         if longest > length and side.upright:
@@ -846,7 +859,7 @@ class _Wheels(DrawingLayer):
         return render_wheel(
             max(24.0, float(record["radius"]) * self.wheel_pixels), float(record["first"]), float(record["last"]),
             lambda values: self._colors(values * degree), rotation, mirrored,
-        )
+        ).mirrored(*self.reversed())
 
     def scale_bar_label(self, length: float) -> str:
         return length_text(length, self.x_units)
@@ -864,6 +877,7 @@ class _WithAxes:
     axes: dict[str, Axis]
     real: dict[str, str]  # their titles, whatever was typed in the window
     of: dict
+    turned: dict[str, tuple[bool, bool]]  # as GraphLook.turned
 
     def _take_titles(self) -> None:
         self.real = self.of = {key: axis.words or "" for key, axis in self.axes.items()}
@@ -926,6 +940,7 @@ class ImagePanel(_WithAxes):
             "left": Axis(*(y_ends if downwards else y_ends[::-1]), viewer.plot.getAxis("left")),
         }
         self._take_titles()
+        self.turned = {name: viewer.look.turned(name) for name in self.axes}
         self.moves = moves_of(window.stack.data_array.attrs)
         self.of = {name: [*viewer.look.shows(name), self.moves] for name in self.axes}
         self.notes: list[str] = []  # what the maker of the window has to say
@@ -1097,6 +1112,7 @@ class ImagePanel(_WithAxes):
         ]
         layer = _Wheels(_view_on_page(drawn, self.area, self._inverted), self._lut, self.levels, self._degree)
         try:
+            layer.reversed = lambda: (self.turned["top"][0], self.turned["left"][0])
             layer.x_units, layer.mark_units = self._units
             layer.key_scale = pixel
             layer.figure = _on_page(pixel, sizes)
@@ -1184,6 +1200,7 @@ class Curve:
     style: ProfileCurveStyle
     dashed: bool = False  # the imaginary part of complex values
     typed: bool = False  # its name was typed in the window
+    place: int = 0  # in the legend
 
 
 def _color(name: str, opacity: float) -> QColor:
@@ -1201,14 +1218,15 @@ class GraphPanel(_WithAxes):
     def __init__(
         self, curves: Sequence[Curve], view, axes: dict[str, pg.AxisItem], words: dict[str, str | None], *,
         frame: bool = False, legend: bool | None = None, legend_place: Sequence[float] | None = None,
-        drawing: Sequence[dict] = (), plot: Sequence[float] | None = None,
+        drawing: Sequence[dict] = (), plot: Sequence[float] | None = None, title: str = "",
     ) -> None:
         """``view``: the graph's view box; ``axes``: its "left" and "bottom"
         axis, with what was typed for them; ``words``: what the data say an
         axis is called, where they say more than the graph (None: nobody
         knows); ``frame``, ``legend`` (None: nobody chose), ``legend_place``:
         as in the window; ``drawing``: what is drawn over it, and ``plot`` the
-        size of the window's plot in its pixels."""
+        size of the window's plot in its pixels; ``title``: the one typed above
+        it (the name of its dataset, which a window shows, is none for a page)."""
         self.curves = [curve for curve in curves if len(curve.x)]
         (x0, x1), (y0, y1) = view.viewRange()
         x_ends, y_ends = (x0, x1), (y1, y0)
@@ -1224,6 +1242,11 @@ class GraphPanel(_WithAxes):
             if text != "":
                 self.axes[key].words = text
         self._take_titles()
+        self.turned = {}
+        for key, turned in zip(("bottom", "left"), self._inverted):
+            before = getattr(axes[key], "turned_before", None)
+            self.turned[key] = turned, turned if before is None else before
+        self.title = title
         self.frame, self._legend, self._legend_place = frame, legend, legend_place
         self._log_axes = tuple(bool(axes[key].logMode) for key in ("bottom", "left"))
         self.notes: list[str] = []
@@ -1242,7 +1265,7 @@ class GraphPanel(_WithAxes):
             drawn.said[key] = axis.words or ""
             _look_at_title(panel, key, drawn, self.real[key])
             words = _word(panel, key, axis.words, typed="title" in axis.own)
-            if words is None:
+            if words is None and axis.labels != "none":
                 drawn.notes.append("an axis has no name: double-click “name?”")
             sides.append(Side(key, axis, words, tick=axis.tick))
         return sides
@@ -1250,7 +1273,27 @@ class GraphPanel(_WithAxes):
     def surroundings(self, panel: Panel, width: float, height: float, sizes: Sizes, choices: Choices) -> Drawn:
         drawn = Drawn(width, height)
         put_axes(drawn, self._sides(panel, drawn), sizes)
+        self._put_title(drawn, panel)
         return drawn
+
+    def _put_title(self, drawn: Drawn, panel: Panel) -> None:
+        drawn.said["title"] = self.title
+        text = _word(panel, "title", self.title, typed=True)
+        if not text:
+            return
+        lines = _wrapped(text, drawn.width)
+        line = _line_step(lines)
+        widest = max(map(text_width, lines))
+        if widest > drawn.width + 0.5:
+            drawn.notes.append("its title is longer than the graph")
+        below = TITLE_GAP + _drop(lines[-1])
+        for number, one in enumerate(reversed(lines)):
+            drawn.around.text(0.5 * drawn.width, -(below + number * line + metrics().descent()), one, align=0.5)
+        high = below + len(lines) * line + _rise(lines[0])
+        beside = max(0.0, 0.5 * (widest - drawn.width))
+        drawn.words["title"] = QRectF(0.5 * (drawn.width - widest), -high, widest, high - TITLE_GAP)
+        left, top, right, bottom = drawn.room
+        drawn.room = max(left, beside), max(top, high), max(right, beside), bottom
 
     def _placed(self, curve: Curve, width: float, height: float) -> tuple[np.ndarray, np.ndarray]:
         """The curve's points on the page, NaN where there is none."""
@@ -1275,6 +1318,7 @@ class GraphPanel(_WithAxes):
         if self.curves and not any(len(x) for x, _y in in_sight):
             drawn.notes.append("its curves lie outside its axes")
         put_axes(drawn, sides, sizes)
+        self._put_title(drawn, panel)
         if self.frame:
             _paint_frame(drawn, sides, sizes)
         layer = self._drawing_on(drawn, sizes)
@@ -1334,7 +1378,7 @@ class GraphPanel(_WithAxes):
     # .............................................................. the legend
     def _put_legend(self, drawn: Drawn, panel: Panel, points, sizes: Sizes) -> None:
         names = [_word(panel, curve.key, curve.name, typed=curve.typed) for curve in self.curves]
-        rows = [(curve, name) for curve, name in zip(self.curves, names) if name]
+        rows = sorted(((curve, name) for curve, name in zip(self.curves, names) if name), key=lambda row: row[0].place)
         for curve in self.curves:
             drawn.said[curve.key] = curve.name
         if not rows:

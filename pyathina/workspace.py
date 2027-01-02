@@ -164,7 +164,6 @@ from pyathina.operation_dialogs import (  # noqa: F401 (re-exported)
     BackgroundRemovalDialog,
     BinningDialog,
     CombineChunksDialog,
-    DatasetScalingDialog,
     DomainSegmentationDialog,
     EdgeDetectionDialog,
     FlattenBackgroundDialog,
@@ -185,7 +184,6 @@ from pyathina.plain_text import plain_label
 from pyathina.stack_display import (  # noqa: F401 (re-exported)
     CLOSE_AND_REMOVE_SHORTCUT,
     LAUNCH_MAX_ELONGATION,
-    MeasurementReportWindow,
     RegionStatisticsDialog,
     StackDisplayWindow,
 )
@@ -383,7 +381,7 @@ class WorkspaceDock(QWidget):
     open_experiment_requested = pyqtSignal()
     recent_menu_requested = pyqtSignal(object)
     import_experiment_nodes_requested = pyqtSignal(object, str)
-    display_requested = pyqtSignal(str)
+    display_requested = pyqtSignal(list)
     remove_items_requested = pyqtSignal(list)
     remove_folder_requested = pyqtSignal(str)
     # Rows of UserData (pyathina.app_user_data), by their key; "" for all of it.
@@ -402,7 +400,7 @@ class WorkspaceDock(QWidget):
     files_dropped = pyqtSignal(list, str, QPoint)
     show_analysis_geometry_requested = pyqtSignal(str)
     show_profile_overview_requested = pyqtSignal(str)
-    set_scaling_requested = pyqtSignal(str)
+    set_scaling_requested = pyqtSignal(object)  # the datasets selected
     average_item_requested = pyqtSignal(str)
     move_item_requested = pyqtSignal(str, str)
     move_items_requested = pyqtSignal(list, str)
@@ -421,6 +419,7 @@ class WorkspaceDock(QWidget):
     make_transient_stack_requested = pyqtSignal(list)
     xps_from_saved_settings_requested = pyqtSignal(list)
     append_profiles_to_graph_requested = pyqtSignal(list, object)
+    export_profiles_requested = pyqtSignal(list)
     plot_y_vs_x_requested = pyqtSignal(str, str)  # the two curves
     message_requested = pyqtSignal(str)  # for the status bar
     root_changed = pyqtSignal(str)
@@ -839,7 +838,7 @@ class WorkspaceDock(QWidget):
         self.btn_display = QPushButton("Display")
         self.btn_make_stack = QPushButton("Make stack")
         self.btn_metadata = QPushButton("Show metadata")
-        self.btn_scaling = QPushButton("Set dataset scaling")
+        self.btn_scaling = QPushButton("Change Scaling…")
         self.btn_remove = QPushButton("Remove")
         hidden_buttons = (
             self.btn_new_folder,
@@ -882,7 +881,7 @@ class WorkspaceDock(QWidget):
         actions_menu = QMenu(self.btn_actions_menu)
         self.action_make_stack = actions_menu.addAction("Make stack")
         self.action_metadata = actions_menu.addAction("Show metadata")
-        self.action_scaling = actions_menu.addAction("Set dataset scaling")
+        self.action_scaling = actions_menu.addAction("Change Scaling…")
         actions_menu.addSeparator()
         self.action_remove = actions_menu.addAction("Remove")
         self.btn_actions_menu.setMenu(actions_menu)
@@ -990,7 +989,7 @@ class WorkspaceDock(QWidget):
             self._emit_set_current_folder
         )
         self.btn_rename.clicked.connect(self._emit_rename_selected)
-        self.btn_display.clicked.connect(self._emit_display_selected)
+        self.btn_display.clicked.connect(self.display_selected_items)
         self.btn_make_stack.clicked.connect(self._emit_make_stack_selected)
         self.btn_metadata.clicked.connect(self._emit_metadata_selected)
         self.btn_scaling.clicked.connect(self._emit_scaling_selected)
@@ -1507,10 +1506,11 @@ class WorkspaceDock(QWidget):
         )
 
     def display_selected_items(self) -> None:
+        """Display, its button, Return and a double-click: everything selected."""
         item_ids, selected = self.selected_item_ids(), self.selected_node()
-        for item_id in item_ids:
-            self.display_requested.emit(item_id)
-        if not item_ids and selected is not None and selected[0] == "userdata_row":
+        if item_ids:
+            self.display_requested.emit(item_ids)
+        if selected is not None and selected[0] == "userdata_row":
             self.user_data_open_requested.emit(selected[1])
 
     def rename_selected(self) -> None:
@@ -1995,7 +1995,7 @@ class WorkspaceDock(QWidget):
         if node_type == "userdata_row":
             self.user_data_open_requested.emit(str(tree_item.data(0, Qt.ItemDataRole.UserRole)))
             return
-        self._emit_display_selected()
+        self.display_selected_items()
 
     def _handle_data_item_changed(
         self,
@@ -2281,13 +2281,12 @@ class WorkspaceDock(QWidget):
             or (is_folder and not is_root)
             or (row is not None and bool(row.flags() & Qt.ItemFlag.ItemIsEditable))
         )
-        self.btn_display.setEnabled(is_dataset or is_row)
+        self.btn_display.setEnabled(bool(selected_ids) or is_row)
         self.btn_make_stack.setEnabled(can_make_stack)
         # On a folder, Show metadata opens its note.
         self.btn_metadata.setEnabled(is_dataset or is_folder)
         self.btn_scaling.setEnabled(
-            selected_item is not None
-            and not is_backup
+            any(item is not None and item.kind != "backup" for item in stack_items)
         )
         of_user_data = selected is not None and selected[0].startswith("userdata")
         self.btn_remove.setEnabled(is_dataset or (is_folder and not is_root) or of_user_data)
@@ -2306,14 +2305,14 @@ class WorkspaceDock(QWidget):
             or self.btn_remove.isEnabled()
         )
         disabled_reasons = {
-            self.btn_display: "Select one dataset to display.",
+            self.btn_display: "Select a dataset to display, or several.",
             self.btn_make_stack: "Select at least two image datasets.",
             self.btn_metadata: (
                 "Select a dataset to inspect its metadata, or a folder for "
                 "its note."
             ),
             self.btn_scaling: (
-                "Select one non-backup dataset to edit coordinate scaling."
+                "Select datasets, no backups, to change the scaling of their axes."
             ),
             self.btn_remove: "Select a removable dataset or folder.",
         }
@@ -2384,13 +2383,6 @@ class WorkspaceDock(QWidget):
             if row is not None and row.flags() & Qt.ItemFlag.ItemIsEditable:
                 self.data_tree.editItem(row, 0)
 
-    def _emit_display_selected(self) -> None:
-        selected = self.selected_node()
-        if selected is not None and selected[0] == "userdata_row":
-            self.user_data_open_requested.emit(selected[1])
-            return
-        self._emit_for_selected_item(self.display_requested)
-
     def _emit_metadata_selected(self) -> None:
         selected = self.selected_node()
         if selected is not None and selected[0] == "folder":
@@ -2404,7 +2396,9 @@ class WorkspaceDock(QWidget):
             self.show_folder_note_requested.emit(selected[1])
 
     def _emit_scaling_selected(self) -> None:
-        self._emit_for_selected_item(self.set_scaling_requested)
+        item_ids = self.selected_item_ids()
+        if item_ids:
+            self.set_scaling_requested.emit(item_ids)
 
     def _emit_backup_selected(self) -> None:
         self._emit_for_selected_item(self.backup_item_requested)
@@ -2800,7 +2794,7 @@ class WorkspaceDock(QWidget):
                 [
                     DataBrowserMenuAction(
                         "Display",
-                        self._emit_display_selected,
+                        self.display_selected_items,
                     ),
                     DataBrowserMenuAction(
                         "Slice viewer",
@@ -2816,6 +2810,11 @@ class WorkspaceDock(QWidget):
                         "Plot Y vs X",
                         submenu=versus_menu,
                         enabled=len(profile_ids) == 2,
+                    ),
+                    DataBrowserMenuAction(
+                        "Export Profiles…",
+                        lambda: self.export_profiles_requested.emit(profile_ids),
+                        enabled=bool(profile_ids),
                     ),
                     DataBrowserMenuAction(
                         "Copy full path",
@@ -2854,9 +2853,9 @@ class WorkspaceDock(QWidget):
                         enabled=has_linked_profiles,
                     ),
                     DataBrowserMenuAction(
-                        "Set dataset scaling",
+                        "Change Scaling…",
                         self._emit_scaling_selected,
-                        enabled=selected_item is not None and not is_backup,
+                        enabled=bool(copyable),
                     ),
                     DataBrowserMenuAction(
                         "Back up dataset",

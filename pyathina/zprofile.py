@@ -35,6 +35,7 @@ from pyathina.plot_options import curve_drawn, shows_own_x
 from pyathina.models import is_uneven, runs_one_way
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow, scale_still_holds
+from pyathina.place_fields import PlaceRow
 from pyathina.plain_text import html_text, plain_label
 from pyathina.qt_signals import signals_blocked
 
@@ -429,8 +430,11 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
         self.operations_bar.hide()
 
+        self.places = PlaceRow(("Centre",), "area")
+        self.places.take_before(self.toolbar)
         outer.addWidget(self.toolbar)
         outer.addWidget(self.measurement_toolbar)
+        outer.addWidget(self.places)
         outer.addWidget(self.edit_compare_path)
         outer.addWidget(self.measurement_label)
         outer.addWidget(self.info_label)
@@ -479,6 +483,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
         self._roi = None
+        self.places.show_places([])
         self._x_label = "z"
         self._y_label = "Value"
         self._title = ""
@@ -1132,6 +1137,7 @@ class TProfileWindow(ZProfileWindow):
             self.btn_parameter_menu,
             self.chk_compare_profile,
             self.btn_curve_menu,
+            self.places,
         ):
             widget.hide()
         self.info_label.setText(

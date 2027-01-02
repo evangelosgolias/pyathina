@@ -1312,7 +1312,7 @@ class XMLDMapWindowTests(_FitWindow):
 
     def test_save_on_a_pixel_without_values(self) -> None:
         from pyathina.browser_items import _metadata_dict
-        from pyathina.operation_dialogs import DatasetScalingDialog
+        from pyathina.dataset_scaling import axes_now
 
         data = camera_images(25.0)
         data[:, 60, 60] = 1.0  # values, and nothing to fit
@@ -1335,7 +1335,7 @@ class XMLDMapWindowTests(_FitWindow):
         self.window._console_window().console.run_igor_line("Make/N=0 nothing")
         empty = self.item("nothing")
         self.assertEqual(_metadata_dict(empty)["coordinates"][empty.profile.dims[0]]["size"], 0)
-        DatasetScalingDialog(empty.profile).close()
+        self.assertEqual(axes_now(empty)["x"].size, 0)
 
     def test_arrows_on_the_other_maps_take_the_angles_of_their_own_fit(self) -> None:
         # An experiment holds maps of earlier fits too, and backups.

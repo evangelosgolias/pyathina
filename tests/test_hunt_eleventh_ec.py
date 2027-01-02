@@ -19,14 +19,13 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
 from PyQt6.QtGui import QMouseEvent
-from PyQt6.QtWidgets import QApplication, QDialog, QMenu
+from PyQt6.QtWidgets import QApplication, QMenu
 
-from pyathina import app_scaling
 from pyathina.complex_dialogs import CombineComplexDialog
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.viewer import FiniteLevelsImageItem
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.qt_cleanup import dispose
 
 PLAIN = Qt.KeyboardModifier.NoModifier
@@ -203,21 +202,12 @@ class ViewTests(ImageWindowCase):
         np.testing.assert_allclose(self.view(display), [[-0.05, 1.95], [-0.05, 2.95]])
 
     def scale(self, display, x_range, y_range, unit: str) -> None:
-        """Data > Set Scaling… of the window's image: first and last x and y."""
-        class Dialog:
-            def __init__(self, *_args) -> None: ...
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-            def deleteLater(self) -> None: ...  # noqa: N802 (Qt API)
-
-            def scaling(self):
-                names = {axis: axis for axis in "xyz"}
-                return {"x": x_range, "y": y_range, "z": None}, names, {"x": unit, "y": unit, "z": ""}
-
-        with patch.object(app_scaling, "DatasetScalingDialog", Dialog):
-            self.window.set_item_scaling(display.item_id)
+        """Change Scaling of the window's image: first and last x and y."""
+        names = {axis: axis for axis in "xyz"}
+        give_scaling(
+            self.window, display.item_id,
+            ({"x": x_range, "y": y_range, "z": None}, names, {"x": unit, "y": unit, "z": ""}),
+        )
         self.app.processEvents()
 
     def test_previous_view_and_the_marquee_stay_on_their_pixels_when_the_image_is_scaled(self) -> None:

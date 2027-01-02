@@ -26,16 +26,19 @@ from pyathina.export_dialogs import file_name, may_export_to, source_files_above
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.figure_export import picture_file, write_whole
 from pyathina.formatting import axis_unit, compact_number
-from pyathina.measurement_marks import NO_DISTANCE, mark_units, mark_values
+from pyathina.measurement_marks import mark_units
+from pyathina.measurement_panel import MeasurementPanel, Measuring, ScaleLine
 from pyathina.graph_look import GraphLook
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
+from pyathina.image_rois import LineOnImage
 from pyathina.info_cursor import (
     ImageReadout,
     InfoCursor,
     insert_bar_after,
     label_parts,
 )
-from pyathina.models import line_band, pixel_places
+from pyathina.models import line_band, pixel_places, place_on_image
+from pyathina.place_fields import PlaceRow
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.ui_features import say_in_window
@@ -79,7 +82,7 @@ def rows_are_values(z_axis) -> bool:
     return steps.size == 0 or bool(np.any(steps != 0.0) and (np.all(steps >= 0.0) or np.all(steps <= 0.0)))
 
 
-class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
+class LineSliceWindow(Measuring, LiveProfileHideMixin, QMainWindow):
     hidden = pyqtSignal()
     activated = pyqtSignal()
     distance_measurement_changed = pyqtSignal(object, object)
@@ -108,9 +111,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self._y_label = "z"
         self._source_name = ""
         self._analysis_metadata = None
-        self._measurement_scale = 1.0
-        self._measurement_reciprocal = False
-        self._measurement_two_pi = False
+        # The image's panel that the plane profile is measured in.
+        self.measurement_panel: MeasurementPanel | None = None
         self._line_draw_mode = False
         self._line_drag_active = False
         self._line_profile_defined = False
@@ -241,6 +243,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
                 first, second
             ),
         )
+        self.scale_line = ScaleLine(self.plot)
+        self.distance_measurement_changed.connect(lambda *_points: self.measurement_changed())
         # Point trace: the distance under the mouse (and the Measure
         # cursors) as dots on the image along the line.
         self.point_trace = PointTrace(
@@ -260,8 +264,9 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self.line_profile_band.setPen(QPen(Qt.PenStyle.NoPen))
         self.line_profile_band.setZValue(15)
         self.line_profile_band.hide()
-        self.line_roi = pg.LineSegmentROI(
+        self.line_roi = LineOnImage(
             [[0.0, 0.0], [1.0, 1.0]],
+            axes=self._axes,
             pen=pg.mkPen("y", width=2),
             hoverPen=pg.mkPen("c", width=2),
         )
@@ -305,8 +310,11 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         )
         self._histogram_shortcut.activated.connect(self.toggle_histogram)
 
+        self.places = PlaceRow(("From", "to"), "line")
+        self.places.take_before(self.toolbar)
         outer.addWidget(self.toolbar)
         outer.addWidget(self.histogram_row)
+        outer.addWidget(self.places)
         outer.addWidget(self.info_label)
         outer.addWidget(self.graphics, stretch=1)
         self.setCentralWidget(central)
@@ -332,6 +340,9 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self.spin_profile_width,
         ):
             widget.installEventFilter(self)
+
+    def _axes(self) -> tuple[np.ndarray, np.ndarray]:
+        return self._distance, self._z_values
 
     def _wheel_degree(self) -> float:
         from pyathina.angle_histogram import one_degree
@@ -417,10 +428,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
                 )
                 if is_on_histogram(self.hist, scene_pos):
                     return super().eventFilter(watched, event)
-                start = self._scene_pos_to_profile_point(
-                    scene_pos,
-                    clip=False,
-                )
+                start = self._scene_pos_to_line_end(scene_pos)
                 if start is None:
                     return False
                 self._line_start = start
@@ -433,10 +441,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
                 scene_pos = self.graphics.mapToScene(
                     event.position().toPoint()
                 )
-                end = self._scene_pos_to_profile_point(
-                    scene_pos,
-                    clip=False,
-                )
+                end = self._scene_pos_to_line_end(scene_pos)
                 if end is not None:
                     self._set_line_roi_points(self._line_start, end)
                     self._emit_line_profile_changed()
@@ -449,10 +454,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
                 scene_pos = self.graphics.mapToScene(
                     event.position().toPoint()
                 )
-                end = self._scene_pos_to_profile_point(
-                    scene_pos,
-                    clip=False,
-                )
+                end = self._scene_pos_to_line_end(scene_pos)
                 if end is None:
                     end = self._line_start
                 self._set_line_roi_points(self._line_start, end)
@@ -481,6 +483,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self._stack_name = ""
         self._profile_width = 1
         self._line_points = None
+        self.places.show_places([])
         self._x_label = "distance"
         self._y_label = "z"
         self._source_name = ""
@@ -577,6 +580,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     ) -> tuple[tuple[float, float], tuple[float, float]]:
         if not self.line_roi.isVisible():
             raise ValueError("Line ROI is not visible")
+        if self.line_roi.typed_ends is not None:
+            return self.line_roi.typed_ends
         self.plot.vb.updateMatrix()  # as the image windows' viewer
         handles = self.line_roi.getSceneHandlePositions()
         if len(handles) < 2:
@@ -622,7 +627,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self.line_profile_band.setPolygon(polygon)
         self.line_profile_band.show()
 
-    def _set_line_roi_points(self, start: QPointF, end: QPointF) -> None:
+    def _set_line_roi_points(self, start: QPointF, end: QPointF, *, typed: bool = False) -> None:
         x1, y1 = float(start.x()), float(start.y())
         x2, y2 = float(end.x()), float(end.y())
         state = self.line_roi.saveState()
@@ -630,24 +635,27 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         state["size"] = (1.0, 1.0)
         state["angle"] = 0.0
         state["points"] = [(x1, y1), (x2, y2)]
-        self.line_roi.setState(state)
+        # It moves one end after the other and tells of each: in between the line
+        # had no length, or went out of the image, and was measured like that.
+        with signals_blocked(self.line_roi):
+            self.line_roi.setState(state)
+        if typed:
+            self.line_roi.typed_ends = (x1, y1), (x2, y2)
         self.line_roi.setZValue(20)
         self._update_line_profile_band()
+        self.line_roi.sigRegionChanged.emit(self.line_roi)
+        self.line_roi.sigRegionChangeFinished.emit(self.line_roi)
 
-    def _scene_pos_to_profile_point(self, scene_pos, *, clip: bool) -> QPointF | None:
+    def _scene_pos_to_line_end(self, scene_pos) -> QPointF | None:
+        """Where an end of a line is drawn: on the plane (image_rois)."""
         if (
             self._slice_image.size == 0
             or self._distance.size == 0
             or self._z_values.size == 0
         ):
             return None
-        view_pos = self.plot.vb.mapSceneToView(scene_pos)
-        x = float(view_pos.x())
-        y = float(view_pos.y())
-        if clip:
-            x = min(max(x, float(np.min(self._distance))), float(np.max(self._distance)))
-            y = min(max(y, float(np.min(self._z_values))), float(np.max(self._z_values)))
-        return QPointF(x, y)
+        place = self.plot.vb.mapSceneToView(scene_pos)
+        return QPointF(*place_on_image(self._distance, self._z_values, place.x(), place.y()))
 
     def _emit_line_profile_changed(self) -> None:
         if not self.line_roi.isVisible():
@@ -678,19 +686,15 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
 
     def stop_distance_measurement(self) -> None:
         self._distance_measurement.set_enabled(False)
+        self.scale_line.hide()
         self.point_trace.update()
 
-    def distance_measurement_active(self) -> bool:
+    def measuring(self) -> bool:
         return self._distance_measurement.targets[0].isVisible()
-
-    def set_measurement_reciprocal(self, reciprocal: bool, *, two_pi: bool) -> None:
-        self._measurement_reciprocal = bool(reciprocal)
-        self._measurement_two_pi = bool(two_pi)
-        self.refresh_distance_measurement()
 
     def _point_trace_cursors(self) -> list[float]:
         """The distances of the Measure cursors shown (Point trace)."""
-        if not self.distance_measurement_active():
+        if not self.measuring():
             return []
         return [x for x, _y in self._distance_measurement.points()]
 
@@ -699,42 +703,26 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         pyathina.point_trace); [] removes ``source``'s dots."""
         point_trace_marks(self, self.plot).set_dots(source, dots)
 
-    def distance_measurement_values(self) -> dict:
-        first, second = self._distance_measurement.points()
-        return {
-            "first": first,
-            "second": second,
-            **mark_values(
-                [first, second], self._measurement_scale, self._measurement_two_pi, self.measurement_units()
-            ),
-        }
+    def measurement_mode(self) -> str:
+        return "distance"
+
+    def measurement_title(self) -> str:
+        return self.windowTitle()
+
+    def measurement_points(self) -> list[tuple[float, float]]:
+        return self._distance_measurement.points()
+
+    def move_measurement_point(self, index: int, x: float, y: float) -> None:
+        self._distance_measurement.move(index, x, y)
+
+    def measurement_image(self) -> tuple:
+        # (Not "or": a rectangle along a falling z counts as false.)
+        rect = QRectF() if self._image_rect is None else self._image_rect
+        return self._slice_image, self._distance, self._z_values, rect
 
     def measurement_units(self) -> str:
         """The units of distances on the plane (mark_units)."""
         return mark_units(axis_unit(self._x_label), axis_unit(self._y_label))
-
-    def set_measurement_scale(self, known_distance: float) -> None:
-        values = self.distance_measurement_values()
-        raw_distance = values["raw_distance"]
-        if raw_distance <= 0.0:
-            raise ValueError("The two cursors must be at different positions.")
-        if np.isnan(raw_distance):
-            raise ValueError(NO_DISTANCE)
-        value = float(known_distance)
-        if not np.isfinite(value) or value <= 0.0:
-            raise ValueError("Scale distance must be a positive number.")
-        self._measurement_scale = value / raw_distance
-        self.refresh_distance_measurement()
-
-    def reset_measurement_scale(self) -> None:
-        if self._measurement_scale != 1.0:
-            self._measurement_scale = 1.0
-            if self.distance_measurement_active():
-                self.refresh_distance_measurement()  # the report still had it
-
-    def refresh_distance_measurement(self) -> None:
-        points = self._distance_measurement.points()
-        self.distance_measurement_changed.emit(points[0], points[1])
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
@@ -755,7 +743,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         if scale_basis(analysis_metadata, x_label, y_label) != scale_basis(
             self._analysis_metadata, self._x_label, self._y_label
         ):
-            self.reset_measurement_scale()  # Set scale… was for another stack
+            self.remove_measurement_scale()  # Set scale… was for another stack
         self._distance = np.asarray(distance_axis, dtype=np.float64)
         self._z_values = np.asarray(z_axis, dtype=np.float64)
         self._slice_image = np.asarray(slice_image, dtype=np.float64)
@@ -818,6 +806,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self.autorange()
         self.update_histogram_from_visible_image()
         self.point_trace.update()
+        self.measurement_changed()  # the values under the cursors
 
     def make_info_cursor(self) -> InfoCursor:
         """Cursor A on the plane profile (⌘I): reads a value of the slice

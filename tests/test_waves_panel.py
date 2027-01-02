@@ -602,9 +602,10 @@ class WaveDialogTests(MainWindowTestCase):
         self.window.workspace.selected_item_ids = lambda: [self.ff]
         self.window._update_waves_target()
         self.assertEqual(processing.lbl_waves_target.text(), "Data folder: root:  ·  selected: ff")
-        with patch.object(self.window, "set_item_scaling") as scaling:
+        # Change Scaling takes no dataset by itself, not even the one selected.
+        with patch("pyathina.app_scaling.run_dialog", return_value=False) as asked:
             processing.waves_buttons["scaling"].click()
-        scaling.assert_called_once_with(self.ff)
+        self.assertEqual(asked.call_args.args[0].waves.items(), [])
 
 
 if __name__ == "__main__":

@@ -66,14 +66,14 @@ from pyathina.region_operations import partition_stack
 from pyathina.theme import widget_role
 from pyathina.workspace import (
     BackgroundRemovalDialog,
-    DatasetScalingDialog,
     FlattenBackgroundDialog,
     ImageFilterDialog,
     XMLDFitDialog,
 )
 from pyathina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyathina.xmld import fit_xmld_map
-from tests.main_window_case import MainWindowTestCase
+from pyathina.waves_dialogs import ChangeScalingDialog
+from tests.main_window_case import MainWindowTestCase, change_scaling, type_scaling
 from tests.qt_cleanup import dispose
 
 
@@ -1428,7 +1428,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.processing.btn_inspect_xmld.click()
         self.assertEqual(len(self.window.xmld_fit_windows), 1)
         self.assertTrue(cursor.is_shown())
-        cursor.bar.close_requested.emit()
+        cursor.cursors.strip.btn_close.click()
         self.app.processEvents()
         self.assertEqual(self.window.xmld_fit_windows, [])
 
@@ -3674,64 +3674,6 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(scaled.axis_label("x"), "position (um)")
         self.assertEqual(scaled.axis_label("z"), "energy (eV)")
 
-    def test_dataset_scaling_dialog_opens_for_image_stack(self) -> None:
-        dialog = DatasetScalingDialog(
-            ImageStack(np.zeros((2, 3, 4)), name="scaling dialog")
-        )
-        try:
-            self.assertEqual(set(dialog._rows), {"z", "y", "x"})
-            self.assertEqual(dialog._axis_calculated_field("x"), "step")
-            self.assertFalse(dialog._rows["x"]["step"].isEnabled())
-        finally:
-            dialog.close()
-
-    def test_dataset_scaling_dialog_calculates_step_from_start_end(self) -> None:
-        dialog = DatasetScalingDialog(
-            ImageStack(np.zeros((2, 3, 4)), name="scaling step")
-        )
-        try:
-            dialog._rows["x"]["start"].setText("-2")
-            dialog._rows["x"]["end"].setText("2")
-            dialog._update_axis_calculated("x")
-
-            self.assertAlmostEqual(
-                float(dialog._rows["x"]["step"].text()),
-                4.0 / 3.0,
-            )
-            ranges, _labels, _units = dialog.scaling()
-            self.assertEqual(ranges["x"], (-2.0, 2.0))
-            # A field shows the beginning of a long number: it read 33333333333.
-            for row in dialog._rows.values():
-                for key in ("step", "label"):
-                    self.assertEqual(row[key].cursorPosition(), 0)
-        finally:
-            dialog.close()
-
-    def test_dataset_scaling_dialog_can_calculate_end_or_start(self) -> None:
-        dialog = DatasetScalingDialog(
-            ImageStack(np.zeros((2, 3, 4)), name="scaling alternate")
-        )
-        try:
-            x_calc = dialog._rows["x"]["calculated"]
-            x_calc.setCurrentIndex(x_calc.findData("end"))
-            dialog._rows["x"]["start"].setText("10")
-            dialog._rows["x"]["step"].setText("0.5")
-            dialog._update_axis_calculated("x")
-
-            self.assertFalse(dialog._rows["x"]["end"].isEnabled())
-            self.assertAlmostEqual(float(dialog._rows["x"]["end"].text()), 11.5)
-
-            y_calc = dialog._rows["y"]["calculated"]
-            y_calc.setCurrentIndex(y_calc.findData("start"))
-            dialog._rows["y"]["step"].setText("2")
-            dialog._rows["y"]["end"].setText("14")
-            dialog._update_axis_calculated("y")
-
-            self.assertFalse(dialog._rows["y"]["start"].isEnabled())
-            self.assertAlmostEqual(float(dialog._rows["y"]["start"].text()), 10.0)
-        finally:
-            dialog.close()
-
     def test_dataset_scaling_keeps_the_points_of_axes_not_edited(self) -> None:
         # Energies with finer steps at an edge: typing the pixel size of x, or
         # a spectrum's units, replaced them by evenly spaced ones.
@@ -3744,21 +3686,12 @@ class OperationsUITests(MainWindowTestCase):
         item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="xas"))
         item = self.window.experiment.get(item_id)
 
-        def accept(change):
-            def exec_(dialog):
-                change(dialog._rows)
-                dialog.accept()
-                return dialog.result()
-            return patch.object(DatasetScalingDialog, "exec", exec_)
+        def step_of_x(dialog):
+            for letter in "yz":  # ticked, and left as they are
+                type_scaling(dialog, letter)
+            type_scaling(dialog, "x", step="0.05", units="µm")
 
-        def step_of_x(rows):
-            for row in rows.values():  # looked at, and left as they are
-                row["calculated"].setCurrentIndex(row["calculated"].findData("end"))
-            rows["x"]["step"].setText("0.05")
-            rows["x"]["units"].setText("µm")
-
-        with accept(step_of_x):
-            self.window.set_item_scaling(item_id)
+        self.assertTrue(change_scaling(self.window, [item_id], step_of_x))
         np.testing.assert_array_equal(item.stack.z_coords, energies)
         np.testing.assert_array_equal(item.stack.y_coords, np.arange(4.0))
         np.testing.assert_allclose(item.stack.x_coords, 0.05 * np.arange(5))
@@ -3766,16 +3699,18 @@ class OperationsUITests(MainWindowTestCase):
         record = item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
         self.assertEqual(list(record["axis_ranges"]), ["x"])
 
-        with accept(lambda rows: rows["z"]["end"].setText("715")):
-            self.window.set_item_scaling(item_id)  # edited: even, as asked for
+        def last_energy(dialog):
+            dialog.cmb_type.setCurrentText("Start and end")
+            type_scaling(dialog, "z", end="715")
+
+        self.assertTrue(change_scaling(self.window, [item_id], last_energy))  # even, as asked for
         np.testing.assert_allclose(item.stack.z_coords, np.linspace(690.0, 715.0, 6))
 
         spectrum = self.window.experiment.add_profile(
             xr.DataArray(np.arange(6.0), dims=("energy",), coords={"energy": energies}),
             name="spectrum", kind="spectrum",
         )
-        with accept(lambda rows: rows["energy"]["units"].setText("eV")):
-            self.window.set_item_scaling(spectrum.item_id)
+        self.assertTrue(change_scaling(self.window, [spectrum.item_id], lambda dialog: type_scaling(dialog, "x", units="eV")))
         np.testing.assert_array_equal(spectrum.profile.coords["energy"].values, energies)
         self.assertEqual(spectrum.profile.coords["energy"].attrs["units"], "eV")
 
@@ -3793,18 +3728,17 @@ class OperationsUITests(MainWindowTestCase):
         self.window.workspace._update_preview()
         self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
 
-        with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog_class:
-            dialog = dialog_class.return_value
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
-                {
-                    "x": (-2.0, 2.0),
-                    "y": (10.0, 20.0),
-                    "z": (100.0, 200.0),
-                },
-                {"x": "position", "y": "height", "z": "energy"},
-                {"x": "um", "y": "nm", "z": "eV"},
-            )
+        def typed(dialog) -> int:
+            dialog.setModal(True)
+            dialog.show()
+            dialog.cmb_type.setCurrentText("Start and end")
+            type_scaling(dialog, "x", start="-2", end="2", units="um", label="position")
+            type_scaling(dialog, "y", start="10", end="20", units="nm", label="height")
+            type_scaling(dialog, "z", start="100", end="200", units="eV", label="energy")
+            dialog.btn_do.click()
+            return dialog.result()
+
+        with patch.object(ChangeScalingDialog, "exec", typed):
             self.window.workspace.btn_scaling.click()
 
         np.testing.assert_array_equal(item.stack.data, original)
@@ -3847,14 +3781,14 @@ class OperationsUITests(MainWindowTestCase):
         self.window.workspace._update_preview()
         self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
 
-        with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog_class:
-            dialog = dialog_class.return_value
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
-                {"distance": (-1.0, 1.0)},
-                {"distance": "position"},
-                {"distance": "um"},
-            )
+        def typed(dialog) -> int:
+            dialog.setModal(True)
+            dialog.show()
+            type_scaling(dialog, "x", start="-1", units="um", label="position")
+            dialog.btn_do.click()
+            return dialog.result()
+
+        with patch.object(ChangeScalingDialog, "exec", typed):
             self.window.workspace.btn_scaling.click()
 
         np.testing.assert_array_equal(item.profile.values, [2.0, 4.0, 6.0])

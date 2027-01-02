@@ -53,7 +53,7 @@ _STARTS = (-180.0, 0.0, -90.0, 90.0, -270.0, -360.0)
 # out, merge or smooth pixels (means of angles are circular). After any other
 # (a threshold, a formula in the console) the values can be anything.
 _KEEP_ANGLES = frozenset({
-    "rotate_image", "rotate_image_from_metadata", "rotate_axes", "flip_stack", "set_dataset_scaling",
+    "rotate_image", "rotate_image_from_metadata", "rotate_axes", "flip_stack", "set_dataset_scaling", "set_value_units",
     "image_binning", "image_resampling", "partition_region", "partition_wave", "partition_layer",
     "equal_lateral_dimensions", "save_layer", "extract_images", "extract_image_to_folder", "remove_images",
     "extract_chunks", "split_chunks", "remove_chunks", "arrow_map_blocks", "save_current_view",

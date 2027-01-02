@@ -64,6 +64,9 @@ QUERIES = {
     "manual": "manual", "help": "manual", "sort by date": "tip:sort",
     "RGB": "rgb_composite", "trace": "z_profile", "image range": "range_panel",
     "graph": "tip:axis", "graph sliders": "linked_view", "link or unlink graph sliders": "linked_view", "same layer": "linked_view",
+    "get settings": "save_display_defaults", "grab default": "save_display_defaults", "grab display range": "save_display_defaults",
+    "set settings": "apply_display_settings", "apply settings": "apply_display_settings",
+    "display selected datasets": "display",
 }
 # With a graph in front the same words are about its spectrum.
 AT_A_GRAPH = {
@@ -427,7 +430,7 @@ class InAthinaTests(MainWindowTestCase):
         dialog = self.palette()
         waits = {command.command_id: dialog._waits_for(command_search.Found(index, 0)) for index, command in enumerate(dialog._list)}
         for command_id, needs in (
-            ("restore_drift_backup", "a backup"), (P + "btn_drift_image", "an anchor"), (P + "btn_mark_distance", "a distance measured"),
+            ("restore_drift_backup", "a backup"), (P + "btn_drift_image", "an anchor"),
             ("background", "an image window"), ("action_stop_jupyter", "a running Jupyter kernel"), ("chunks_combine", "two or more stacks"),
         ):
             self.assertIn(f"needs {needs}", waits[command_id])

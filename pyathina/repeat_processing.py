@@ -55,6 +55,7 @@ NOT_REPEATED = {
     "drift_correction": "a drift correction depends on its reference and settings",
     "apply_saved_drift_corrections": "saved drift belongs to the dataset it was measured on",
     "set_dataset_scaling": "each dataset keeps its own scaling",
+    "set_value_units": "each dataset keeps its own units",
     "edit_data": "edits values of that dataset only",
     "equal_lateral_dimensions": "crops to the sizes of the datasets chosen then",
     "partition_region": "a region of that dataset's pixels",

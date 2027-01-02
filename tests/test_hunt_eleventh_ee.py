@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 from pyathina.browser_tree import ExperimentBrowserWindow
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
-from pyathina.operation_dialogs import DatasetScalingDialog, EdgeDetectionDialog
+from pyathina.operation_dialogs import EdgeDetectionDialog
 from pyathina.ui_features import CommandPaletteDialog, UserCommand
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
@@ -269,9 +269,9 @@ class BrowserSelectionTests(MainWindowTestCase):
         self._click("b", command)  # off again
         self.assertEqual(self._selected(), ["a", "c"])
         displayed = []
-        self.browser.display_requested.connect(displayed.append)
+        self.browser.display_requested.connect(displayed.extend)
         self.browser.btn_display.click()
-        self.assertEqual(displayed, [self.ids["c"]])
+        self.assertEqual(displayed, [self.ids["a"], self.ids["c"]])
         self.assertTrue(self.browser.preview_details.text().startswith("c\n"))
 
     def test_a_row_clicked_off_stays_off(self) -> None:
@@ -369,32 +369,6 @@ class DialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
-
-    def test_scaling_refuses_pixels_on_one_place(self) -> None:
-        """EE14: x from 0 to 0 was taken, and the image had no width."""
-
-        def scaled(dataset, axis, value) -> dict | str:
-            dialog = DatasetScalingDialog(dataset)
-            self.addCleanup(dispose, dialog)
-            for key in ("start", "end"):
-                edit = dialog._rows[axis][key]
-                edit.setText(value)
-                edit.editingFinished.emit()
-            with patch.object(QMessageBox, "warning") as warned:
-                dialog.accept()
-            if dialog.result() != QDialog.DialogCode.Accepted:
-                return warned.call_args.args[2]
-            return dialog.scaling()[0]
-
-        stack = ImageStack(np.ones((3, 4, 5)), name="stack")
-        self.assertIn("5 points would lie on one place", scaled(stack, "x", "0"))
-        self.assertIn("4 points would lie on one place", scaled(stack, "y", "2"))
-        # Three layers at one energy are possible, and so is an image of one column.
-        self.assertEqual(scaled(stack, "z", "708.5")["z"], (708.5, 708.5))
-        column = ImageStack(np.ones((1, 4, 1)), name="column")
-        self.assertEqual(scaled(column, "x", "3")["x"], (3.0, 3.0))
-        curve = xr.DataArray(np.arange(4.0), dims=("x",), coords={"x": np.arange(4.0)})
-        self.assertIn("4 points", scaled(curve, "x", "1"))
 
     def test_greyed_boxes_do_not_refuse_ok(self) -> None:
         """EE5: an even matrix size, or a low threshold above the high one,

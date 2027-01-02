@@ -1,16 +1,17 @@
-"""Saved graphs: Graph > Save Graph… and the save button of image windows
-keep a window under a name; Graph > Saved Graphs recreates it as it was, as
-Igor's window recreation macros do; Delete forgets one. The list lives in
-the experiment's metadata (:mod:`pyathina.saved_graphs`), so it is saved
-with the experiment. Graph > Duplicate Graph makes the front graph again, with
-a copy of its dataset. Also the state of an image window as an experiment's
-layout keeps it. MainWindow takes these methods from
+"""Saved graphs: Graph > Save Graph… and the save button of image windows and
+of the graphs of saved profiles keep a window under a name; Graph > Saved
+Graphs recreates it as it was, as Igor's window recreation macros do; Delete
+forgets one. The list lives in the experiment's metadata
+(:mod:`pyathina.saved_graphs`), so it is saved with the experiment. Graph > Duplicate Graph makes the front graph again, with
+a copy of its dataset. Also the state of an image window and of a graph of
+curves as an experiment's layout keeps it. MainWindow takes these methods from
 :class:`SavedGraphsMixin`.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -33,7 +34,7 @@ from pyathina.drawing import (
     with_drawing,
 )
 from pyathina.experiment import DRAWING_KEY_KINDS, with_new_ids
-from pyathina.graph_look import look_state
+from pyathina.graph_look import added_curve_keys, end_typing_over, look_state
 from pyathina.image_operations import fitted_directions
 from pyathina.layer_places import (
     axis_values, chunk_taken_out, chunks_record, layers_record, place_now, saved_axis, scales_and_swaps, scales_of,
@@ -232,6 +233,39 @@ def _same_drawing(first, second, slack: float) -> bool:
     return first == second
 
 
+def _with_curves_here(record: dict, here: Callable[[str], bool]) -> tuple[dict | None, list[str]]:
+    """The record of a saved graph of curves with those whose dataset is still
+    ``here`` (None without any), and the names of the others. A window needs a
+    dataset of its own: where the first one is gone, the next curve that shows
+    takes its place, with the name typed for it."""
+    curves = [one for one in record["curves"] if isinstance(one, dict)]
+    ids = [str(one.get("item_id") or "") for one in curves]
+    kept = [number for number, item_id in enumerate(ids) if here(item_id)]
+    gone = {ids[number]: str(one.get("dataset_name") or "a dataset") for number, one in enumerate(curves) if number not in kept}
+    if not kept or not gone:
+        return record if kept else None, list(gone.values())
+    first = 0 if kept[0] == 0 else next((number for number in kept if curves[number].get("visible", True)), kept[0])
+    order = [first, *(number for number in kept if number != first)]
+    record = {**record, "curves": [curves[number] for number in order]}
+    if first:
+        look = record.get("graph_look")
+        look = look if isinstance(look, dict) else {}
+        typed, placed = look.get("names"), look.get("legend_order")
+        before = ["main", *added_curve_keys(ids[1:])]
+        now = ["main", *added_curve_keys([ids[number] for number in order[1:]])]
+        keys = {before[number]: key for key, number in zip(now, order)}
+        names = {key: typed[old] for old, key in keys.items() if old in typed} if isinstance(typed, dict) else {}
+        placed = [keys[old] for old in map(str, placed) if old in keys] if isinstance(placed, (list, tuple)) else []
+        record |= {"item_id": ids[first], "graph_look": {**look, "names": names, "legend_order": placed}}
+        record.pop("curve_view", None)  # which part of the first one's complex values
+    return record, list(gone.values())
+
+
+def _reaches_into(extent, ranges) -> bool:
+    """Whether curves with this extent (x and y) have a part in this view."""
+    return all(low <= end and start <= high for (start, end), (low, high) in zip(extent, map(sorted, ranges)))
+
+
 class SavedGraphsMixin:
     """The saved graph methods of MainWindow (``self`` is the main window)."""
 
@@ -310,7 +344,68 @@ class SavedGraphsMixin:
         elif getattr(window, "arrow_map_settings", None):
             window.clear_arrow_map()
 
+    # ------------------------------------------------ a graph of curves' state
+    def _graph_window_state(self, window: SavedProfileWindow) -> dict:
+        """What Duplicate Graph, a saved graph and an experiment's layout keep
+        of a graph of curves: its datasets in their order, each with its style,
+        its look (:mod:`pyathina.graph_look`), range and Plot Options, what
+        Measure left on it, its size, its place and the title the user gave it."""
+        look = window.graph_look
+        return {
+            **self._figure_whole_look(window),
+            "graph_look": look.state(options=True),
+            "legend_usual": bool(window._profile_legend_default),
+            "plot_options": window.plot_widget.getPlotItem().stateGroup.state(),
+            "shows": {name: look.shows(name) for name in look.axes},
+            **window.measure_state(),
+            "geometry": self._geometry_text(window),
+            **title_state(window),
+        }
+
+    def _restore_graph_window_state(self, window: SavedProfileWindow, state: dict) -> str:
+        """Give a graph the state :meth:`_graph_window_state` kept; what to say
+        where its datasets have other numbers since."""
+        restore_title(window, state)
+        self._restore_geometry_text(window, state.get("geometry"))
+        if isinstance(state.get("legend_usual"), bool):
+            window._profile_legend_default = state["legend_usual"]
+        self._put_graph_look(window, state)
+        boxes, kept = window.plot_widget.getPlotItem().stateGroup, state.get("plot_options")
+        now = boxes.state()
+        # (Another pyqtgraph may have other ones.)
+        boxes.setState({key: value for key, value in (kept or {}).items() if type(value) is type(now.get(key))})
+        said, look, shows = "", window.graph_look, state.get("shows") or {}
+        typed = (state.get("graph_look") or {}).get("typed") or {}
+        for name, letter in (("bottom", "x"), ("left", "y")):
+            if shows.get(name, look.shows(name)) != look.shows(name):
+                look.show_all(name)  # as an axis of an open window that gets another unit
+                said += f" Its {letter} axis shows something else now: all of it is shown"
+                said += ", without what was typed for it." if name in typed else "."
+        before, extent = state.get("extent"), self._extent_shown(window)
+        if before and extent and _reaches_into(before, state["view_range"]) and not _reaches_into(extent, window.plot_widget.viewRange()):
+            window.autoscale()
+            if _reaches_into(extent, window.plot_widget.viewRange()):
+                said += " Nothing of its curves is at the place it showed any more, so all of them are shown."
+            else:
+                said += " Its curves lie outside the ends typed for its axes now: the Axis dialog takes these out."
+        if not window.restore_measure_state(state.get("measure")):
+            said += " The scale set with Measure was for other x values and is left out."
+        self._refresh_1d_operations_target(window)
+        return said
+
     # ------------------------------------------------------------ the menu
+    def _graph_here(self, record: dict) -> tuple[dict | None, list[str]]:
+        """The record of a saved graph with what is still in the experiment
+        (None: nothing), and the names of its curves that are not."""
+        if isinstance(record.get("curves"), list):
+            return _with_curves_here(
+                record,
+                lambda item_id: (item := self.experiment.get(item_id)) is not None
+                and item.profile is not None and item.profile.ndim == 1,
+            )
+        item = self.experiment.get(str(record["item_id"]))
+        return record if item is not None and item.stack is not None else None, []
+
     def _create_saved_graphs_menu(self, parent_menu) -> None:
         """Graph > Saved Graphs: the saved graphs by name, each with its
         dataset, then Delete ▸ (or None)."""
@@ -329,11 +424,12 @@ class SavedGraphsMixin:
         if not records:
             add_menu_entry(menu, "None").setEnabled(False)
             return
-        items = [self.experiment.get(str(record["item_id"])) for record in records]
-        items = [item if item is not None and item.stack is not None else None for item in items]
-        datasets = self.experiment.list_names(
-            items, [item.name if item is not None else "dataset removed" for item in items]
-        )
+        items, datasets = [], []
+        for record, _gone in map(self._graph_here, records):
+            items.append(self.experiment.get(str(record["item_id"])) if record is not None else None)
+            more = len(record.get("curves", ())) - 1 if record is not None else 0
+            datasets.append("dataset removed" if record is None else items[-1].name + (f" and {more} more" if more > 0 else ""))
+        datasets = self.experiment.list_names(items, datasets)
         for record, item, dataset in zip(records, items, datasets):
             name = graphs.clean_name(record["name"])
             available = item is not None
@@ -378,10 +474,7 @@ class SavedGraphsMixin:
         if image:
             state, ids = self._layout_window_state(source), [item.item_id]
         else:
-            state = {
-                **self._figure_whole_look(source), "graph_look": source.graph_look.state(options=True),
-                "geometry": self._geometry_text(source), **title_state(source),
-            }
+            state = self._graph_window_state(source)
             ids = list(dict.fromkeys(one["item_id"] for one in state["curves"]))
         copies = self.make_experiment_copies(ids)
         copy = copies.get(item.item_id)
@@ -395,11 +488,7 @@ class SavedGraphsMixin:
             self._restore_window_drawing(window, state)
         else:
             window = self.display_saved_profile(copy)
-            restore_title(window, state)
-            self._restore_geometry_text(window, state["geometry"])
-            window._profile_legend_default = source._profile_legend_default
-            self._put_graph_look(window, state)
-            self._refresh_1d_operations_target(window)
+            self._restore_graph_window_state(window, state)
         place_over(window, source)
         self._bring_window_to_front(window)
         self.notify(
@@ -409,8 +498,12 @@ class SavedGraphsMixin:
         return window
 
     # ---------------------------------------------------------------- save
-    def _graph_target(self) -> StackDisplayWindow | None:
-        """The image window Graph > Save Graph… saves: the active one."""
+    def _graph_target(self) -> StackDisplayWindow | SavedProfileWindow | None:
+        """The window Graph > Save Graph… saves: the graph of a saved profile
+        in front (found as for Duplicate Graph), else the active image window."""
+        window = self._window_to_title()
+        if isinstance(window, SavedProfileWindow):
+            return window if self.experiment.get(window.item_id) is not None else None
         window = self._active_stack_display_window
         if window is None or sip.isdeleted(window):
             return None
@@ -419,25 +512,26 @@ class SavedGraphsMixin:
             return None
         return window
 
-    def save_graph(self, window: StackDisplayWindow | None = None) -> dict | None:
-        """Keep an image window (the active one by default) as a saved
-        graph: ask for its name, then keep its recipe with the experiment,
-        in place of a graph of that name (the dialog asked). The saved
-        record, or None when nothing was saved."""
+    def save_graph(self, window: StackDisplayWindow | SavedProfileWindow | None = None) -> dict | None:
+        """Keep an image window or a graph of curves (by default the one
+        Graph > Save Graph… saves) as a saved graph: ask for its name, then
+        keep its recipe with the experiment, in place of a graph of that name
+        (the dialog asked). The saved record, or None when nothing was saved."""
         if window is None:
             window = self._graph_target()
             if window is None:
                 QMessageBox.information(
                     self,
-                    "No active image",
-                    "Activate a displayed image window first.",
+                    "No graph to save",
+                    "Open an image or the graph of a saved profile first.",
                 )
                 return None
-        item = self.experiment.get(str(window.item_id))
-        if item is None or item.stack is None:
+        item, curves = self.experiment.get(str(window.item_id)), isinstance(window, SavedProfileWindow)
+        if item is None or not curves and item.stack is None:
             return None
+        end_typing_over()
         taken = [record["name"] for record in graphs.graph_records(self.experiment.metadata)]
-        name = graphs.ask_graph_name(window, taken, item.name)
+        name = graphs.ask_graph_name(window, taken, item.name, **({"curves": True} if curves else {}))
         if name is None:
             return None
         record = {
@@ -446,6 +540,27 @@ class SavedGraphsMixin:
             "item_id": item.item_id,
             "dataset_name": item.name,
             "saved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **(self._graph_to_save(window) if curves else self._image_to_save(window, item)),
+        }
+        try:
+            # A name in use: the dialog asked before replacing that graph.
+            graphs.add_graph(self.experiment.metadata, record, replace=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot save graph", str(exc))
+            return None
+        # (The menus list it when they open next.)
+        self._mark_experiment_dirty("saved_graphs")
+        self.notify(f"Saved graph {record['name']}: Graph > Saved Graphs recreates it.")
+        return record
+
+    def _graph_to_save(self, window: SavedProfileWindow) -> dict:
+        state = self._graph_window_state(window)
+        for one in state["curves"]:  # to say which one, should it be gone
+            one["dataset_name"] = self.experiment.get(one["item_id"]).name
+        return state
+
+    def _image_to_save(self, window: StackDisplayWindow, item) -> dict:
+        record = {
             **self._image_window_state(window),
             # What the view and the drawing are in, should the dataset be
             # calibrated later.
@@ -462,19 +577,10 @@ class SavedGraphsMixin:
         if item.is_4d:
             record["chunk"] = int(item.current_chunk)
             record["chunks"] = chunks_record(item.full_stack)
-        try:
-            # A name in use: the dialog asked before replacing that graph.
-            graphs.add_graph(self.experiment.metadata, record, replace=True)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot save graph", str(exc))
-            return None
-        # (The menus list it when they open next.)
-        self._mark_experiment_dirty("saved_graphs")
-        self.notify(f"Saved graph {record['name']}: Graph > Saved Graphs recreates it.")
         return record
 
     # ------------------------------------------------------------ recreate
-    def recreate_saved_graph(self, name: str) -> StackDisplayWindow | None:
+    def recreate_saved_graph(self, name: str) -> StackDisplayWindow | SavedProfileWindow | None:
         """Open a new window of the saved graph's dataset as it was saved.
         Beside a window that shows the image's drawing, the new window draws
         apart, with the saved drawing as its own. Otherwise it shows the
@@ -484,16 +590,25 @@ class SavedGraphsMixin:
         record = graphs.find_graph(self.experiment.metadata, name)
         if record is None:
             return None
-        name = graphs.clean_name(record["name"])
-        item = self.experiment.get(str(record["item_id"]))
-        if item is None or item.stack is None:
+        name, dataset_name = graphs.clean_name(record["name"]), record.get("dataset_name", "")
+        record, missing = self._graph_here(record)
+        if record is None:
             QMessageBox.information(
                 self,
                 "Saved graph",
-                f"The dataset of {name}, {record.get('dataset_name', '')}, "
+                f"The dataset of {name}, {dataset_name}, "
                 "is no longer in this experiment.",
             )
             return None
+        item = self.experiment.get(str(record["item_id"]))
+        if item.stack is None:
+            window = self.display_saved_profile(item)
+            said = self._restore_graph_window_state(window, record)
+            if missing:
+                missing = ", ".join(missing[:6]) + (f" and {len(missing) - 6} more" if len(missing) > 6 else "")
+                said = f" No longer in this experiment, so left out: {missing}.{said}"
+            self.notify(f"Recreated {name}.{said}")
+            return window
         drawing = [
             existing for existing in normalize_records(record.get("drawing"))
             if existing.get("kind") != PROFILE_KIND

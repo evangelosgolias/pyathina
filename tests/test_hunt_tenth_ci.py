@@ -443,7 +443,7 @@ class DialogsAndMemoryTests(MainWindowTestCase):
 
         with patch.object(QDialog, "exec", cancelled), patch.object(QMessageBox, "exec", cancelled):
             for name, opened in (
-                ("DatasetScalingDialog", lambda: window.set_item_scaling(angles)),
+                ("ChangeScalingDialog", lambda: window.open_change_scaling([angles])),
                 ("DomainSegmentationDialog", window.segment_active_domains),
                 ("XMLDFitDialog", window.fit_selected_xmld_map),
                 ("DatasetImageExportDialog", window.export_image_dialog),

@@ -413,6 +413,10 @@ class PyAthinaSession:
         self.complex_view_requested: (
             Callable[[ExperimentItem | None, str, str], int] | None
         ) = None
+        # Set by the GUI: what is written at an axis of the graph in front, or
+        # at all of them (Igor's ModifyGraph noLabel); returns its axes, none
+        # where no graph is in front.
+        self.axis_labels_requested: Callable[[str | None, str], list[str]] | None = None
         # By thread, while a command of a console runs there: the datasets
         # add() has made since, which its Undo() takes back.
         self.made: dict[int, list[str]] = {}
@@ -869,6 +873,14 @@ class PyAthinaSession:
         if self.complex_view_requested is None:
             raise RuntimeError("Showing complex values needs the athina window.")
         return int(self.complex_view_requested(item, kind, view))
+
+    def set_axis_labels(self, axis: str | None, labels: str) -> list[str]:
+        """Ask the GUI to write ``labels`` (graph_axis.LABELS) at an axis of the
+        graph or image in front, or at all of them. Returns the names of its
+        axes; none where there is no graph in front."""
+        if self.axis_labels_requested is None:
+            raise RuntimeError("The axes of a graph need the athina window.")
+        return self.axis_labels_requested(axis, labels)
 
     def _note_made(self, item: ExperimentItem) -> None:
         """For the step of the command at work, also from a thread that it has

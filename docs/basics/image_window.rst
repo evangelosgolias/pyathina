@@ -66,7 +66,7 @@ The mouse
    * - Right-click
      - Autoscale, Previous view, **Save current view** (the visible part as a
        new image ``<name>_view``, all layers), Apply saved ROI,
-       **Drawing tools** (:ref:`below <drawing>`), **Show source data** (the
+       **Drawing tools** and **Clear drawings** (:ref:`below <drawing>`), **Show source data** (the
        Data Browser comes to the front with the image's dataset selected,
        the folders on the way to it opened), **Export graphics…**
        (:ref:`export-graphics`), the two remove items
@@ -74,7 +74,7 @@ The mouse
    * - ⌘T
      - The drawing tools: text, arrows and shapes on the image or a graph.
    * - ⌘I
-     - Cursor A: read a pixel's value (:ref:`below <cursor-a>`).
+     - Cursors A to D: read values and distances (:ref:`below <cursor-a>`).
    * - ⌘W
      - **Window > Close Window**: closes the window; its data stay.
    * - ⌘⌫
@@ -128,36 +128,171 @@ a marquee on the image, **FFT** (⇧F) transforms the marked region only.
 
 .. _cursor-a:
 
-Cursor A: reading values (⌘I)
------------------------------
+Cursors A to D: reading values and distances (⌘I)
+-------------------------------------------------
 
 .. figure:: ../_static/manual/cursor-a.png
-   :alt: Cursor A on an image and its readout under the image.
-   :width: 520px
+   :alt: Cursors A and B on an image and the strip under the image.
+   :width: 560px
 
-   Cursor A on a pixel; the line under the image (1) reads it.
+   Cursors A and B, and the strip that reads them: the place and value of
+   each (1), the differences of the pair (2) and the letters that are not on
+   the image (3).
 
-Like Igor's **Show Info**, **⌘I** puts cursor A, a green circle with dashed
-hair lines, in the middle of the view and a line under the image that reads
-it: the pixel's column and row (**p** and **q**, from 0), its **x** and
-**y**, the **value** there and, in a stack, the layer. Drag the cursor: it
-snaps to the pixel centres. **⌥** with the arrow keys moves it by a pixel
-(⇧: ten), while ←/→ keep stepping through the layers, so you can follow one
-pixel through a stack. ⌘I again, or the line's **×**, hides it. Select the
-values to copy them, or right-click the line > **Copy line** for all of it.
+Like Igor's **Show Info**, **⌘I** puts cursor A in the middle of the view and a
+strip under the image that reads it: its **x** and **y**, the **value** there,
+the pixel's column and row (**p** and **q**, from 0) and, in a stack, the
+layer. Drag the cursor: it snaps to the pixel centres. **⌥** with the arrow keys
+moves the cursor you used last by a pixel (⇧: ten), while ←/→ keep stepping
+through the layers, so you can follow one pixel through a stack.
 
-The line never makes the window wider. When the window is too narrow for
-all of it, the line leaves out the layer, then p and q, then the names,
-down to the numbers alone (``8.27292, 8.17616 nm · 8.043109e-12``); its
-tooltip shows the whole line.
+* **More cursors**: drag the letters **B**, **C** and **D** from the strip onto the
+  image, or click one to put it in the middle of what is shown. Drag a cursor
+  off the image (it turns pale there) to remove it. ⌘I again, or the strip's **×**, hides the strip
+  and all cursors.
+* **Type x or y** in the strip and press ↵: the cursor goes to the nearest
+  pixel, and the field shows that pixel's place. A place outside the image is
+  set to its edge, and athina says so. Esc puts the old number back.
+* **Differences**: when both cursors of a pair (A and B, or C and D) are on the
+  image, the strip shows **Δx** and **Δy**, from the first to the second, and their
+  **distance**: along the axes when x and y have the same unit, and always
+  in pixels.
+* **Both of a pair at once**: hold **⇧** when you press the mouse button on a cursor and
+  drag it. Both cursors move by the same whole number of pixels. They stop
+  where one reaches the edge of the image, and ⇧-drag never removes a cursor.
+* **Look**: right-click a cursor (its cross, its letter, or a line of a
+  crosshair), or its colored letter in the strip. Choose **Cross** or
+  **Crosshair** (thin lines over the whole image), the **Size**, **Show letters**, and
+  the **Color** of each cursor. Shape, size and letters count for the pair. New
+  image windows begin with what you chose last; open ones keep theirs.
 
-The same cursor works on graphs (line, XPS and saved profiles: on a point of
-a trace, with a menu to pick the trace when there are several; the arrow
-keys move it point by point), on the plane profile and in the three views of
-the Slice viewer (:doc:`line_profile`, :doc:`plane_profile`,
+Exported and copied pictures show the cursors. They are not kept with saved
+graphs, experiments or a duplicated graph. When the image changes (another layer,
+a crop, a new scale) each cursor stays at its p and q and reads the new image.
+
+The strip never makes the window wider. When the window is too narrow, it
+leaves out the layer, then p and q, then the differences. Right-click a line
+of the strip > **Copy line** for all of it with seven digits, with the
+differences too when they have no room; its tooltip shows the same.
+
+On the plane profile and in the three views of the Slice viewer, ⌘I shows
+cursor A alone, a green circle with dashed lines (:doc:`plane_profile`,
 :doc:`slice_viewer`). In the Data Browser ⌘I keeps showing the metadata.
 
 .. rst-class:: clearfix
+
+.. _cursors-on-graphs:
+
+Cursors A to D on graphs of curves (⌘I)
+---------------------------------------
+
+The graphs of line, Z, time, XPS and saved profiles have the same four cursors,
+with the same strip, letters, **×** and right-click menu. Each is on a curve or free:
+
+* **On a curve** (at first): the cursor sits on a point of the curve you pick in
+  the list beside its letter. Type **x** to go to the nearest point; the strip shows
+  **y** and the number of the point, from 0. When you drag, the cursor takes the
+  point at the x of the mouse; on a loop, the one of the two ways that is nearer.
+  It stays on the curve where the drag began. It goes to another one only when the
+  mouse is on or close to that line and away from its own. A letter dropped on the
+  graph takes the nearest curve.
+* **Free**: choose **Free**, the last entry of the list, or right-click the
+  cursor > **Free A**. It goes anywhere in the graph and reads the axes there.
+  Type x and y, or drag it. A free cursor keeps its place in the window: when
+  you zoom or change the axes, its x and y change, not its place. A typed number
+  outside the axes puts it at the edge, and athina says so.
+* **Arrow keys**: ← and → move the cursor you used last by a point (⇧: ten). A
+  free one moves by a pixel of the screen, with ↑ and ↓ too.
+* **Differences**: **Δx** and **Δy** of A and B, and of C and D, from the first to the
+  second, also between two curves or between a curve and a free cursor.
+  Example: A on a peak and B free on the background below it give the height
+  of the peak.
+* **Both of a pair at once**: ⇧-drag one of them. Free cursors move by the same way on
+  the screen. Cursors on curves move along x only and keep the Δx from the start
+  of the drag (on a log axis, the factor) as far as the points allow: each goes to the
+  point of its own curve nearest to that x. Where the points are uneven, or recorded
+  energies go up and down a little, Δx can change by a part of a step. Both stop where
+  one reaches the end of its curve or, when free, the edge of the graph. ⇧-drag never
+  removes a cursor.
+
+**A cursor keeps its curve and its point.** While the curve is hidden or empty, or too
+short for the point, the cursor has no mark and the strip says why, for example
+*Curve hidden*. When the curve is back, the cursor is back at its point. Only when a
+curve is removed from the graph does its cursor go too, and athina says so. With
+**Power Spectrum (FFT)** or **Y vs. Y'** the x axis shows another quantity: the cursor
+has a place of its own there, at first in the middle, and returns to the old place when
+you switch it off.
+
+**Two y axes.** With **Compare** the second curve has the axis on the right. A cursor
+on it reads that axis. The strip then writes *y (left)* or *y (right)*; a free cursor
+reads the left axis. Between the two axes there is no Δy, only Δx. In the same way
+there is no Δx between a curve over nm and one over eV: the strip says *other unit*,
+and the tooltip gives the reason. athina converts no units here.
+
+Points without a value (NaN), or with a value that a log axis cannot show,
+are left out when you drag. The cursors read what is drawn: with an offset, a scale or an
+FFT of the **Plot Options**, the numbers are those of the axes. x has enough digits to
+tell a point from the next one. In a narrow window a field shows fewer digits, always
+with the exponent; click in it for the whole number. New graphs begin with
+the look you chose last on a graph; images have a look of their own.
+
+.. _measuring:
+
+Measuring distances and angles
+------------------------------
+
+**I** (**Graph > Measure Distances**, or **Measure distances** in the Explore
+panel) opens the panel **Image measurements** and puts a red cursor 1 and a
+blue cursor 2 on the image in front. Drag them, or type their x and y; ⇧-drag
+moves both. **Distance and angle** adds a third cursor, the corner of the
+angle. Each image window has its own cursors, panel and scale. Closing the
+panel takes the cursors away.
+
+The table gives the **Distance**, **Δx** and **Δy**, in up to three columns:
+
+* **Pixels** counts pixels.
+* **Axes** is along the axes, in their unit. It is left out when the axes
+  count the pixels.
+* **Scaled** is by the scale you set. It is left out without one. With
+  **Reciprocal** and no scale, the column is **1/distance**: in nm⁻¹ on an
+  image in nm, and in nm on an FFT or a diffraction pattern in 1/nm.
+  **With 2π** makes it 2π/distance.
+
+**Δ value** is the value under cursor 2 minus the value under cursor 1. Numbers are
+shown with 7 digits; right-click one for **Copy**, with all digits, or
+**Copy All**.
+
+**Set a scale.** Put the cursors on a distance you know, choose **Real** or
+**Reciprocal** (the one in blue is on), type the number after **This
+distance is**, and press **Set scale**. With v for the number you typed and
+d₀ for the distance between the cursors then, a distance d reads
+
+* **Real**: v · d/d₀. Twice as far is twice as much.
+* **Reciprocal**: v · d₀/d. Twice as far is half as much, as in a diffraction
+  pattern: a spot known to belong to rows 2.72 Å apart gives the spacings of the
+  others. Δx and Δy go by the same formula; one of 0 has no such value and
+  shows a dash. Type a number that has its 2π in it already, if you want one:
+  **With 2π** is for 1/distance only.
+
+Scaled numbers have no unit: they are in the unit of the number you typed.
+d and d₀ are distances along the axes, so a scale holds on uneven axes too.
+The kind of a scale stays as it was set; press **Remove scale** to set
+another kind. **Show scale** draws a dashed line where the scale was set,
+with its number. A scale belongs to the image window and goes with it; the
+marks you made with it keep their values, in experiments too.
+
+With x in µm and y in nm, the distance and the angle are of both in µm. Where
+the units do not convert (a band map in deg and eV), only a level or upright
+line has a distance, in the unit of its axis; else the table and the mark
+give Δx and Δy, and there is no angle.
+
+**Marks.** **Mark distance** and **Mark angle** keep what you measured on
+the image, on the layer shown. **Undo** takes the last mark away and **Clear** all
+of them, on all layers. **Edit…** opens the drawing tools, where marks are moved and
+named (:ref:`drawing`).
+
+With a plane profile in front, **I** measures on it, in the panel of its
+image. It has the axes and the scale, but no marks.
 
 .. _drawing:
 
@@ -194,7 +329,9 @@ another one. It draws on graphs too (:ref:`drawing-on-graphs`).
    redo.
 6. **Clear all** — removes everything drawn on the image, the scale bar,
    color wheel and the measurement marks of the layer shown too, and hides
-   the saved profiles' marks. ⌘Z brings it back.
+   the saved profiles' marks. ⌘Z brings it back. Right-click the image >
+   **Clear drawings** does the same without the panel (gray when nothing is
+   drawn); ⌘T, then ⌘Z brings it back.
 
 With the select tool, click an object to select it (⇧-click adds more),
 drag it to move it, drag a handle to resize it, or drag on empty space to
@@ -218,11 +355,11 @@ the other end stays, and the length snaps to 1, 2 or 5 times a power of
 ten. Double-click it, or right-click > **Edit length…**, to type one. Line
 color and width style the bar; fill and text size style the label.
 
-**Measurement marks.** **Mark dist.** and **Mark angle** (or **Save** in
-the measurement window) keep a measurement on the image as a mark: a line
+**Measurement marks.** **Mark distance** and **Mark angle** in the panel **Image
+measurements** (:ref:`measuring`) keep a measurement on the image as a mark: a line
 with its value above it (``D = 5 µm``, ``R = …`` in reciprocal space), or two
 arms with a small arc and the angle beside the corner. Marks are drawing
-objects: with the drawing tools open (**Edit** under Measurements opens
+objects: with the drawing tools open (**Edit…** in that panel opens
 them) drag a mark to move it, drag one of its ends (or the corner) and the
 value follows; ⇧ keeps a distance at 45° steps. Double-click a mark, or
 right-click > **Edit label…**, to put your own name before the value in
@@ -232,7 +369,8 @@ it was made on and shows only there; it always stays pinned to the image.
 ⌘Z brings back a deleted mark.
 
 **Saved-profile marks.** A saved z, line, plane or XPS profile is marked
-where it was measured, in the profile's color, with a short tag
+where it was measured, in the profile's color (the first one saved from any
+image is red, the next one blue, ...; a removed one frees its color), with a short tag
 (``zprof``, ``lprof_0``, …): the area of a z-profile, or the line of the
 others with its blue start, red end and the band it averaged (an XPS
 profile adds its Low KE, STV and High KE energies). These marks are drawing
@@ -352,13 +490,13 @@ Saved graphs
 ------------
 
 Like Igor's window recreation macros, a saved graph keeps an image window
-under a name, so you can open it again as it is now. Click the disk icon at
-the right end of the window's toolbar, before the **Active** badge, or
-choose **Graph > Save Graph…** for the front image window, and give it a
-name. athina offers **Graph**, then **Graph0**, **Graph1**, …, the first
+or a graph of curves under a name, so you can open it again as it is now.
+Click the disk icon at the right end of the window's toolbar (in an image
+window before the **Active** badge), or choose **Graph > Save Graph…** for the
+window in front, and give it a name. athina offers **Graph**, then **Graph0**, **Graph1**, …, the first
 one not in use, and you can type any other name. A name in use replaces
 that saved graph, after asking (case does not count, as in Igor: ``graph``
-is the same name as ``Graph``). A saved graph keeps:
+is the same name as ``Graph``). A saved graph of an image keeps:
 
 * the color table;
 * the zoom and pan;
@@ -376,7 +514,7 @@ flip, without text and shapes; the status bar says so.
 **Graph > Saved Graphs** lists them by name, each with its dataset in
 brackets. Choose one and a new window of the dataset opens as it was saved;
 windows already open stay as they are. The graph follows its dataset when
-the dataset is renamed, and when it is calibrated (**Set dataset scaling**):
+the dataset is renamed, and when it is calibrated (**Change Scaling…**):
 the zoom and the drawing stay on the same pixels. When layers or chunks were
 removed, inserted or put in another order since, it shows the image it was saved
 with (by the image's name, or by its energy or what the layers have; athina
@@ -393,8 +531,30 @@ after the graph was saved, athina asks first: **Put back saved drawing**
 (⌘Z with the drawing tools open undoes it), **Keep current drawing**, or
 **Cancel**.
 
+.. _saved-curve-graphs:
+
+**A graph of curves** is the window of a saved profile or spectrum, with the
+curves you added to it from any image or folder. Its saved graph keeps:
+
+* the curves, their order, colors and styles, and which of them are hidden;
+* the legend, the names you typed in it, and its place;
+* the titles, ranges and ticks of the axes, the frame and the zoom;
+* **Plot Options** of the right-click menu, such as log axes and the grid;
+* the drawing, and the marks of **Measure** with their scale;
+* the window's size and place, and its title if you gave it one.
+
+It keeps no copy of the numbers: it shows its datasets as they are when you open
+it, also renamed or in another folder. A curve whose dataset was removed is left
+out, and the status bar names it. When that was the window's own curve, the
+first one, the next one takes its place. When an axis has another title or unit
+since, all along it is shown, without what you typed for it. A profile that is
+drawn live from an image has no dataset yet: save it first, and open it from the
+Data Browser.
+
 Saved graphs are saved with the experiment and come back when you open it
-again; a new experiment starts with none.
+again; a new experiment starts with none. athina 1.81.7 and earlier list a saved
+graph of curves as *dataset removed* and cannot open it; it stays in the
+experiment.
 
 .. _complex-data:
 
@@ -449,8 +609,8 @@ The rest of the list:
   changes the dataset; **Restore
   from backup** undoes it. Right-click the image for the same command.
 
-Cursor A reads the part shown (``|z|``, ``Re``, ``Im`` or ``φ``); in the
-Color view it adds the phase. The window's choice is kept with saved graphs
+The cursors (⌘I) read the part shown (``|z|``, ``Re``, ``Im`` or ``φ``); in the
+Color view they add the phase. The window's choice is kept with saved graphs
 and the experiment's layout.
 
 **Combine as complex…** in the Data Browser's right-click menu makes a
@@ -523,7 +683,7 @@ from the Data Browser — sets, the sum rules, the STXM reference fit,
 normalising by a curve, a curve dropped on another window — take the part
 its window shows, or the real part without a window. The Data Browser draws
 both parts, the imaginary one dashed, and says "complex"; **File > Export >
-Profile as TXT…** writes the real and imaginary parts as two columns
+Export Profiles…** writes the real and imaginary parts as two columns
 (``wave.real`` and ``wave.imag``), as Igor saves a complex wave. The
 window's choice is kept with the experiment's layout.
 
@@ -564,10 +724,10 @@ Good to know
   freely. Turn on **1:1** to keep the pixels square (a zoomed view stays
   where it is), **Tight** to keep the window fitted to the image (zoomed
   in, to the area shown).
-* To give other windows the look of this one, press **Grab default** in
+* To give other windows the look of this one, press **Get settings** in
   the **Explore** panel (**Window > Panels > Explore**): it keeps the display range
   (H\ :sub:`low`, H\ :sub:`high`) with its **Lock** tick, the colormap,
-  **1:1** and **Tight**. **Apply settings** (**⇧C**) gives them to the window
+  **1:1** and **Tight**. **Set settings** (**⇧C**) gives them to the window
   in front, whatever image it shows.
 * **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
   **⇧⌘E** exports it at the size and resolution you choose, as PNG, TIFF,

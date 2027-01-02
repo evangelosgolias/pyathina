@@ -19,6 +19,20 @@ Cursor A (Show info)
    :members:
    :show-inheritance:
 
+Cursors A to D of an image window
+---------------------------------
+
+.. automodule:: pyathina.image_cursors
+   :members:
+   :show-inheritance:
+
+Cursors A to D of a graph
+-------------------------
+
+.. automodule:: pyathina.graph_cursors
+   :members:
+   :show-inheritance:
+
 Point trace
 -----------
 
@@ -30,6 +44,13 @@ Transforms of Plot Options
 --------------------------
 
 .. automodule:: pyathina.plot_options
+   :members:
+   :show-inheritance:
+
+Measuring on images
+-------------------
+
+.. automodule:: pyathina.measurement_panel
    :members:
    :show-inheritance:
 

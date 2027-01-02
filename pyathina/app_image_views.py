@@ -1,5 +1,5 @@
 """What one image window shows, given to others: Save view and Apply view (the
-visible area), Grab default and Apply settings (levels, colormap, 1:1, Tight),
+visible area), Get settings and Set settings (levels, colormap, 1:1, Tight),
 and the display settings new windows open with. MainWindow takes these methods
 from :class:`ImageViewsMixin`.
 """
@@ -15,7 +15,7 @@ from pyathina.formatting import same_units
 from pyathina.stack_display import StackDisplayWindow
 
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
-# What Grab default keeps for Apply settings: an image window's display
+# What Get settings keeps for Set settings: an image window's display
 # range with its Lock tick, colormap, 1:1 and Tight. New windows do not take
 # it; they open with the defaults above (the Preferences).
 GRABBED_DISPLAY_SETTINGS_KEY = "display/grabbed_image_settings"
@@ -78,13 +78,13 @@ class ImageViewsMixin:
         return self._json_setting(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
 
     def _grabbed_display_settings(self) -> dict:
-        """What Grab default kept for Apply settings ({} before any grab)."""
+        """What Get settings kept for Set settings ({} before any grab)."""
         return self._json_setting(GRABBED_DISPLAY_SETTINGS_KEY)
 
     def grab_active_display_settings(self) -> None:
-        """Grab default: keep the active image window's display range
+        """Get settings: keep the active image window's display range
         (H_low, H_high) with its Lock tick, its colormap, 1:1 and Tight, for
-        Apply settings. New windows are not changed by it."""
+        Set settings. New windows are not changed by it."""
         context = self._active_context(complex_ok=True)
         if context is None:
             return
@@ -105,7 +105,7 @@ class ImageViewsMixin:
         )
         self.settings.sync()
         self.processing.set_image_display_defaults_available(True)
-        self.notify(f"Grabbed the range, Lock, colormap, 1:1 and Tight of {name}.")
+        self.notify(f"Got the settings of {name}: range, Lock, colormap, 1:1 and Tight.")
 
     def _visible_stack_display_windows(self) -> list[StackDisplayWindow]:
         displays = []
@@ -118,16 +118,15 @@ class ImageViewsMixin:
         return displays
 
     def apply_grabbed_display_settings(self, all_visible: bool = False) -> None:
-        """Apply settings (⇧C): give the active image window, whatever image
-        it shows, what Grab default kept. ``all_visible`` (Shift-click on the
+        """Set settings (⇧C): give the active image window, whatever image
+        it shows, what Get settings kept. ``all_visible`` (Shift-click on the
         button): every visible image window."""
         grabbed = self._grabbed_display_settings()
         if not grabbed:
             QMessageBox.information(
                 self,
-                "No grabbed settings",
-                "Grab the settings of an image window (Grab default) "
-                "before applying them.",
+                "No settings yet",
+                "Press Get settings for an image window first.",
             )
             return
         if all_visible:
@@ -157,13 +156,13 @@ class ImageViewsMixin:
             display.apply_grabbed_display_settings(grabbed)
         if all_visible:
             self.notify(
-                f"Applied the grabbed settings to {len(displays)} visible "
+                f"Set the settings of {len(displays)} visible "
                 "image window(s)."
             )
         else:
             item = self.experiment.get(str(displays[0].item_id))
             self.notify(
-                "Applied the grabbed settings to "
+                "Set the settings of "
                 f"{item.name if item is not None else 'the active image'}."
             )
 

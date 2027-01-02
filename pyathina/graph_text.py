@@ -44,6 +44,11 @@ def runs(text: str) -> tuple[tuple[str, int], ...]:
     return tuple((piece, level) for piece, level in [*pieces, (text[start:], 0)] if piece)
 
 
+def typed_plain(text: str) -> str:
+    """A typed text for where small letters cannot be drawn."""
+    return "".join(piece for piece, _level in runs(text))
+
+
 def typed_html(text: str) -> str:
     """A typed text for where pyqtgraph writes HTML."""
     tags = {0: "{}", 1: "<sup>{}</sup>", -1: "<sub>{}</sub>"}

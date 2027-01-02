@@ -16,14 +16,17 @@ forgotten.
 
 :meth:`GraphLook.state` is what an experiment keeps of it::
 
-    {"typed": {"bottom": {"title", "from", "to", "step", "minor", "ticks", "decimals", "size", "of"}},
-     "frame": True, "names": {curve: name}, "legend_shown": True, "legend": [x, y], "drawing": [record, …]}
+    {"typed": {"bottom": {"title", "from", "to", "reverse", "step", "minor", "ticks", "labels", "decimals", "size", "of"}},
+     "frame": True, "title": "…", "title_shown": False, "names": {curve: name}, "legend_order": [curve, …],
+     "legend_shown": True, "legend": [x, y], "drawing": [record, …]}
 
 with only what was typed or chosen; ``of`` is what the axis showed, and for an
-axis that shows something else the look is not taken back. Save default keeps the same
-in the settings, for each kind of graph, without titles, ranges, steps, names and
-drawing. What is drawn stays at its numbers when an axis comes to show something
-else.
+axis that shows something else the look is not taken back. ``from`` of a graph is
+the end that is seen first; ``reverse`` of a graph is True where the axis runs from
+high to low, and of an image where it runs the other way than athina draws it.
+Save default keeps the same in the settings, for each kind of graph, without
+titles, ranges, reverse, steps, names and drawing. What is drawn stays at its
+numbers when an axis comes to show something else.
 
 The graphs of the tools (Peak fitting, Sum rules and others) have a look of no
 kind: it lasts while the window is open. There a window can have its x axis from
@@ -34,25 +37,37 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QKeySequence, QPen
-from PyQt6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
+from PyQt6.QtGui import QAction, QKeySequence, QPen, QTextDocumentFragment
+from PyQt6.QtWidgets import QApplication, QGraphicsRectItem, QLineEdit, QMenu, QWidget
 
 from pyathina.axis_dialog import AxisDialog
 from pyathina.drawing import DrawingLayer, overlay_group
-from pyathina.graph_axis import GRAPH_AXES, KEYS, LookAxis, shown_now, taken, usual_size, usual_title
-from pyathina.graph_text import typed_html
+from pyathina.graph_axis import (
+    FOR_ALL,
+    GRAPH_AXES,
+    KEYS,
+    LookAxis,
+    low_to_high,
+    shown_now,
+    taken,
+    typed_range,
+    usual_size,
+    usual_title,
+)
+from pyathina.graph_text import typed_html, typed_plain
 from pyathina.info_cursor import label_parts, log_axes, to_view
 from pyathina.plain_text import html_text
 from pyathina.plot_options import boxes, modes_on
 from pyathina.settings import app_settings
+from pyathina.theme import tokens
 from pyathina.ui_features import say_in_window
 
 DEFAULTS_KEY = "profiles/graph_look_default"
-_KEPT_AS_DEFAULT = ("minor", "ticks", "decimals", "size")
+BESIDE = 20.0  # pixels beside the legend that are still in it, for a name that is dragged
 
 
 def _defaults() -> dict:
@@ -67,6 +82,17 @@ def _defaults() -> dict:
 def look_state(look: AxesLook, *, options: bool = False) -> dict:
     """What a window's state keeps of the look of its graph, if anything."""
     return {"graph_look": state} if (state := look.state(options=options)) else {}
+
+
+def added_curve_keys(item_ids: Sequence[str], *before: str) -> list[str]:
+    """Of the names typed in the legend for the added curves, by their datasets.
+    One dataset can be there twice, with a name typed for each. ``before``:
+    datasets that are counted already."""
+    keys, seen = [], dict.fromkeys(before, 1)
+    for item_id in item_ids:
+        count = seen[item_id] = seen.get(item_id, 0) + 1
+        keys.append(f"{item_id}:{count}" if count > 1 else item_id)
+    return keys
 
 
 def _part(state, key: str) -> dict:
@@ -185,8 +211,20 @@ class AxesLook(QObject):
         """Whether it is still there: a panel of a figure can be taken away."""
         return True
 
+    def turned(self, name: str) -> tuple[bool, bool]:
+        """Whether an axis is reversed (the box Reverse), and whether it is
+        while nobody changed that."""
+        raise NotImplementedError
+
+    def _turn_as_typed(self, name: str) -> None:
+        raise NotImplementedError
+
     def typed(self, name: str) -> dict:
-        return self.axes[name].own
+        """What was typed for an axis, its range from low to high."""
+        now, usual = self.turned(name)
+        typed = low_to_high(self.axes[name].own, now, self.on_image)
+        typed.pop("reverse", None)
+        return typed if now == usual else {**typed, "reverse": now}
 
     def usual(self, name: str) -> str:
         """The title without a typed one."""
@@ -208,25 +246,50 @@ class AxesLook(QObject):
     def now(self, name: str) -> dict:
         """What is seen of an axis, whoever chose it."""
         axis = self.axes[name]
-        marks, numbers = axis.drawn
         length = max(1.0, axis.size().width() if axis.level else axis.size().height())
+        marks, numbers = axis.places(length)
         return {
             **shown_now(self._seen(axis), axis.scale, axis.logMode, marks, numbers, length),
-            "title": self.usual(name), "ticks": axis.side(), "size": usual_size(),
+            "title": self.usual(name), "ticks": axis.side(), "size": usual_size(), "reverse": self.turned(name)[0],
+            "labels": axis.labels,
         }
 
     def automatic(self, name: str) -> None:
         self._put(name, {})
         self.changed.emit()
 
+    def all_automatic(self) -> None:
+        """All axes, but for what belongs to one of them."""
+        for key in FOR_ALL:
+            self.set_all(key, None)
+
     def set(self, name: str, key: str, value) -> None:
         """Take what was typed for an axis; None: automatic again."""
-        own = self.axes[name].own
-        if value is None:
-            own.pop(key, None)
-        else:
-            own[key] = value
+        self._take(name, {key: value})
         self._draw(name, ranged=key in ("from", "to"))
+
+    def set_all(self, key: str, value) -> None:
+        """:meth:`set`, for every axis."""
+        for name in self.axes:
+            self.set(name, key, value)
+
+    def _take(self, name: str, typed: dict) -> None:
+        own = self.axes[name].own
+        for key, value in typed.items():
+            if value is None:
+                own.pop(key, None)
+            else:
+                own[key] = value
+
+    def set_range(self, name: str, low: float | None, high: float | None, reverse: bool, *, box: str = "") -> None:
+        """The range of an axis as the Axis dialog has it. Reverse alone turns
+        it round where it is: a zoom stays. ``box``: the one that is typed in
+        (a figure counts its steps by it)."""
+        before = self.typed(name)
+        self._take(name, typed_range(low, high, reverse, self.turned(name)[1], self.on_image))
+        self._turn_as_typed(name)
+        after = self.typed(name)
+        self._draw(name, ranged=any(before.get(key) != after.get(key) for key in ("from", "to")))
 
     def forget(self, axis: LookAxis) -> None:
         """An axis shows something else now: as in a new window."""
@@ -243,6 +306,7 @@ class AxesLook(QObject):
     def _draw(self, name: str, *, ranged: bool) -> None:
         self.axes[name].show_own()
         self._make_room(*(axis.room if axis.typed_numbers() else 1 for axis in self.axes.values()))
+        self._turn_as_typed(name)
         if ranged:
             self.show_all(name)
         self.changed.emit()
@@ -301,12 +365,12 @@ class AxesLook(QObject):
 
     def restore(self, state) -> list[str]:
         """The look that :meth:`state` kept; the usual one without. The axes
-        that show something else since, and had a range."""
+        that show something else since, and had a range or Reverse."""
         forgotten, self._default = [], {}
         for name in self.axes:
             typed = _part(_part(state, "typed"), name)
             if typed.get("of", self.shows(name)) != self.shows(name):
-                if "from" in typed or "to" in typed:
+                if typed.keys() & {"from", "to", "reverse"}:
                     forgotten.append(name)
                 typed = {}
             self._put(name, {key: value for key in KEYS if (value := taken(key, typed.get(key))) is not None})
@@ -333,7 +397,7 @@ class AxesLook(QObject):
         default = self._style()
         typed = {
             self._kept_as(name): style for name, axis in self.axes.items()
-            if (style := {key: axis.own[key] for key in _KEPT_AS_DEFAULT if key in axis.own})
+            if (style := {key: axis.own[key] for key in FOR_ALL if key in axis.own})
         }
         defaults = {kind: one for kind, one in _defaults().items() if kind != self.kind}
         if typed:
@@ -418,6 +482,31 @@ class _Frame(pg.GraphicsObject):
             p.drawLine(QPointF(area.right(), area.top() + y), QPointF(area.right() - length, area.top() + y))
 
 
+class _LegendGrip(QGraphicsRectItem):
+    """The legend for a mouse that drags, where a range lies over it (XPS
+    background). Nothing is seen of it. Only the inside of a range gives way:
+    it has room beside the legend, a line or a point under it has none."""
+
+    def __init__(self, legend: pg.LegendItem, drag: Callable) -> None:
+        super().__init__(legend)
+        self.setPen(QPen(Qt.PenStyle.NoPen))
+        self.setZValue(2000.0)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.mouseDragEvent = drag
+        legend.geometryChanged.connect(self._fit)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.setRect(self.parentItem().boundingRect())
+
+    def hoverEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        if event.exit:
+            return
+        others = [item for item in self.scene().itemsNearEvent(event, hoverable=True) if item is not self]
+        if others and isinstance(others[0], pg.LinearRegionItem):
+            event.acceptDrags(Qt.MouseButton.LeftButton)
+
+
 class GraphLook(AxesLook):
     """The look of a graph of curves, with its frame, its legend and what is
     drawn over it."""
@@ -450,6 +539,7 @@ class GraphLook(AxesLook):
             shares_x.x_mate = self
             for one in (view, shares_x.plot.vb):
                 one.linkedViewChanged = _lined_up(one)
+        self._take_title()
         self._take_legend(legend, legend_usual)
         if curve_clicked is not None:
             self._tell_of_double_clicks(curve_clicked)
@@ -457,8 +547,9 @@ class GraphLook(AxesLook):
         if menu is None:  # (a small graph, without pyqtgraph's)
             menu, view.mouseClickEvent = QMenu(plot.getViewWidget()), self._open_small_menu
         self._take_menu(menu)
+        self.add_to_menu("Title", self._title_ticked, lambda action: self._tick(action, self.has_title()))
         if legend is not None:
-            self.add_to_menu("Legend", lambda: self.set_legend(not self.has_legend()), self._tick_legend)
+            self.add_to_menu("Legend", lambda: self.set_legend(not self.has_legend()), lambda action: self._tick(action, self.has_legend()))
         self.add_to_menu("Axis…", self.open_dialog)
         self.frame = _Frame(plot)
         for mode, box in boxes(plot).items():
@@ -509,6 +600,7 @@ class GraphLook(AxesLook):
         group.setZValue(-1000.0 if active else usual)
         if self.legend is not None:  # (it takes double-clicks from Qt itself)
             self.legend.setAcceptedMouseButtons(Qt.MouseButton.NoButton if active else Qt.MouseButton.AllButtons)
+            self._grip.setVisible(not active)
         if active and self._marquee is not None:
             self._marquee.clear_marquee()
 
@@ -537,12 +629,20 @@ class GraphLook(AxesLook):
         return False
 
     # ............................................................ the axes
-    def _seen(self, axis: LookAxis) -> Sequence[float]:
-        view, ends = self.plot.vb, super()._seen(axis)
-        return ends[::-1] if (view.xInverted() if axis.level else view.yInverted()) else ends
+    def turned(self, name: str) -> tuple[bool, bool]:
+        number = GRAPH_AXES.index(name)
+        return self._is_turned(number), self._usually_turned(number)
+
+    def _is_turned(self, number: int) -> bool:
+        view = self.plot.vb
+        return view.yInverted() if number else view.xInverted()
 
     def automatic(self, name: str) -> None:
         self._put(name, {})
+        self.set_frame(False)
+
+    def all_automatic(self) -> None:
+        super().all_automatic()
         self.set_frame(False)
 
     def _sharing(self, name: str) -> list[GraphLook]:
@@ -556,16 +656,16 @@ class GraphLook(AxesLook):
             look._put(name, look._default.get(name, {}))
 
     def _draw(self, name: str, *, ranged: bool) -> None:
-        if ranged and name == "bottom" and self.x_mate is not None:
+        if name == "bottom" and self.x_mate is not None:
             self.x_mate._take_ends(self.axes[name].own)
         super()._draw(name, ranged=ranged)
 
     def _take_ends(self, own: dict) -> None:
         """What was typed for the range of the x axis that two graphs share."""
-        axis = self.axes["bottom"]
-        axis.own = {key: value for key, value in axis.own.items() if key not in ("from", "to")}
-        axis.own |= {key: own[key] for key in ("from", "to") if key in own}
-        self._draw("bottom", ranged=False)
+        ends = {key: own.get(key) for key in ("from", "to", "reverse")}
+        if ends != {key: self.axes["bottom"].own.get(key) for key in ends}:
+            self._take("bottom", ends)
+            self._draw("bottom", ranged=False)
 
     def _make_room(self, x: int, y: int = 1) -> None:
         # (A title stands 5 pixels out: subscripts of a large one were cut there.)
@@ -622,8 +722,18 @@ class GraphLook(AxesLook):
     def _usually_turned(self, number: int) -> bool:
         """Whether the window itself has x (0) or y (1) from high to low, as
         binding energies."""
-        view, before = self.plot.vb, self.axes[GRAPH_AXES[number]].turned_before
-        return (view.yInverted() if number else view.xInverted()) if before is None else before
+        before = self.axes[GRAPH_AXES[number]].turned_before
+        return self._is_turned(number) if before is None else before
+
+    def _asked_turned(self, number: int) -> bool:
+        """Whether an axis whose two ends are not both typed runs from high to
+        low: as the user wants it, else as the window has it."""
+        return self.axes[GRAPH_AXES[number]].own.get("reverse", self._usually_turned(number))
+
+    def _turn_as_typed(self, name: str) -> None:
+        number = GRAPH_AXES.index(name)
+        turned, ends = self._typed_range(number, self.plot.vb.viewRange()[number])
+        self._turn(number, self._asked_turned(number) if ends is None else turned)
 
     def _leading(self, name: str) -> GraphLook:
         """The graph that this axis is lined up with: the upper one of two with
@@ -639,7 +749,7 @@ class GraphLook(AxesLook):
         typed = [None if end is None else to_view(end / axis.scale, axis.logMode) for end in ends]
         typed = [None if end is None or not math.isfinite(end) else end for end in typed]
         both = None not in typed and typed[0] != typed[1]
-        turned = typed[0] > typed[1] if both else self._leading(GRAPH_AXES[number])._usually_turned(number)
+        turned = typed[0] > typed[1] if both else self._leading(GRAPH_AXES[number])._asked_turned(number)
         first, last = (now if end is None else end for end, now in zip(typed, now[::-1] if turned else now))
         fits = typed != [None, None] and (both or first != last and (first > last) == turned)
         return turned, sorted((first, last)) if fits else None
@@ -663,7 +773,7 @@ class GraphLook(AxesLook):
                 turned, ends = self._typed_range(number, view.viewRange()[number])
                 for look in self._sharing(GRAPH_AXES[number]):
                     # (Invert Axis of the menu is of one graph, a typed range of both.)
-                    look._turn(number, look._usually_turned(number) if ends is None else turned)
+                    look._turn(number, look._asked_turned(number) if ends is None else turned)
                 if ends is not None:
                     view.setRange(**{key: ends}, padding=0.0, disableAutoRange=False)
 
@@ -673,13 +783,20 @@ class GraphLook(AxesLook):
         (view.invertY if number else view.invertX)(turned)
 
     def turn_x(self, turned: bool) -> None:
-        """The window has its x axis from high to low now, or no more."""
+        """The window has its x axis from high to low now, or no more. So has
+        an axis with a typed range, unless Reverse was ticked for it."""
         others = [look for look in self._sharing("bottom") if look._usually_turned(0) != turned]
         for look in others:
+            typed = look.typed("bottom")
             look.axes["bottom"].turned_before = None
             look.plot.vb.invertX(turned)
+            look._take("bottom", typed_range(
+                typed.get("from"), typed.get("to"), typed.get("reverse", turned), turned, look.on_image
+            ))
         if others:
             self.put_ranges((True, False))
+        for look in others:
+            look.changed.emit()
 
     # ........................................................... the frame
     def framed(self) -> bool:
@@ -692,6 +809,74 @@ class GraphLook(AxesLook):
     def axis_painted(self, axis: LookAxis, ticks: list) -> None:
         self.frame.set_ticks(axis, ticks)
 
+    # ............................................................ the title
+    def _take_title(self) -> None:
+        """The title above the graph: the one of its window, which goes on
+        setting it, or a typed one in its place."""
+        label = self.plot.titleLabel
+        self._usual_title = label.text if label.isVisible() else None  # (HTML)
+        self.title: str | None = None  # typed
+        self.title_shown = True
+        self._title_style: dict = {}  # its size and color, where the window gives it others
+        self._set_title = self.plot.setTitle
+        self.plot.setTitle = self._title_of_window
+        label.mouseClickEvent = self._title_clicked
+        fit = label.updateMin
+
+        def no_wider() -> None:  # (a title longer than the window pushed the plot out of it)
+            fit()
+            label.setMinimumWidth(0.0)
+
+        label.updateMin = no_wider
+        no_wider()
+
+    def _title_of_window(self, title: str | None = None, **style) -> None:
+        self._usual_title = title
+        self._title_style |= style
+        self._show_title()
+
+    def _show_title(self) -> None:
+        title = self._usual_title if self.title is None else typed_html(self.title)
+        if title is None or not self.title_shown:
+            self._set_title(None)  # takes no room
+        else:
+            self._set_title(title, **self._title_style)
+
+    def has_title(self) -> bool:
+        return self.title_shown and bool(self._usual_title if self.title is None else self.title)
+
+    def set_title(self, title: str | None, shown: bool = True) -> None:
+        """A typed title above the graph, None: as usual."""
+        self.title, self.title_shown = title, shown
+        self._show_title()
+        self.changed.emit()
+
+    def _title_ticked(self) -> None:
+        if self.has_title():
+            self.set_title(self.title, shown=False)
+            return
+        self.set_title(self.title)
+        if not self.has_title():
+            self.edit_graph_title()  # there is none to bring back
+
+    def _title_clicked(self, event) -> None:
+        if event.double() and event.button() == Qt.MouseButton.LeftButton and not self.is_drawing():
+            event.accept()
+            self.edit_graph_title()
+        else:
+            event.ignore()
+
+    def edit_graph_title(self) -> None:
+        usual = QTextDocumentFragment.fromHtml(self._usual_title or "").toPlainText()
+
+        def done(text: str) -> None:
+            if text == usual:
+                self.set_title(None, shown=bool(usual))
+            else:
+                self.set_title(taken("title", text), shown=bool(text.strip()))
+
+        self._edit(usual if self.title is None else self.title, self.plot.titleLabel, done)
+
     # ........................................................... the legend
     def _take_legend(self, legend: pg.LegendItem | None, usual: Callable[[], bool]) -> None:
         self.legend, self._legend_usual = legend, usual
@@ -700,9 +885,15 @@ class GraphLook(AxesLook):
         self._names_of: dict[tuple[str, str], str] = {}  # typed for the datasets shown before
         self.legend_shown: bool | None = None  # as the user chose; None: as usual
         self.legend_place: list[float] | None = None
+        self.legend_order: list[str] = []  # keys, as the user put them; others follow
+        self._carried: str | None = None  # the key of the name that is dragged
         # (curve, key, usual name) of each row
         self.rows: list[tuple] = [(sample.item, label.text, label.text) for sample, label in getattr(legend, "items", ())]
         if legend is not None:
+            self._grip = _LegendGrip(legend, self._drag_legend)
+            self._goes_here = QGraphicsRectItem(legend)
+            self._goes_here.setPen(QPen(Qt.PenStyle.NoPen))
+            self._goes_here.hide()
             legend.mouseDragEvent = self._drag_legend
             legend.sigDoubleClicked.connect(self._legend_double_clicked)
             if self.rows:
@@ -731,6 +922,7 @@ class GraphLook(AxesLook):
         own = [axis.own for axis in self.axes.values()]
         kept = [
             word for word, there in (
+                ("the title above it", self.title is not None),
                 ("titles", any("title" in one for one in own)),
                 ("ranges", any("from" in one or "to" in one for one in own)),
                 ("drawing", bool(self.drawing.records())),
@@ -743,11 +935,36 @@ class GraphLook(AxesLook):
         """Fill the legend: (curve, key, usual name) of each row."""
         self.rows = list(rows)
         self.legend.clear()
-        for curve, key, usual in self.rows:
+        for curve, key, usual in self.rows_in_order():
             name = self.names.get(key)
             self.legend.addItem(curve, html_text(usual) if name is None else typed_html(name))
         self._place_legend()
         self.legend.setVisible(self.has_legend())
+
+    def place_of(self, key: str) -> int:
+        """Of a curve in the legend; a new one comes after all others."""
+        return self.legend_order.index(key) if key in self.legend_order else len(self.legend_order)
+
+    def called(self) -> dict[int, tuple[str, str]]:
+        """The w of each curve in the legend, and the name typed for it there
+        as plain text, by the id of its item."""
+        return {
+            id(item): (usual.split(" · ")[0], typed_plain(self.names.get(key, ""))) for item, key, usual in self.rows
+        }
+
+    def rows_in_order(self) -> list[tuple]:
+        return sorted(self.rows, key=lambda row: self.place_of(row[1]))
+
+    def curves_gone(self, gone: Collection[str], renamed: Sequence[tuple[str, str]] = ()) -> None:
+        """Curves were taken away, and the others of their dataset have other
+        keys now (before, now): what was typed and chosen for them stays. The
+        place of those gone is free: added again, they come last."""
+        for before, now in renamed:
+            self.names.pop(now, None)
+            if before in self.names:
+                self.names[now] = self.names.pop(before)
+        keys = dict(renamed)
+        self.legend_order = [keys.get(key, key) for key in self.legend_order if key not in gone]
 
     def has_legend(self) -> bool:
         return bool(self.rows) and (self._legend_usual() if self.legend_shown is None else self.legend_shown)
@@ -758,9 +975,10 @@ class GraphLook(AxesLook):
         self.legend.setVisible(self.has_legend())
         self.changed.emit()
 
-    def _tick_legend(self, action: QAction) -> None:
+    @staticmethod
+    def _tick(action: QAction, shown: bool) -> None:
         action.setCheckable(True)
-        action.setChecked(self.has_legend())
+        action.setChecked(shown)
 
     def _place_legend(self) -> None:
         if self.legend_place is not None:
@@ -770,8 +988,17 @@ class GraphLook(AxesLook):
         if event.button() != Qt.MouseButton.LeftButton:
             return
         event.accept()
-        legend = self.legend
-        place, room = legend.pos() + event.pos() - event.lastPos(), legend.parentItem().boundingRect()
+        legend, before = self.legend, event.lastPos()
+        if event.isStart():
+            self._carried = self._name_at(event.buttonDownScenePos()) if len(self.rows) > 1 else None
+        if self._carried is not None:
+            if legend.boundingRect().adjusted(-BESIDE, -BESIDE, BESIDE, BESIDE).contains(event.pos()):
+                self._carry_name(event)
+                return
+            # Out of the legend: it comes along.
+            self._carried, before = None, event.buttonDownPos()
+            self._goes_here.hide()
+        place, room = legend.pos() + event.pos() - before, legend.parentItem().boundingRect()
         self.legend_place = [
             min(1.0, max(0.0, float(at) / free)) if free > 0 else 0.0
             for at, free in ((place.x(), room.width() - legend.width()), (place.y(), room.height() - legend.height()))
@@ -780,8 +1007,41 @@ class GraphLook(AxesLook):
         if event.isFinish():
             self.changed.emit()
 
+    def _name_at(self, at: QPointF) -> str | None:
+        """The key of the name that is there in the scene."""
+        named = zip(self.rows_in_order(), self.legend.items)
+        return next((key for (_curve, key, _usual), (_sample, label) in named if label.sceneBoundingRect().contains(at)), None)
+
+    def _carry_name(self, event) -> None:
+        """Another place for the name under the mouse: a line shows where."""
+        legend, keys = self.legend, [key for _curve, key, _usual in self.rows_in_order()]
+        if self._carried not in keys:  # its curve went meanwhile
+            self._goes_here.hide()
+            return
+        names = [legend.mapRectFromItem(label, label.rect()) for _sample, label in legend.items]
+        place = sum(name.center().y() < event.pos().y() for name in names)
+        moves = place - keys.index(self._carried) not in (0, 1)
+        between = [names[0].top(), *(0.5 * (one.bottom() + other.top()) for one, other in zip(names, names[1:])), names[-1].bottom()]
+        self._goes_here.setBrush(pg.mkBrush(tokens().accent))
+        self._goes_here.setRect(QRectF(0.0, between[place] - 1.0, legend.width(), 2.0))
+        self._goes_here.setVisible(moves and not event.isFinish())
+        if event.isFinish() and moves:
+            self._move_name(self._carried, keys, place)
+
+    def _move_name(self, name: str, keys: list[str], place: int) -> None:
+        """``keys``: of the names in the legend. Those of hidden curves keep
+        their places between them."""
+        others = [key for key in keys if key != name]
+        before = place - (keys.index(name) < place)  # of how many of the others
+        order = [*self.legend_order, *(key for key in keys if key not in self.legend_order)]
+        order.remove(name)
+        order.insert(order.index(others[before]) if before < len(others) else order.index(others[-1]) + 1, name)
+        self.legend_order = order
+        self.show_legend(self.rows)
+        self.changed.emit()
+
     def _legend_double_clicked(self, _legend, event) -> None:
-        for (_curve, key, usual), (_sample, label) in zip(self.rows, self.legend.items):
+        for (_curve, key, usual), (_sample, label) in zip(self.rows_in_order(), self.legend.items):
             if label.sceneBoundingRect().contains(event.scenePos()):
 
                 def done(text: str, key=key, usual=usual) -> None:
@@ -799,9 +1059,12 @@ class GraphLook(AxesLook):
     def state(self, *, options: bool = False) -> dict:
         state = {
             **super().state(options=options), "frame": self.framed(), "names": dict(self.names),
+            "title": self.title, "legend_order": list(self.legend_order),
             "legend_shown": self.legend_shown, "legend": list(self.legend_place or ()), "drawing": self.drawing.records(),
         }
-        return {key: value for key, value in state.items() if value or value is False and key == "legend_shown"}
+        if not self.title_shown:
+            state["title_shown"] = False
+        return {key: value for key, value in state.items() if value or value is False and key in ("legend_shown", "title_shown")}
 
     def _style(self) -> dict:
         # (A legend that is as usual anyway is none to keep.)
@@ -814,6 +1077,10 @@ class GraphLook(AxesLook):
         state = state if isinstance(state, dict) else {}
         self.names = {str(key): name for key, name in _part(state, "names").items() if taken("title", name)}
         self._names_of = {}
+        self.title, self.title_shown = taken("title", state.get("title")), state.get("title_shown") is not False
+        self._show_title()
+        order = state.get("legend_order")
+        self.legend_order = list(dict.fromkeys(map(str, order))) if isinstance(order, (list, tuple)) else []
         place = state.get("legend")
         if isinstance(place, (list, tuple)) and len(place) == 2 and all(taken("from", one) is not None for one in place):
             self.legend_place = [min(1.0, max(0.0, float(one))) for one in place]
@@ -831,8 +1098,8 @@ class GraphLook(AxesLook):
 
 class ImageLook(AxesLook):
     """The look of the axes beside an image. Its layers share it; what is drawn
-    on the image is kept with the image. A typed range says which part of the
-    axis is seen, in either order: it turns no image over."""
+    on the image is kept with the image. Reverse turns the picture over, with all
+    that lies on it, against the way athina draws it."""
 
     on_image = True
 
@@ -854,14 +1121,52 @@ class ImageLook(AxesLook):
         self._usual_room = plot.layout.getContentsMargins()
         self._shown = {name: self.shows(name) for name in self.axes}
         view = plot.vb
+        self.usually_turned = [view.xInverted(), view.yInverted()]  # as athina draws it
         view.autoRange = self._then_typed_ranges(view.autoRange, always=True)
         view.updateAutoRange = self._then_typed_ranges(view.updateAutoRange)
         if view.menu is not None:
             self._take_menu(view.menu)
+            self._take_invert_axis(view.menu)
             self.add_to_menu("Axis…", self.open_dialog)
 
     def is_drawing(self) -> bool:
         return self._is_drawing()
+
+    def _take_invert_axis(self, menu: QMenu) -> None:
+        """Invert Axis of pyqtgraph's menu is the same as Reverse of the dialog."""
+        for name in self.axes:
+            number = self._number(name)
+            box = menu.ctrl[number].invertCheck
+            box.toggled.disconnect()
+            box.toggled.connect(lambda turned, name=name, number=number: self._invert(name, turned != self.usually_turned[number]))
+
+    def _invert(self, name: str, reverse: bool) -> None:
+        if reverse != self.turned(name)[0]:  # (the menu also puts its box to what is drawn)
+            self._take(name, {"reverse": reverse or None})
+            self._draw(name, ranged=False)
+
+    def _number(self, name: str) -> int:
+        return 0 if self.axes[name].level else 1
+
+    def turned(self, name: str) -> tuple[bool, bool]:
+        return self.axes[name].own.get("reverse", False), False
+
+    def reversed(self) -> tuple[bool, bool]:
+        """Whether x and y run the other way than athina draws them."""
+        found = {self._number(name): self.turned(name)[0] for name in self.axes}
+        return found.get(0, False), found.get(1, False)
+
+    def _turn_as_typed(self, name: str) -> None:
+        self._turn(self._number(name))
+
+    def _turn(self, number: int) -> None:
+        view = self.plot.vb
+        (view.invertY if number else view.invertX)(self.usually_turned[number] != self.reversed()[number])
+
+    def set_usually_turned(self, number: int, turned: bool) -> None:
+        """The window draws x (0) or y (1) the other way round now."""
+        self.usually_turned[number] = turned
+        self._turn(number)
 
     def _edges(self, axis: LookAxis) -> tuple[float, float]:
         """Of the image, from its first pixel to its last."""

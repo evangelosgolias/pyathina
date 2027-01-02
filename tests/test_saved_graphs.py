@@ -9,7 +9,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -33,7 +33,7 @@ from pyathina.saved_graphs import (
     next_graph_name,
     remove_graph,
 )
-from tests.main_window_case import MainWindowTestCase, set_scaling
+from tests.main_window_case import MainWindowTestCase, give_scaling, set_scaling
 from tests.qt_cleanup import dispose
 
 TEXT = {"id": "t1", "kind": "text", "points": [[5.0, 6.0]], "text": "domain A"}
@@ -553,15 +553,12 @@ class SavedGraphWindowTests(MainWindowTestCase):
         display.close()
 
         def calibrate(x_range, y_range, units) -> None:
-            dialog = MagicMock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
+            scaling = (
                 {"x": x_range, "y": y_range, "z": None},
                 {"x": "x", "y": "y", "z": "layer"},
                 {"x": units, "y": units, "z": ""},
             )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                self.window.set_item_scaling(item_id)
+            give_scaling(self.window, item_id, scaling)
 
         # 0.1 µm per pixel, y counted from below: y = 4 - 0.1 row.
         calibrate((0.0, 4.9), (4.0, 0.1), "µm")
@@ -918,16 +915,11 @@ class SavedGraphWindowTests(MainWindowTestCase):
             self.window.swap_active_layers_and_chunks()
 
         def scale(item_id):
-            from pyathina.app_scaling import DatasetScalingDialog
             stack = self.window.experiment.get(item_id).full_stack
-            with (
-                patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted),
-                patch.object(DatasetScalingDialog, "scaling", return_value=(
-                    {"x": None, "y": None, "z": (0.0, 10.0 * (stack.n_images - 1)), "t": None},
-                    {axis: axis for axis in "xyzt"}, {axis: stack.axis_units(axis) for axis in "xyzt"},
-                )),
-            ):
-                self.window.set_item_scaling(item_id)
+            give_scaling(self.window, item_id, (
+                {"x": None, "y": None, "z": (0.0, 10.0 * (stack.n_images - 1)), "t": None},
+                {axis: axis for axis in "xyzt"}, {axis: stack.axis_units(axis) for axis in "xyzt"},
+            ))
 
         def flip(item_id):
             self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])

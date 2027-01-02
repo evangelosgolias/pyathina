@@ -42,7 +42,7 @@ from pyathina.scripting import PyAthinaSession
 from pyathina.stitching import layers_side_by_side
 from pyathina.xmcd import InteractiveXMCDWindow, calculate_image_expression_stack, calculate_xmcd_stack
 from pyathina.xmld_angle import lab_start
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 
 CAMERA, FLIPPED = Frame(), Frame(flipped=True)
 # The lab, with a mark in its top left corner, and the camera's image of it.
@@ -772,13 +772,11 @@ class FrameWindowTests(MainWindowTestCase):
             ({"x": (7.0, 0.0), "y": (5.0, 0.0)}, ["x", "y"], Frame(turn=180.0)),
         ):
             item = self.add(TAKEN, "scaled", FoVRot=0.0)
-            with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog:
-                dialog.return_value.exec.return_value = 1
-                names = ("x", "y", "z")
-                dialog.return_value.scaling.return_value = (
-                    {**ranges, "z": (0.0, 0.0)}, dict.fromkeys(names, ""), dict.fromkeys(names, ""),
-                )
-                self.window.set_item_scaling(item.item_id)
+            names = ("x", "y", "z")
+            give_scaling(
+                self.window, item.item_id,
+                ({**ranges, "z": (0.0, 0.0)}, dict.fromkeys(names, ""), dict.fromkeys(names, "")),
+            )
             scaled = self.window.experiment.get(item.item_id).stack
             with self.subTest(ranges=ranges):
                 self.assertEqual(reversed_axes(before, scaled), reversed_ones)

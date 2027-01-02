@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import os
 import unittest
-from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -15,8 +14,8 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtWidgets import QDialog
 
+from tests.main_window_case import give_scaling
 from tests.test_hunt_eleventh_eb import _Console
 from tests.test_hunt_eleventh_eh import LiveProfileCase
 
@@ -177,12 +176,8 @@ class ScaledAxesTests(LiveProfileCase):
     the image that an open profile is of."""
 
     def _set_scaling(self, item_id: str, **ranges) -> None:
-        """Set dataset scaling with (first, last) of some axes."""
-        dialog = patch("pyathina.app_scaling.DatasetScalingDialog").start()
-        self.addCleanup(patch.stopall)
-        dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.return_value.scaling.return_value = ({"x": None, "y": None, "z": None, **ranges}, {}, {})
-        self.window.set_item_scaling(item_id)
+        """Change Scaling with (first, last) of some axes."""
+        give_scaling(self.window, item_id, (ranges, {}, {}))
         self.app.processEvents()
 
     def test_a_z_axis_turned_round_leaves_the_layers_on_their_scale(self) -> None:

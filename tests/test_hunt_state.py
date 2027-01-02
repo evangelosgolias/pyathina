@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.experiment import USER_NOTE_METADATA_KEY
 from pyathina.models import ImageStack
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 
 
 def image(name: str, layers: int = 2, ny: int = 40, nx: int = 60, seed: int = 0) -> ImageStack:
@@ -201,7 +201,6 @@ class StateTests(MainWindowTestCase):
         from PyQt6.QtCore import QPointF
 
         from pyathina.analysis import get_analysis_metadata
-        from pyathina.operation_dialogs import DatasetScalingDialog
 
         item_id, display = self.shown(image("sc"))  # x 100…129.5 µm, 0.5 µm pixels
         display.viewer._set_line_roi_points(QPointF(105.0, 52.0), QPointF(120.0, 52.0))
@@ -218,10 +217,7 @@ class StateTests(MainWindowTestCase):
         with quiet():
             self.window.centre_active_histogram()
         scaling = ({"x": (0.0, 59.0), "y": None, "z": None}, {"x": "", "y": "", "z": ""}, {"x": "µm", "y": "µm", "z": ""})
-        with quiet(), patch.object(DatasetScalingDialog, "exec", return_value=1), patch.object(
-            DatasetScalingDialog, "scaling", return_value=scaling
-        ):
-            self.window.set_item_scaling(item_id)
+        give_scaling(self.window, item_id, scaling)
         self.assertEqual(display.viewer.get_roi_bounds()[0], 10.0)  # pixel 10 at 1 µm
         with quiet():
             self.window.restore_experiment_backup(item_id)

@@ -14,11 +14,11 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 
 
 class DataEditorTests(MainWindowTestCase):
@@ -378,10 +378,7 @@ class DataEditorTests(MainWindowTestCase):
         self.assertEqual(self.headers(editor), ["0 (100)", "1 (102)", "2 (104)"])
         # Data > Change Scaling…, and the energy calibration.
         ranges = {"energy": (10.0, 12.0)}
-        with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog:
-            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.return_value.scaling.return_value = (ranges, {"energy": "E"}, {"energy": "eV"})
-            self.window.set_item_scaling(spectrum.item_id)
+        give_scaling(self.window, spectrum.item_id, (ranges, {"energy": "E"}, {"energy": "eV"}))
         self.assertEqual(self.headers(editor), ["0 (10)", "1 (11)", "2 (12)"])
         self.window._shift_dataset_energies(spectrum, 5.0, {}, undo=False)
         self.assertEqual(self.headers(editor), ["0 (15)", "1 (16)", "2 (17)"])

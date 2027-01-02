@@ -83,7 +83,7 @@ _SAME_QUANTITY = frozenset({
     "linear_drift_correction", "global_reference_drift", "manual_drift_image", "manual_click_drift",
     "manual_cascade_drift", "apply_saved_drift_corrections", "rotate_image", "rotate_image_from_metadata",
     "rotate_axes", "flip_stack", "extract_images", "extract_image_to_folder", "remove_images", "save_layer",
-    "image_binning", "image_resampling", "save_current_view", "set_dataset_scaling", "convert_angles_to_k",
+    "image_binning", "image_resampling", "save_current_view", "set_dataset_scaling", "set_value_units", "convert_angles_to_k",
     "unpack_to_source", "extract_chunks", "combine_stacks", "make_stack",
     "stitch_images",
 })
@@ -389,9 +389,9 @@ class FiguresMixin:
         ]
 
     def _figure_saved_graphs(self) -> list[tuple[str, bool]]:
-        """The saved graphs by name, and whether their dataset is there."""
+        """The saved graphs by name, and whether a dataset of them is there."""
         return [
-            (graphs.clean_name(record["name"]), (item := self.experiment.get(str(record["item_id"]))) is not None and item.stack is not None)
+            (graphs.clean_name(record["name"]), self._graph_here(record)[0] is not None)
             for record in graphs.graph_records(self.experiment.metadata)
         ]
 
@@ -475,8 +475,11 @@ class FiguresMixin:
         if item.stack is not None:
             look.update(self._numbering_of(item))
         else:
-            look["extent"] = _extent_of(self._shown_curves(window))
+            look["extent"] = self._extent_shown(window)
         return plain(look)
+
+    def _extent_shown(self, window) -> list | None:
+        return _extent_of(self._shown_curves(window))
 
     @staticmethod
     def _numbering_of(item: ExperimentItem) -> dict:
@@ -569,11 +572,17 @@ class FiguresMixin:
     def _figure_panel_of_graph(self, name: str) -> Panel | None:
         """A panel that shows a saved graph (Graph > Saved Graphs)."""
         record = graphs.find_graph(self.experiment.metadata, name)
-        item = self.experiment.get(str(record["item_id"])) if record is not None else None
-        if item is None or item.stack is None:
+        record = self._graph_here(record)[0] if record is not None else None
+        if record is None:
             return None
-        skipped = ("version", "name", "item_id", "dataset_name", "saved_utc", "geometry", "window_title")
+        item = self.experiment.get(str(record["item_id"]))
+        skipped = (
+            "version", "name", "item_id", "dataset_name", "saved_utc", "geometry", "window_title",
+            "legend_usual", "plot_options", "shows", "measure",
+        )
         look = plain({key: value for key, value in record.items() if key not in skipped})
+        if item.stack is None:
+            return Panel("graph", item.item_id, item.name, look, graph=graphs.clean_name(record["name"]))
         size = self._size_in_geometry(record.get("geometry"))
         look["plot"] = [*size, 1.0]
         return Panel("image", item.item_id, item.name, look, graph=graphs.clean_name(record["name"]))
@@ -811,7 +820,7 @@ class FiguresMixin:
             window.load_drawing()
             marks = [record for record in window.viewer.drawing_layer.records() if record["kind"] == PROFILE_KIND]
         layer = window.viewer.drawing_layer
-        layer.x_units, layer.mark_units = stack.axis_units("x").strip(), window._measurement_units()
+        layer.x_units, layer.mark_units = stack.axis_units("x").strip(), window.measurement_units()
         layer.set_records(marks + drawing)
         arrows = look.get("arrow_map")
         if isinstance(arrows, dict):
@@ -847,11 +856,7 @@ class FiguresMixin:
                 if item is None or item.profile is None or item.profile.ndim != 1:
                     notes.append("one of its curves is no longer here")
                     continue
-                x, unit = self._added_curve_x(item.profile)
-                window.add_dropped_profile(
-                    item.item_id, self._profile_part_name(item), x, self._profile_values(item), **unit, legend=False,
-                    angle_period=self._profile_angle_period(item),
-                )
+                self._add_curve_of(window, item)
                 target = f"dropped:{len(window._dropped_profiles) - 1}"
             if isinstance(one.get("style"), dict):
                 window.set_profile_curve_style_state(target, one["style"], legend=False)
@@ -896,7 +901,7 @@ class FiguresMixin:
     def _graph_panel(self, window: SavedProfileWindow, item: ExperimentItem, panel: Panel) -> GraphPanel:
         curves, typed = [], window.graph_look
 
-        def add(key: str, name: str, curve, target: str, given: bool, dashed: bool = False) -> None:
+        def add(key: str, own: str, name: str, curve, target: str, dashed: bool = False) -> None:
             x, y = curve.getData()
             if x is not None and y is not None and (len(x) != len(y) or not len(x)):
                 # (The derivative of a transform, which pyqtgraph draws neither,
@@ -904,18 +909,20 @@ class FiguresMixin:
                 window.figure_notes.append(f"{name} has no curve with these Plot Options")
             elif x is not None and y is not None:
                 style = ProfileCurveStyle.from_dict(window.profile_curve_style_state(target))
-                curves.append(Curve(key, name, np.array(x, dtype=float), np.array(y, dtype=float), style, dashed, given))
+                curves.append(Curve(
+                    key, name, np.array(x, dtype=float), np.array(y, dtype=float), style, dashed, own in typed.names, typed.place_of(own),
+                ))
 
         name = typed.names.get("main", item.name)
-        add(f"curve:{item.item_id}", name, window.curve, "main", "main" in typed.names)
+        add(f"curve:{item.item_id}", "main", name, window.curve, "main")
         if window.curve_imaginary is not None and window.curve_imaginary.isVisible():
-            add(f"curve:{item.item_id}:imaginary", f"{name} (imaginary)", window.curve_imaginary, "main", "main" in typed.names, True)
+            add(f"curve:{item.item_id}:imaginary", "main", f"{name} (imaginary)", window.curve_imaginary, "main", True)
         # (On the page also its own curve has the key of its dataset, which can
         # be among the added ones: a live graph saved for the page.)
         keys = zip(window._added_curve_keys(item.item_id), window._added_curve_keys())
         for number, ((key, own), entry) in enumerate(zip(keys, window._dropped_profiles)):
             if entry.get("visible", True):
-                add(f"curve:{key}", typed.names.get(own, entry["name"]), entry["curve"], f"dropped:{number}", own in typed.names)
+                add(f"curve:{key}", own, typed.names.get(own, entry["name"]), entry["curve"], f"dropped:{number}")
         plot = window.plot_widget.getPlotItem()
         if plot.ctrl.averageGroup.isChecked():
             window.figure_notes.append("its Average line is not drawn here")
@@ -943,6 +950,7 @@ class FiguresMixin:
             frame=panel.axes.get("frame", typed.framed()) is True,
             legend=typed.legend_shown, legend_place=typed.legend_place,
             drawing=typed.drawing.records(), plot=_size_of(panel.look.get("plot")),
+            title=(typed.title or "") if typed.title_shown else "",
         )
 
     # ........................................................... Show Window

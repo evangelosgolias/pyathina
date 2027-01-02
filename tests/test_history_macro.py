@@ -16,6 +16,7 @@ import h5py
 import numpy as np
 import tifffile
 import xarray as xr
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from pyathina import app_image_operations, app_macros
@@ -29,7 +30,7 @@ from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
 from pyathina.xy_curves import curve_over
 from tests import nexus_files
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, change_scaling, click_box, give_scaling, type_scaling
 from tests.test_console_steps import SHIFTS, frames
 
 
@@ -569,13 +570,10 @@ class ButtonTests(_Buttons):
 
     def test_the_axes(self) -> None:
         item = self.load("w", frames())
-        dialog = MagicMock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.scaling.return_value = (
+        scaling = (
             {"x": None, "y": None, "z": (635.0, 660.0)}, {"x": "x", "y": "y", "z": "Photon energy"}, {"x": "µm", "y": "µm", "z": "eV"}
         )
-        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-            self.window.set_item_scaling(item.item_id)
+        give_scaling(self.window, item.item_id, scaling)
         self.assert_does_the_same(
             item, "stack = Scale(stack, z=(635.0, 660.0), units={'x': 'µm', 'y': 'µm', 'z': 'eV'}, "
             "labels={'x': 'x', 'y': 'y', 'z': 'Photon energy'})",
@@ -583,18 +581,15 @@ class ButtonTests(_Buttons):
         )
 
     def scaled(self, item, axis: str, end: str, units: dict[str, str], names: dict[str, str]) -> None:
-        """Set Dataset Scaling, as it is typed."""
-        def typed(dialog) -> bool:
-            rows = dialog._rows
-            rows[axis]["end"].setText(end)
-            rows[axis]["end"].textEdited.emit(end)
+        """Change Scaling, as it is typed."""
+        def typed(dialog) -> None:
+            dialog.cmb_type.setCurrentText("Start and end")
+            type_scaling(dialog, axis, end=end)
             for one, texts in (("units", units), ("label", names)):
                 for name, text in texts.items():
-                    rows[name][one].setText(text)
-            return True
+                    type_scaling(dialog, name, **{one: text})
 
-        with patch("pyathina.app_scaling.run_dialog", typed):
-            self.window.set_item_scaling(item.item_id)
+        self.assertTrue(change_scaling(self.window, [item.item_id], typed))
 
     def test_units_and_names_typed_for_the_other_axes(self) -> None:
         """Only those of the axis with a new range were set, without a word."""
@@ -605,6 +600,17 @@ class ButtonTests(_Buttons):
         self.assertIn("units={'y': 'nm', 'z': 'eV'}", text)  # (x has its own still)
         self.assertIn("'z': 'Photon energy'}", text)
         self.assertEqual(self.experiment.get(item.item_id).full_stack.axis_units("x"), was)
+
+    def test_the_unit_of_the_values(self) -> None:
+        item = self.load("w", frames())
+
+        def typed(dialog) -> None:
+            type_scaling(dialog, "x", step="0.5")
+            click_box(dialog.chk_values)
+            QTest.keyClicks(dialog.edit_values, "counts")
+
+        self.assertTrue(change_scaling(self.window, [item.item_id], typed))
+        self.assertIn("stack = Scale(stack, units={'d': 'counts'})", self.assert_does_the_same(self.experiment.get(item.item_id)).text)
 
     def test_the_time_axis_of_4d_data(self) -> None:
         """Of one chunk the macro stopped: a chunk has no axis t."""

@@ -61,9 +61,11 @@ class WindowLayoutMixin:
             profile_id: {
                 "item_id": str(window.item_id),
                 "profile_display_id": str(profile_id),
+                "graph": self._graph_window_state(window),
+                # What athina 1.81.7 and earlier read of it.
                 "geometry": self._geometry_text(window),
                 **title_state(window),
-                # (Log axes and transforms are not kept, so neither is their range.)
+                # (Without log axes and transforms, so without their range.)
                 "view_range": self._view_range_state(range_to_keep(window.plot_widget.plotItem)),
                 # Complex curves: what the window shows of them.
                 **({"curve_view": window.curve_view} if window.is_complex else {}),

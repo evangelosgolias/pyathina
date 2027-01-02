@@ -93,7 +93,7 @@ def _dash_icon(dash: str, width: int = 34, height: int = 12) -> QIcon:
     return QIcon(pixmap)
 
 
-def _rule() -> QFrame:
+def rule() -> QFrame:
     line = QFrame()
     line.setFrameShape(QFrame.Shape.HLine)
     line.setFrameShadow(QFrame.Shadow.Plain)
@@ -312,13 +312,13 @@ class DrawingPalette(QWidget):
         for index, (tool, _icon, _tip) in enumerate(TOOL_BUTTONS):
             tools.addWidget(self.tool_buttons[tool], index // 4, index % 4)
         layout.addLayout(tools)
-        layout.addWidget(_rule())
+        layout.addWidget(rule())
         keys = QHBoxLayout()
         keys.setSpacing(4)
         keys.addWidget(self.btn_add_scale_bar, stretch=1)
         keys.addWidget(self.btn_add_color_wheel, stretch=1)
         layout.addLayout(keys)
-        layout.addWidget(_rule())
+        layout.addWidget(rule())
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(5)
@@ -354,7 +354,7 @@ class DrawingPalette(QWidget):
         pins.addWidget(self.btn_pin_window)
         grid.addLayout(pins, 5, 1)
         layout.addLayout(grid)
-        layout.addWidget(_rule())
+        layout.addWidget(rule())
         arrange = QGridLayout()
         arrange.setSpacing(3)
         for index, button in enumerate(
@@ -363,7 +363,7 @@ class DrawingPalette(QWidget):
         ):
             arrange.addWidget(button, index // 4, index % 4)
         layout.addLayout(arrange)
-        layout.addWidget(_rule())
+        layout.addWidget(rule())
         layout.addWidget(self.btn_clear_all)
         layout.addWidget(self.btn_done)
         self.setFixedWidth(self.sizeHint().width())

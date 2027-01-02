@@ -20,7 +20,6 @@ from PyQt6.QtCore import QElapsedTimer, QEvent, QEventLoop, QPoint, QPointF, QRe
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
-    QDialog,
     QInputDialog,
     QLabel,
     QMessageBox,
@@ -39,7 +38,7 @@ from pyathina.ui_features import FlowLayout
 from pyathina.viewer import HistogramLevelControls
 from pyathina.workspace import RegionStatisticsDialog
 from pyathina.xmcd import InteractiveXMCDWindow
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling, measured
 from tests.qt_cleanup import dispose
 from tests.settled import settle
 
@@ -143,52 +142,50 @@ class ImageWindowTests(MainWindowTestCase):
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
         self.window.start_active_measurement("distance")
-        report = display.measurement_report
-        self.assertTrue(report.btn_save.isEnabled())
-        self.assertFalse(report.btn_undo.isEnabled())
+        panel = display.measurement_panel
+        self.assertTrue(panel.btn_mark_distance.isEnabled())
+        self.assertFalse(panel.btn_undo.isEnabled())
         first, second, corner = display.viewer.measurement_targets
         first.setPos(1.0, 2.0)
         second.setPos(4.0, 6.0)
 
-        report.btn_save.click()
+        panel.btn_mark_distance.click()
         records = self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY]
         self.assertEqual([record["type"] for record in records], ["distance"])
         self.assertIn("5", records[0]["label"])
-        self.assertTrue(report.btn_undo.isEnabled())
+        self.assertTrue(panel.btn_undo.isEnabled())
 
-        # Angle: a toggle that adds the corner cursor; Save stores the angle.
-        report.btn_angle.click()
-        self.assertTrue(report.btn_angle.isChecked())
+        # Distance and angle adds the corner cursor.
+        panel.btn_angle.click()
+        self.assertTrue(panel.btn_angle.isChecked())
         self.assertTrue(corner.isVisible())
-        self.assertTrue(self.window.processing.btn_measure_angle.isChecked())
         corner.setPos(1.0, 6.0)
-        report.btn_save.click()
+        panel.btn_mark_angle.click()
         records = self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY]
         self.assertEqual([record["type"] for record in records], ["distance", "angle"])
         self.assertIn("90°", records[1]["label"])
-        report.btn_angle.click()
+        panel.btn_distance.click()
         self.assertFalse(corner.isVisible())
-        self.assertTrue(self.window.processing.btn_measure_distance.isChecked())
 
-        report.btn_undo.click()
+        panel.btn_undo.click()
         records = self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY]
         self.assertEqual([record["type"] for record in records], ["distance"])
 
         with patch.object(
             QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel
         ):
-            report.btn_clear.click()
+            panel.btn_clear.click()
         self.assertEqual(len(display.measurement_marks()), 1)
         with patch.object(
             QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
         ):
-            report.btn_clear.click()
+            panel.btn_clear.click()
         self.assertEqual(display.measurement_marks(), [])
         self.assertEqual(
             self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY], []
         )
-        self.assertFalse(report.btn_clear.isEnabled())
-        report.close()
+        self.assertFalse(panel.btn_clear.isEnabled())
+        panel.close()
 
     def test_distance_label_follows_the_line_on_screen(self) -> None:
         stack = ImageStack(np.zeros((1, 11, 21)), name="tilted").with_linear_axis_ranges(
@@ -232,59 +229,26 @@ class ImageWindowTests(MainWindowTestCase):
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
 
-        self.assertFalse(self.window.processing.btn_mark_distance.isEnabled())
+        panel = display.measurement_panel
         self.window.processing.btn_measure_distance.click()
-        self.assertTrue(
-            self.window.processing.btn_measure_distance.isChecked()
-        )
-        self.assertTrue(
-            self.window.processing.btn_mark_angle.isEnabled()
-        )
-        self.assertTrue(self.window.processing.btn_mark_distance.isEnabled())
-        report_pos = QPoint(123, 157)
-        display.measurement_report.move(report_pos)
+        self.assertTrue(panel.btn_distance.isChecked())
+        panel_pos = QPoint(123, 157)
+        panel.move(panel_pos)
         self.window.start_active_measurement("distance")
-        self.assertTrue(
-            self.window.processing.btn_measure_distance.isChecked()
-        )
-        self.assertEqual(display.measurement_report.pos(), report_pos)
+        self.assertEqual(panel.pos(), panel_pos)
         first, second, corner = display.viewer.measurement_targets
         first.setPos(1.0, 2.0)
         second.setPos(4.0, 6.0)
-        position_report = display.measurement_report.lbl_positions.text()
-        self.assertIn("Cursor 1", position_report)
-        self.assertIn("x=1", position_report)
-        self.assertIn("y=2", position_report)
-        self.assertIn("#d32f2f", position_report)
-        self.assertIn("Cursor 2", position_report)
-        self.assertIn("x=4", position_report)
-        self.assertIn("y=6", position_report)
-        self.assertIn("#1976d2", position_report)
+        self.assertEqual([[edit.text() for edit in pair] for pair in panel.edits[:2]], [["1", "2"], ["4", "6"]])
         values = display.measurement_values()
         self.assertEqual(values["raw_dx"], 3.0)
         self.assertEqual(values["raw_dy"], 4.0)
         self.assertEqual(values["raw_distance"], 5.0)
-        report_text = display.measurement_report.lbl_values.text()
-        self.assertLess(
-            report_text.index("distance = 5"),
-            report_text.index("Δx = 3"),
-        )
-        display.measurement_report.close()
+        self.assertEqual(measured(panel), {"Pixels": ["5", "3", "4"], "Axes (um)": ["5", "3", "4"]})
+        panel.close()
         self.assertFalse(first.isVisible())
         self.assertFalse(second.isVisible())
         self.window.processing.btn_measure_distance.click()
-        self.assertTrue(
-            self.window.processing.btn_measure_distance.isChecked()
-        )
-        self.window.processing.btn_measure_distance.click()
-        self.assertFalse(
-            self.window.processing.btn_measure_distance.isChecked()
-        )
-        self.assertFalse(first.isVisible())
-        self.window.start_active_measurement("distance")
-        self.assertTrue(
-            self.window.processing.btn_measure_distance.isChecked()
-        )
         first.setPos(1.0, 2.0)
         second.setPos(4.0, 6.0)
         with patch.object(
@@ -301,22 +265,21 @@ class ImageWindowTests(MainWindowTestCase):
         values = display.measurement_values()
         self.assertEqual(values["scaled_distance"], 10.0)
         # 5 um that were set to 10: of what is not said, so not "10 um".
-        report = display.measurement_report.lbl_values.text()
-        self.assertIn("distance = 5 um\n", report)
-        self.assertIn("D distance = 10\n", report)
+        self.assertEqual(measured(panel)["Axes (um)"][0], "5")
+        self.assertEqual(measured(panel)["Scaled (Real)"][0], "10")
         self.assertEqual(display.measurement_label("distance"), "D = 10")
+        # Its kind stays while it is set; 2π is of one over the distance.
+        with self.assertRaisesRegex(ValueError, "The scale set is real"):
+            display.set_measurement_reciprocal(True)
+        display.remove_measurement_scale()
         display.set_measurement_reciprocal(True, two_pi=False)
-        self.assertAlmostEqual(
-            display.measurement_values()["reciprocal_distance"],
-            0.1,
-        )
+        self.assertAlmostEqual(display.measurement_values()["reciprocal_distance"], 0.2)
         display.set_measurement_reciprocal(True, two_pi=True)
-        self.assertAlmostEqual(
-            display.measurement_values()["reciprocal_distance"],
-            2.0 * np.pi / 10.0,
-        )
+        self.assertAlmostEqual(display.measurement_values()["reciprocal_distance"], 2.0 * np.pi / 5.0)
+        display.set_measurement_scale(10.0)
+        self.assertAlmostEqual(display.measurement_values()["reciprocal_distance"], 10.0)
 
-        self.window.processing.btn_measure_angle.click()
+        panel.btn_angle.click()
         first.setPos(2.0, 1.0)
         second.setPos(1.0, 2.0)
         corner.setPos(1.0, 1.0)
@@ -324,7 +287,7 @@ class ImageWindowTests(MainWindowTestCase):
             display.measurement_values()["angle_degrees"],
             90.0,
         )
-        self.window.processing.btn_mark_angle.click()
+        panel.btn_mark_angle.click()
 
         records = self.window.experiment.get(
             item_id
@@ -341,7 +304,7 @@ class ImageWindowTests(MainWindowTestCase):
         mark.mouseClickEvent(click_event)
         click_event.ignore.assert_called_once()
         # Edit opens the drawing tools: marks select and relabel there.
-        self.window.processing.btn_edit_measurement_markings.click()
+        panel.btn_edit.click()
         self.assertTrue(layer.is_active())
         self.assertEqual(layer.tool(), "select")
         with patch.object(
@@ -356,7 +319,7 @@ class ImageWindowTests(MainWindowTestCase):
         self.assertEqual(records[0]["name"], "A")
         self.assertEqual(records[0]["note"], "")
         self.assertTrue(records[0]["label"].startswith("A ="))
-        self.window.processing.btn_edit_measurement_markings.click()
+        self.window.drawing_palette.close()
         self.assertFalse(layer.is_active())
 
         display.close()
@@ -691,8 +654,9 @@ class ImageWindowTests(MainWindowTestCase):
         entries = ["----" if a.isSeparator() else a.text() for a in actions]
         start = entries.index("Drawing tools")
         self.assertEqual(
-            entries[start + 1 : start + 9],
+            entries[start + 1 : start + 10],
             [
+                "Clear drawings",
                 "Show source data",
                 "Slice viewer",
                 "Export graphics…",
@@ -704,11 +668,11 @@ class ImageWindowTests(MainWindowTestCase):
             ],
         )
         # Extract and Remove phase ramp are for complex data: hidden here.
-        self.assertFalse(actions[start + 4].isVisible())
         self.assertFalse(actions[start + 5].isVisible())
+        self.assertFalse(actions[start + 6].isVisible())
         # The Slice viewer is for stacks: hidden for this single image.
-        self.assertFalse(actions[start + 2].isVisible())
-        remove_backup, close_remove = actions[start + 7], actions[start + 8]
+        self.assertFalse(actions[start + 3].isVisible())
+        remove_backup, close_remove = actions[start + 8], actions[start + 9]
         self.assertFalse(remove_backup.isEnabled())  # no backup yet
         self.assertEqual(close_remove.shortcut().toString(), "Ctrl+Backspace")
 
@@ -1646,7 +1610,7 @@ class ImageWindowTests(MainWindowTestCase):
         def point(x: float, y: float) -> QPoint:
             return viewer.mapFromScene(viewer.plot.vb.mapViewToScene(QPointF(x, y)))
 
-        self.window.processing.btn_measure_angle.setChecked(True)
+        self.window.start_active_measurement("angle")
         self.app.processEvents()
         # pyqtgraph skips moves that come fast after one another.
         limit = pg.getConfigOption("mouseRateLimit")
@@ -1810,18 +1774,18 @@ class ImageWindowTests(MainWindowTestCase):
         # remove items, between lines of their own.
         self.assertTrue(actions[4].isSeparator())
         self.assertEqual(
-            texts[5:11],
+            texts[5:12],
             [
-                "Drawing tools", "Show source data", "Slice viewer", "Export graphics…",
+                "Drawing tools", "Clear drawings", "Show source data", "Slice viewer", "Export graphics…",
                 "Extract to dataset…", "Remove phase ramp…",
             ],
         )
-        self.assertTrue(actions[11].isSeparator())
+        self.assertTrue(actions[12].isSeparator())
         self.assertEqual(
-            texts[12:14], ["Remove backup", "Close and remove dataset…"]
+            texts[13:15], ["Remove backup", "Close and remove dataset…"]
         )
-        self.assertTrue(actions[14].isSeparator())
-        self.assertEqual(texts[15], "View All")
+        self.assertTrue(actions[15].isSeparator())
+        self.assertEqual(texts[16], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")
@@ -2279,15 +2243,12 @@ class ImageWindowTests(MainWindowTestCase):
             return item_id, self.window.stack_display_windows[item_id]
 
         def rescale(item_id: str, factor: float, units: str) -> None:
-            dialog = MagicMock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.scaling.return_value = (
+            scaling = (
                 {"x": (0.0, 4.9 * factor), "y": (0.0, 3.9 * factor), "z": None},
                 {"x": "x", "y": "y", "z": "layer"},
                 {"x": units, "y": units, "z": ""},
             )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                self.window.set_item_scaling(item_id)
+            give_scaling(self.window, item_id, scaling)
 
         def view(display) -> list[float]:
             return [end for ends in display.viewer.plot.vb.viewRange() for end in ends]

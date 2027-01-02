@@ -289,10 +289,14 @@ _IGOR_OPERATIONS = (
             Entry("ModifyImage", "ModifyImage image, imCmplxMode=m",
                   "what the image windows of a complex wave show: 0 magnitude, 1 real, 2 imaginary, "
                   "3 phase (radians); athina takes imCmplxMode only", "ModifyImage "),
+            Entry("ModifyGraph", "ModifyGraph noLabel[(axis)]=n",
+                  "what is written at an axis of the graph or image in front (bottom, left, top), or at all of its "
+                  "axes: 0 numbers and title, 1 the title only, 2 nothing; of Igor's other graph settings athina "
+                  "has cmplxMode", "ModifyGraph noLabel="),
             Entry("ModifyGraph", "ModifyGraph cmplxMode[(wave)]=c",
                   "what curve windows show of complex values: 0 real and imaginary (dashed), 1 real, "
                   "2 imaginary, 3 magnitude, 4 phase (radians); without a wave the front curve "
-                  "window; athina takes cmplxMode only", "ModifyGraph cmplxMode="),
+                  "window", "ModifyGraph cmplxMode="),
             Entry("Abort", 'Abort ["message"]', "stop the command line with a message"),
             Entry("DoAlert", 'DoAlert type, "message"', "print the message"),
             Entry("Silent", "Silent num", "accepted, no effect"),
@@ -419,7 +423,7 @@ _IGOR_EXTRAS = (
         "Text waves, := dependencies, user "
         "functions, macros and flow control (procedures only in Igor), graph and "
         "layout commands (ModifyGraph and ModifyImage take only the complex display "
-        "modes), CurveFit, Resample and Convolve.",
+        "modes, and ModifyGraph noLabel), CurveFit, Resample and Convolve.",
     ),
 )
 
@@ -501,7 +505,7 @@ _PYTHON_SECTIONS = (
                   "does; x and y by number, from 0, or by name. For separator, decimal, names, first, table and as_image see "
                   "the manual, Scripting"),
             Entry("Scale", 'Scale(w, z=(635, 660), units={"z": "eV"}, labels=None)',
-                  "the values of the axes z, y and x, from the first layer, row or column to the last, as Set Dataset Scaling"),
+                  "the values of the axes z, y and x, from the first layer, row or column to the last, as Change Scaling; units={\"d\": \"counts\"} is the unit of the values"),
             Entry("Drift", 'Drift(w, method="Correlation", reference=0, region=None, largest=None, whole_pixels=False, step_by_step=False)',
                   'drift correction as Auto Drift: "Correlation", "Phase", "Registration" or "Feature"; '
                   "reference is the layer the others are moved onto, or another image: "
@@ -556,7 +560,7 @@ _PYTHON_SECTIONS = (
             Entry("Run", 'Run("averaged", "w034.tif"), Run("averaged", [file1, file2])',
                   "a macro of yours, as its window runs it: what it returns become datasets; a list is a run for each"),
             Entry("Export", 'Export(w, "avg.tif", overwrite=False)',
-                  "write a file: .tif with the values, a picture (.png, .pdf …), a spectrum as .txt; into a folder under its own name"),
+                  "write a file: .tif with the values, a picture (.png, .pdf …), a spectrum as .txt or .csv; into a folder under its own name"),
         ),
     ),
     Section(

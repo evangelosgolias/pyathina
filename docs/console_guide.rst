@@ -123,7 +123,7 @@ Each does what its button does. In one line: avg = Average(Drift(Load(file))), w
    * - ``LoadTable("run/loop.csv", x="field", y=["signal"]), LoadTable(file, 0, [1, 3], names=3, first=5)``
      - columns of a text file (CSV, tabs …) or a JSON file as curves over the column x, as File > Import > Table… does; x and y by number, from 0, or by name. For separator, decimal, names, first, table and as\_image see the manual, Scripting
    * - ``Scale(w, z=(635, 660), units={"z": "eV"}, labels=None)``
-     - the values of the axes z, y and x, from the first layer, row or column to the last, as Set Dataset Scaling
+     - the values of the axes z, y and x, from the first layer, row or column to the last, as Change Scaling; units={\"d\": \"counts\"} is the unit of the values
    * - ``Drift(w, method="Correlation", reference=0, region=None, largest=None, whole_pixels=False, step_by_step=False)``
      - drift correction as Auto Drift: \"Correlation\", \"Phase\", \"Registration\" or \"Feature\"; reference is the layer the others are moved onto, or another image: Drift(minus, reference=plus) lays minus onto plus, by the edges in both; region=(x, y, width, height) measures there, region=\"all\" in the whole image; a shift beyond a tenth of the image (and 8 pixels), or largest (pixels), is an error. The panel\'s other settings: regions=5, subpixel=10, order=1, allow=(\"rotation\", \"scale\")
    * - ``ApplyDrift(w, corrected)``
@@ -161,7 +161,7 @@ Each does what its button does. In one line: avg = Average(Drift(Load(file))), w
    * - ``Run("averaged", "w034.tif"), Run("averaged", [file1, file2])``
      - a macro of yours, as its window runs it: what it returns become datasets; a list is a run for each
    * - ``Export(w, "avg.tif", overwrite=False)``
-     - write a file: .tif with the values, a picture (.png, .pdf …), a spectrum as .txt; into a folder under its own name
+     - write a file: .tif with the values, a picture (.png, .pdf …), a spectrum as .txt or .csv; into a folder under its own name
 
 Waves and folders
 ~~~~~~~~~~~~~~~~~
@@ -515,8 +515,10 @@ Operations: windows and others
      - open Edit data (a table of values)
    * - ``ModifyImage image, imCmplxMode=m``
      - what the image windows of a complex wave show: 0 magnitude, 1 real, 2 imaginary, 3 phase (radians); athina takes imCmplxMode only
+   * - ``ModifyGraph noLabel[(axis)]=n``
+     - what is written at an axis of the graph or image in front (bottom, left, top), or at all of its axes: 0 numbers and title, 1 the title only, 2 nothing; of Igor\'s other graph settings athina has cmplxMode
    * - ``ModifyGraph cmplxMode[(wave)]=c``
-     - what curve windows show of complex values: 0 real and imaginary (dashed), 1 real, 2 imaginary, 3 magnitude, 4 phase (radians); without a wave the front curve window; athina takes cmplxMode only
+     - what curve windows show of complex values: 0 real and imaginary (dashed), 1 real, 2 imaginary, 3 magnitude, 4 phase (radians); without a wave the front curve window
    * - ``Abort ["message"]``
      - stop the command line with a message
    * - ``DoAlert type, "message"``
@@ -1140,4 +1142,4 @@ athina additions
 Not available
 ~~~~~~~~~~~~~
 
-Text waves, := dependencies, user functions, macros and flow control (procedures only in Igor), graph and layout commands (ModifyGraph and ModifyImage take only the complex display modes), CurveFit, Resample and Convolve.
+Text waves, := dependencies, user functions, macros and flow control (procedures only in Igor), graph and layout commands (ModifyGraph and ModifyImage take only the complex display modes, and ModifyGraph noLabel), CurveFit, Resample and Convolve.

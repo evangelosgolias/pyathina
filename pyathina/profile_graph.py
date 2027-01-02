@@ -1,19 +1,22 @@
 from __future__ import annotations
 
+from collections import Counter
+
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QPoint
-from PyQt6.QtGui import QAction, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QApplication, QMenu
 
-from pyathina.analysis import recorded_angle_period
+from pyathina.analysis import free_color, recorded_angle_period
 from pyathina.energy_calibration import unlike_energies
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
-from pyathina.graph_look import GraphLook
-from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after, log_axes
+from pyathina.graph_cursors import GraphCurve, GraphCursor, GraphCursors
+from pyathina.graph_look import GraphLook, added_curve_keys
+from pyathina.info_cursor import insert_bar_after, label_parts, log_axes
 from pyathina.plot_defaults import plot_defaults
-from pyathina.profile_operations import on_same_points, profile_curve_color
+from pyathina.profile_operations import PROFILE_CURVE_COLORS, on_same_points
 from pyathina.profile_style import (
     ProfileCurveStyle,
     ProfileStylePanel,
@@ -127,23 +130,25 @@ class ProfileGraphMixin(OwnTitle):
             self.process_actions[key] = self.process_menu.addAction(text)
         self.btn_process.set_menu(self.process_menu)
 
-    def make_info_cursor(self) -> InfoCursor:
-        """Cursor A on the graph (⌘I): reads a point of a trace (see
-        pyathina.info_cursor)."""
+    def make_info_cursor(self) -> GraphCursor:
+        """Cursor A of the graph's cursors A to D (⌘I; see
+        pyathina.graph_cursors)."""
         central = self.centralWidget()
-        cursor = InfoCursor(
+        cursors = GraphCursors(
             self.plot_widget.getPlotItem(),
-            traces=self._info_cursor_traces,
+            self._info_cursor_curves,
+            getattr(self, "comparison_view", None),
             keys_widget=self,
             bar_parent=central,
         )
-        insert_bar_after(central.layout(), self.plot_widget, cursor.bar)
+        insert_bar_after(central.layout(), self.plot_widget, cursors.strip)
+        self.graph_look.changed.connect(self._info_cursor_traces_changed)
         # Read again when the profile changes (also from empty, when the
         # cursor watches no trace).
         curve = getattr(self, "curve", None)
         if curve is not None:
             curve.sigPlotChanged.connect(self._info_cursor_traces_changed)
-        return cursor
+        return cursors.cursors["A"]
 
     def _info_cursor_traces_changed(self) -> None:
         """Profiles appended, removed, shown or hidden: the cursor's list
@@ -152,33 +157,45 @@ class ProfileGraphMixin(OwnTitle):
         if cursor is not None:
             cursor.schedule_refresh()
 
-    def _info_cursor_traces(self) -> list:
-        """The profile first (by its dataset's name), then appended ones
-        (these with any number of points), then other curves."""
+    def _info_cursor_curves(self) -> list[GraphCurve]:
+        """What is in the graph for its cursors, hidden and empty curves too:
+        the profile, Compare's curve, the added ones and then others, such as
+        an imaginary part. They are called as in the legend, an own one by
+        its dataset."""
+        found: list[GraphCurve] = []
+        called = self.graph_look.called()
 
-        def readable(item) -> bool:
-            if item is None or not item.isVisible():
-                return False
+        def add(item, name: str, unlike=None, label: str = "", view=None) -> None:
             x, _y = item.getOriginalDataset()
-            return x is not None and len(x) > 0
+            empty = x is None or not len(x)
+            own_x = None
+            if unlike:  # two energies, or two units
+                energies = unlike[0].endswith(" energy")
+                shown_unit = label_parts(self._shown_x_label())[1]
+                own_x = (unlike[0], shown_unit) if energies else (label_parts(label)[0] or "x", unlike[0])
+            missing = "Curve empty" if empty else "" if item.isVisible() else "Curve hidden"
+            found.append(GraphCurve(item, called.get(id(item), ("", ""))[1] or name, missing, view, own_x))
 
-        main = str(
-            getattr(self, "_source_name", "")
-            or getattr(self, "_profile_name", "")
-            or "profile"
-        )
-        own = getattr(self, "curve", None)
-        traces = [(main, own)] if readable(own) else []
-        dropped = set()
+        name = str(getattr(self, "_source_name", "") or getattr(self, "_profile_name", "") or "profile")
+        if (own := getattr(self, "curve", None)) is not None:
+            add(own, name)
+        if callable(getattr(self, "comparison_enabled", None)) and self.comparison_enabled():
+            unlike = (self._profile_graph_comparison_entry() or {}).get("unlike")
+            add(self.comparison_curve, self._comparison_label, unlike, view=self.comparison_view)
         for entry in self._dropped_profiles:
-            curve = entry.get("curve")
-            dropped.add(id(curve))
-            if readable(curve):
-                traces.append((str(entry.get("name", "")) or "profile", curve))
-        for name, item in default_traces(self.plot_widget.getPlotItem()):
-            if item is not own and id(item) not in dropped:
-                traces.append((name, item))
-        return traces
+            add(entry["curve"], str(entry.get("name", "")) or "profile", entry["unlike"], entry["label"])
+        before = {id(curve.item) for curve in found}
+        for index, item in enumerate(self.plot_widget.getPlotItem().listDataItems()):
+            if not isinstance(item, pg.PlotDataItem) or id(item) in before:
+                continue
+            x, _y = item.getOriginalDataset()
+            if x is not None and len(x) > 2:  # two points: a guide or a mark
+                add(item, item.name() or f"trace {index}")
+        times = Counter(curve.name for curve in found)
+        for curve in found:
+            if times[curve.name] > 1 and id(curve.item) in called:
+                curve.name = f"{called[id(curve.item)][0]} · {curve.name}"
+        return found
 
     COPY_VALUES_SHORTCUT = "Ctrl+Shift+C"
 
@@ -599,12 +616,13 @@ class ProfileGraphMixin(OwnTitle):
     def add_dropped_profile(
         self, item_id: str, name: str, x, y, *,
         unit: str | None = None, calibrated: bool = False, label: str = "", legend: bool = True,
-        angle_period: float | None = None,
+        angle_period: float | None = None, mark_color: str = "",
     ) -> None:
         """Another curve on this graph. Its x values are in ``unit`` (None:
         in the graph's own) and are drawn, and used in w1/w2, as the graph's
         axis counts them. ``label``: the name of its x axis. ``angle_period``:
-        that of a curve of angles. ``legend``
+        that of a curve of angles. ``mark_color``: that of its mark on the image
+        it was saved from, which the curve takes unless the graph has it. ``legend``
         False: others follow, and the caller calls
         :meth:`refresh_added_curves` after the last one (400 curves took two
         minutes with a new legend after each)."""
@@ -626,7 +644,12 @@ class ProfileGraphMixin(OwnTitle):
             else f"{original_name} ({duplicate_count + 1})"
         )
 
-        color = profile_curve_color(len(self._dropped_profiles))
+        marks = [QColor(mark_color).name()] if QColor.isValidColorName(mark_color) else []
+        drawn = ["main"] + ["comparison"] * (self._profile_graph_comparison_entry() is not None)
+        color = free_color([*marks, *PROFILE_CURVE_COLORS], [
+            *(self._profile_graph_style_for_target(target).color for target in drawn),
+            *(entry["color"] for entry in self._dropped_profiles),
+        ])
         style = load_profile_curve_style(default_color=color).with_color(color)
         curve = self.plot_widget.plot(pen=pg.mkPen(color, width=2), connect="finite")
         self._dropped_profiles.append(
@@ -681,19 +704,16 @@ class ProfileGraphMixin(OwnTitle):
     def remove_dropped_profile(self, index: int, *, legend: bool = True) -> None:
         if not 0 <= int(index) < len(self._dropped_profiles):
             return
-        keys = self._added_curve_keys()[int(index) + 1:]
+        gone, *keys = self._added_curve_keys()[int(index):]
         entry = self._dropped_profiles.pop(int(index))
-        names = self.graph_look.names
-        for key, now in zip(keys, self._added_curve_keys()[int(index):]):
-            if now != key:  # the same dataset once more: its typed name stays with it
-                names.pop(now, None)
-                if key in names:
-                    names[now] = names.pop(key)
+        # (The same dataset once more: its typed name stays with it.)
+        self.graph_look.curves_gone({gone}, [(key, now) for key, now in zip(keys, self._added_curve_keys()[int(index):]) if now != key])
         self.plot_widget.removeItem(entry["curve"])
         if legend:  # as in add_dropped_profile
             self.refresh_added_curves()
 
     def clear_dropped_profiles(self) -> None:
+        self.graph_look.curves_gone(self._added_curve_keys())
         for entry in self._dropped_profiles:
             self.plot_widget.removeItem(entry["curve"])
         self._dropped_profiles.clear()
@@ -727,15 +747,7 @@ class ProfileGraphMixin(OwnTitle):
         return str(getattr(self, "_profile_name", "") or "main line")
 
     def _added_curve_keys(self, *before: str) -> list[str]:
-        """Of the names typed in the legend for the added curves. One dataset
-        can be here twice, with a name typed for each. ``before``: datasets
-        that are counted already."""
-        keys, seen = [], dict.fromkeys(before, 1)
-        for entry in self._dropped_profiles:
-            key = str(entry["item_id"])
-            count = seen[key] = seen.get(key, 0) + 1
-            keys.append(f"{key}:{count}" if count > 1 else key)
-        return keys
+        return added_curve_keys([str(entry["item_id"]) for entry in self._dropped_profiles], *before)
 
     def _refresh_profile_legend(self) -> None:
         self._info_cursor_traces_changed()

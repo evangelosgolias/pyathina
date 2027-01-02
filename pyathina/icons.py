@@ -176,6 +176,7 @@ _PATHS: dict[str, str] = {
     "pointer": '<path d="M6 3.5l12 9-5.6 1.1 3.3 6.4-2.5 1.2-3.2-6.5L6 18.6z"/>',
     "text": '<path d="M5 6.5V4h14v2.5"/><path d="M12 4v16"/><path d="M9 20h6"/>',
     "line": '<path d="M5 19L19 5"/>',
+    "path": '<path d="M3.5 18L9 6.5l6 9.5 5.5-10.5"/>',
     "arrow": '<path d="M5 19L19 5"/><path d="M10.5 5H19v8.5"/>',
     "rectangle": '<rect x="3.5" y="6" width="17" height="12" rx="1"/>',
     "ellipse": '<ellipse cx="12" cy="12" rx="9" ry="6.5"/>',

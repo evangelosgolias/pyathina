@@ -336,6 +336,11 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
                 return key
         return None
 
+    def curves_of(self, look=None) -> list[ExperimentItem]:
+        """The saved profiles in the graph with this look (None: the one shown)."""
+        graph = next((key for key, one in self.graph_looks.items() if one is look), self.current_graph())
+        return self.curve_sources.get(graph, [])
+
     def current_operation_analysis_type(self) -> str | None:
         return self.curve_types.get(self.current_graph())
 

@@ -45,7 +45,7 @@ VALUES_ONLY_OPERATIONS = frozenset({
     "energy_calibration", "fft_filtering", "normalise_by_image", "normalise_by_line",
     "normalise_by_stack", "optical_density", "remove_background",
     "remove_background_by_flattening", "remove_phase_ramp",
-    "robust_pca_background_extraction", "second_derivative", "threshold_image",
+    "robust_pca_background_extraction", "second_derivative", "set_value_units", "threshold_image",
 })
 _OPERATIONS_KEY = "pyathina_image_operations"  # as in pyathina.image_operations
 
@@ -67,7 +67,7 @@ def operation_names(stack: ImageStack) -> list[str]:
 def pixels_stayed(present: ImageStack, restored: ImageStack, *, rescaled: bool = False) -> bool:
     """Whether what was done to ``present`` since its backup ``restored``
     left every pixel and layer where it is; with ``rescaled``, on other axes
-    perhaps (Set dataset scaling, SetScale in the console)."""
+    perhaps (Change Scaling, SetScale in the console)."""
     now, then = operation_names(present), operation_names(restored)
     return now[: len(then)] == then and _leave_the_pixels(
         _recorded_operations(present)[len(then) :], rescaled=rescaled
@@ -101,7 +101,7 @@ def _rescales(record: dict) -> bool:
 
 def rescaled_since(present: ImageStack, restored: ImageStack) -> bool:
     """Whether ``present`` was given another scale since its backup
-    ``restored``: Set dataset scaling, or SetScale or CopyScales in the console."""
+    ``restored``: Change Scaling, or SetScale or CopyScales in the console."""
     return any(map(_rescales, _recorded_operations(present)[len(operation_names(restored)) :]))
 
 

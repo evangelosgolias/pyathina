@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
@@ -44,11 +45,24 @@ ANALYSIS_ANNOTATION_COLORS = (
 )
 
 
+def free_color(palette: Sequence[str], used: Iterable[str]) -> str:
+    """The first of ``palette`` ("#rrggbb") not used yet, nor one that looks
+    the same (the two blues of marks and added curves); once all are, the
+    first of those used least."""
+    def parts(color: str) -> list[int]:
+        return [int(color[at:at + 2], 16) for at in (1, 3, 5)]
+
+    taken = [parts(color) for color in used if re.fullmatch("#[0-9a-fA-F]{6}", color)]
+    return min(palette, key=lambda color: sum(
+        max(abs(a - b) for a, b in zip(parts(color), other)) < 32 for other in taken
+    ))
+
+
 def add_analysis_annotation(
     metadata: dict[str, Any],
     *,
     label: str,
-    color_index: int,
+    color: str,
 ) -> dict[str, Any]:
     """Attach a unique color-linked display annotation."""
     annotated = deepcopy(metadata)
@@ -57,9 +71,7 @@ def add_analysis_annotation(
     annotated[ANALYSIS_ANNOTATION_KEY] = {
         "id": uuid4().hex,
         "label": str(label),
-        "color": ANALYSIS_ANNOTATION_COLORS[
-            int(color_index) % len(ANALYSIS_ANNOTATION_COLORS)
-        ],
+        "color": str(color),
         # Made from another saved profile: measured where that one was.
         **({} if moved is None else {PIXELS_MOVED_KEY: moved}),
     }
@@ -475,6 +487,29 @@ def _touched(coords: np.ndarray, low: float, high: float) -> np.ndarray:
         # Narrower than a pixel, on a boundary: the pixel nearest the middle.
         touched[int(np.argmin(np.abs(coords - 0.5 * (low + high))))] = True
     return touched
+
+
+def area_middle(geometry: dict) -> tuple[float, float]:
+    """The middle of an image window's area, as athina keeps it on the image:
+    a point itself, else the middle of the box around the area."""
+    if geometry["type"] == "point":
+        return tuple(float(value) for value in geometry["point"])
+    if geometry["type"] == "polygon":
+        points = np.asarray(geometry["points"], dtype=np.float64)
+        return tuple(float(value) for value in 0.5 * (points.min(axis=0) + points.max(axis=0)))
+    x, y, width, height = (float(value) for value in geometry["bounds"])
+    return x + 0.5 * width, y + 0.5 * height
+
+
+def moved_area(geometry: dict, dx: float, dy: float) -> dict:
+    """The same area elsewhere on the image."""
+    def moved(x, y, *size) -> list[float]:
+        return [float(x) + dx, float(y) + dy, *size]
+
+    if geometry["type"] == "polygon":
+        return {**geometry, "points": [moved(*point) for point in geometry["points"]]}
+    key = "point" if geometry["type"] == "point" else "bounds"
+    return {**geometry, key: moved(*geometry[key])}
 
 
 def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:

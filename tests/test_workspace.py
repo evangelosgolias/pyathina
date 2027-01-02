@@ -182,7 +182,7 @@ class WorkspaceTests(MainWindowTestCase):
         tree.setCurrentItem(self.window.workspace._browser_items[first])
         self.window.workspace._browser_items[second].setSelected(True)
         shown = []
-        self.window.workspace.display_requested.connect(shown.append)
+        self.window.workspace.display_requested.connect(shown.extend)
 
         with patch.object(
             self.window.workspace, "data_tree_has_focus", return_value=False
@@ -461,7 +461,7 @@ class WorkspaceTests(MainWindowTestCase):
         self.window.workspace.reveal_node("dataset", image_id)
         self.window._update_export_actions()
         self.assertTrue(self.window.action_export_image_tiff.isEnabled())
-        self.assertFalse(self.window.action_export_profile_txt.isEnabled())
+        self.assertFalse(self.window.action_export_profiles.isEnabled())
 
         profile = xr.DataArray(
             [1.0, 2.0],
@@ -499,16 +499,19 @@ class WorkspaceTests(MainWindowTestCase):
             self.window._refresh_browser(select_id=profile_item.item_id)
             self.window._update_export_actions()
             self.assertFalse(self.window.action_export_image_tiff.isEnabled())
-            self.assertTrue(self.window.action_export_profile_txt.isEnabled())
+            self.assertTrue(self.window.action_export_profiles.isEnabled())
             profile_path = Path(directory) / "profile-output.txt"
-            with patch(
-                "PyQt6.QtWidgets.QFileDialog.getSaveFileName",
-                return_value=(str(profile_path), "Text files (*.txt)"),
-            ):
-                self.assertTrue(self.window.export_profile_txt_dialog())
-            self.assertIn(
-                "distance\tsignal",
+            def type_the_name(dialog) -> int:
+                dialog.folder = profile_path.parent
+                dialog.edit_name.setText(profile_path.stem)
+                dialog.btn_export.click()
+                return dialog.result()
+
+            with patch("pyathina.export_profiles.ExportProfilesDialog.exec", type_the_name):
+                self.assertTrue(self.window.export_profiles())
+            self.assertEqual(
                 profile_path.read_text(encoding="utf-8"),
+                "distance\tsaved profile\n0\t1\n1\t2\n",
             )
 
     def test_layers_joined_in_an_animated_picture_are_told(self) -> None:
@@ -636,11 +639,17 @@ class WorkspaceTests(MainWindowTestCase):
 
             # A text spectrum: its file was not among the data's files.
             self.window._refresh_browser(select_id=line_item.item_id)
+
+            def type_the_spectrum(dialog) -> int:
+                self.assertEqual(dialog.edit_name.text(), "xas_export")
+                dialog.edit_name.setText("xas")
+                dialog.btn_export.click()
+                return dialog.result()
+
             with patch(
-                "PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(spectrum), "")
-            ) as save, patch("pyathina.export_dialogs.QMessageBox.warning") as warning:
-                self.assertFalse(self.window.export_profile_txt_dialog())
-                self.assertEqual(Path(save.call_args.args[2]).name, "xas_export.txt")
+                "pyathina.export_profiles.ExportProfilesDialog.exec", type_the_spectrum
+            ), patch("pyathina.export_dialogs.QMessageBox.warning") as warning:
+                self.assertFalse(self.window.export_profiles())
                 self.assertIn("were loaded from xas.txt", warning.call_args.args[2])
             self.assertEqual([scan.read_bytes(), spectrum.read_bytes()], contents)
             if scan.with_name("SCAN.tiff").exists():  # the Mac and Windows ignore case

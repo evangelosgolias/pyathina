@@ -136,8 +136,8 @@ WORDS: dict[str, tuple[str, ...]] = {
     "range_panel": ("brightness", "contrast", "histogram", "image histogram", "image range", "color scale", "levels", "limits", "colormap", "LUT"),
     "save_view": ("keep zoom", "copy zoom", "same region"),
     "apply_view": ("paste zoom", "same region", "same zoom"),
-    "save_display_defaults": ("grab default", "copy contrast", "copy colormap", "same look"),
-    "apply_display_settings": ("paste contrast", "paste colormap", "same look", "same contrast"),
+    "save_display_defaults": ("grab default", "grab window settings", "grab display range", "copy contrast", "copy colormap", "same look"),
+    "apply_display_settings": ("apply settings", "apply grabbed settings", "apply display settings", "paste contrast", "paste colormap", "same look", "same contrast"),
     "square_image": ("aspect ratio", "square pixels"),
     "info_cursor": ("pixel value", "coordinates", "readout", "value under the mouse"),
     "drawing_tools": ("scale bar", "annotate", "annotation", "text on image", "text on graph", "annotate graph", "arrow", "label", "color wheel", "rectangle", "draw"),
@@ -157,11 +157,11 @@ WORDS: dict[str, tuple[str, ...]] = {
         "arrange graphs", "a b c",
     ),
     "slice_viewer": ("3D data", "volume", "cube", "orthogonal slices", "ARPES", "band map", "cross section"),
-    "measure_distance": ("length", "size", "ruler", "width"),
-    "btn_measure_angle": ("protractor",),
-    "btn_mark_distance": ("length on the image", "annotate length"),
-    "btn_mark_angle": ("annotate angle",),
-    "btn_set_measurement_scale": ("scale of measured distances",),
+    "measure_distance": (
+        "image measurements", "length", "size", "ruler", "width", "measure angle", "protractor", "mark distance", "mark angle",
+        "length on the image", "annotate length", "annotate angle", "edit marks", "clear marks", "set scale", "show scale", "remove scale",
+        "scale of measured distances", "reciprocal space", "reciprocal distance", "1/distance",
+    ),
     # -------------------------------------------------------------- profiles
     "z_profile": (
         "spectrum", "XAS", "XANES", "NEXAFS", "EXAFS", "absorption spectrum", "spectrum of a region", "energy scan", "region of interest",
@@ -277,7 +277,10 @@ WORDS: dict[str, tuple[str, ...]] = {
     "action_hdf_import_profile": ("beamline files", "NeXus", "HDF5 paths"),
     "action_supported_files": ("file formats", "file types"),
     "action_export_image": ("save as TIFF", "save image", "save stack", "tif", "PNG", "JPEG", "GIF", "movie", "animation", "video"),
-    "action_export_profile_txt": ("save spectrum", "save profile", "export spectrum", "ASCII", "text file"),
+    "action_export_profiles": (
+        "profile as TXT", "export profile as TXT", "save spectrum", "save profile", "export spectrum", "export curves", "1D data", "ASCII", "text file",
+        "CSV", "spreadsheet",
+    ),
     "action_undo": ("take back",),
     "action_preferences": (
         "settings", "options", "dark mode", "light mode", "theme", "autosave", "default colormap", "configuration", "file names of a scan",
@@ -338,7 +341,7 @@ FIRST_FOR: dict[str, tuple[str, ...]] = {
     "btn_partition_stack": ("crop", "crop image", "cut", "trim"),
     "btn_normalize_by_image": ("normalize", "normalize image", "flat field"),
     "btn_normalize_average": ("normalize", "normalize spectrum"),
-    "action_export_profile_txt": ("save spectrum", "export spectrum"),
+    "action_export_profiles": ("save spectrum", "export spectrum"),
     "browser_new_folder": ("new folder", "folder"),
     "stxm_reference_fit": ("thickness",),
 }
@@ -348,7 +351,7 @@ NAMES = {
     "btn_xmcd_combinations": "XMC(L)D of all pairs (Combinations)",
     "btn_toggle_comb_metadata": "XMC(L)D: Pair Labels",
     "waves.rotate": "Rotate Values (shift them round)",
-    "save_graph": "Save graph of the active image",
+    "save_graph": "Save graph: keep the image or graph in front",
     "new_figure": "New figure, with panels (a), (b) … for a paper",
 }
 
@@ -379,31 +382,29 @@ NEEDS = {
     "btn_set_manual_anchor": _MANUAL, "btn_linear_drift": _MANUAL, "btn_save_global_reference": _MANUAL,
     "btn_drift_image": "an anchor set in manual drift", "btn_cascade_drift": "an anchor set in manual drift",
     "btn_show_global_reference": "a reference saved in manual drift", "btn_global_reference_drift": "a reference saved in manual drift",
-    "btn_mark_distance": "a distance measured on the image (Graph > Measure)", "btn_mark_angle": "an angle measured on the image (Graph > Measure)",
-    "btn_set_measurement_scale": "a distance measured on the image (Graph > Measure)",
     "complex_extract": "complex data in front", "complex_phase_ramp": "complex data in front",
     "repeat_processing": "a dataset with processing steps, and another image",
     "info_cursor": "an image or a graph in front", "saved_profiles_overview": "an image with saved profiles",
     "plot_y_vs_x": "two curves selected in the Data Browser",
     "graph_axes": "an image or a graph in front", "graph_legend": "a graph with named curves in front",
     "duplicate_graph": "an image or the graph of a saved profile in front",
-    "save_graph": "an image window", "export_graphics": "an image window", "sum_rules": "two spectra or energy stacks",
+    "save_graph": "an image or the graph of a saved profile in front", "export_graphics": "an image window", "sum_rules": "two spectra or energy stacks",
     "action_undo": "something to take back in the window in front", "action_redo": "something undone in the window in front",
     "action_revert_experiment": "an experiment that has a file", "action_export_image": "an image",
-    "action_export_profile_txt": "a saved profile selected in the Data Browser",
+    "action_export_profiles": "a saved profile selected in the Data Browser, or its graph in front",
     "action_copy_jupyter_command": "a running Jupyter kernel", "action_stop_jupyter": "a running Jupyter kernel",
 }
 
 # Where a command is that no menu has.
 PLACES = {
-    "display": "Data Browser", "metadata": "Data Browser", "scaling": "Data Browser", "measure_distance": "Graph > Measure",
+    "display": "Data Browser", "metadata": "Data Browser", "scaling": "Data Browser",
     "current_data_folder": "Data Browser", "browser_rename": "Data Browser", "browser_remove": "Data Browser",
     "browser_new_folder": "Data Browser", "browser_details": "Data Browser", "browser_filter": "Data Browser",
     "browser_duplicate": "Data Browser", "browser_make_stack": "Data Browser", "browser_display": "Data Browser",
     "browser_info": "Data Browser",
 }
 # The same function twice: the search lists the other one.
-TWINS = {"btn_measure_distance": "measure_distance"}
+TWINS = {"browser_display": "display"}
 
 # What is done with the mouse, or in a window of its own: (id, what to do, page of the manual, words).
 TIPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
@@ -428,10 +429,11 @@ TIPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("overlay spectra", "add curve", "append curve", "append to graph", "AppendToGraph", "several spectra in one graph"),
     ),
     (
-        "tip:axis", "Axis or legend of a graph: right-click it, or double-click its numbers, its title or a name in the legend", "how_to_axes_legend.html#graph-look",
+        "tip:axis", "Axis, title or legend of a graph: right-click it, or double-click its numbers, a title or a name in the legend", "how_to_axes_legend.html#graph-look",
         ("axis title", "axis label", "axis range", "ticks", "tick marks", "minor ticks", "decimals", "legend", "graph frame", "Modify Axis",
          "ModifyGraph", "SetAxis", "rename curve", "text size", "font size", "grid lines", "subscript", "superscript", "Greek letters", "special characters",
-         "show legend"),
+         "show legend", "hide axis labels", "hide numbers", "noLabel", "reverse axis", "invert axis", "graph title",
+         "remove title", "order of curves", "sort legend"),
     ),
     (
         "tip:calibrate", "Calibrate energies: Process ▾ > Calibrate energy… in the window of a spectrum", "how_to_peak_fitting.html",

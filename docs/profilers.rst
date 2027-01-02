@@ -53,6 +53,7 @@ Place and adjust the selection
    exists, pressing the plot button first enables drawing and waits for it.
 3. Move or resize the selection while watching the open profiler. For a line,
    drag either endpoint to change direction/length, or its body to move it.
+   Places can be typed too, over the graph (:ref:`typed-ends`).
 4. Inspect the curve before saving. On the active source, moving an area
    updates the open Z profile; moving a line updates its open profile.
    Changing layers updates the current-layer line/XPS curve.
@@ -179,7 +180,7 @@ Press **Save** in a curve window to keep its values and sampling geometry.
 Moving the live ROI afterwards does not rewrite that saved measurement. Use
 **Show saved profiles** on the source image to redisplay recorded sampling
 locations. Save the **experiment** afterwards to persist the results, and use
-**File > Export > Profile as TXT...** for a selected saved curve when sharing values.
+**File > Export > Export Profiles…** (:ref:`export-profiles`) to share the values of saved curves.
 Copying a graph produces a figure, not a saved profile dataset.
 
 For cursor scaling, reciprocal measurements, annotations, and saved-profile

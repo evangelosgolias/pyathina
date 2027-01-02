@@ -27,8 +27,28 @@ Steps
 1. Open the image (:doc:`image_window`).
 2. **Profiles > Draw ROI > Line** (or **ROI Draw > Line** in the Profilers panel), and draw the line on the image.
 3. Press **L**, or **Plot line profile**.
-4. Drag the line's ends to change it, or its body to move it.
+4. Drag the line's ends to change it, or its body to move it, or type where
+   it goes **From** and **to** (:ref:`typed-ends`). The ends stay on the image.
 5. Set **Width**, then **Save**.
+
+.. _typed-ends:
+
+Typing the ends
+---------------
+
+The fields over the graph show the ends of the line, **From x y to x y**, in
+the units of the image's axes, or in pixels (px) where it has none. Type a
+number and press ↵ or Tab: the line goes there, and everything that follows it
+when you drag it: the plane profile and the XPS profile along the line too.
+
+* The place is used as you type it, between the pixels too. What the fields show
+  is enough to put the same line on another image.
+* A place outside the image becomes its edge, the centre of the last pixel. The
+  lower edge of the window says so.
+* What is no number stays in its field to be corrected, and the line stays where
+  it is. So it is with two ends at one place. **Esc** puts the old number back.
+* The fields show the numbers of the axes also when you gave the line another
+  length with **Scale**.
 
 .. _point-trace:
 
@@ -67,14 +87,24 @@ Good to know
   without the image's: ``lprof``, ``lprof_0``, … **On image** in its window
   hides or shows the mark; the drawing tools (⌘T) restyle it or give it
   another tag (:ref:`drawing`).
+* The line stops at the centres of the outer pixels: farther out there is no
+  data. Moved as a whole it keeps its length and its direction.
+* A line can still go out of an image: one of saved parameters, drawn on a
+  larger image, or one on an image that is cropped afterwards. It is then cut
+  at the edge, and the status bar says so. Where nothing of the line is on the
+  image there is no profile. A profile in an experiment saved by version
+  1.81.7 or before opens as it was; it is cut when it is measured again, by
+  another layer, say.
+* A wide line can reach over the edge with its side: each point is the mean
+  of the pixels there are.
 * Distance follows the X/Y calibration; it starts at 0 at the line's start.
   **Reverse** swaps the ends.
 * Values are interpolated from the data, not from the displayed colors:
   contrast never changes a profile. On a map of angles each point takes the
   nearest pixel's angle, so that nothing is mixed across the wrap.
-* **⌘I** shows cursor A on the curve and reads its point number, distance
-  and value under the graph; the arrow keys move it point by point
-  (:ref:`cursor-a`).
+* **⌘I** shows cursor A on the curve and reads its distance, value and
+  point number under the graph. Cursors B, C and D wait in the strip, for the
+  differences of two places (:ref:`cursors-on-graphs`).
 * **Mark Δ** marks a measured distance on the graph; **Spacing** marks
   consecutive features and reports their average spacing. **Clear** removes
   every mark and spacing line and brings the cursors back into view.
@@ -99,7 +129,8 @@ Good to know
 * **Compare** overlays the same line of another dataset, on the layer of the
   same number; of a stack scanned in the opposite direction, on the layer of
   the same energy, as **XMC(L)D** pairs two stacks. The legend names the layer
-  where its number is another one.
+  where its number is another one. Where a part of the line is off that image
+  the curve has no values, and a note says so.
 * **Marquee on the graph**: zoom and **Trace calcs**, as for the
   :doc:`z-profile <z_profile>`.
 

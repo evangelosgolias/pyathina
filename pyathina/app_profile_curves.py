@@ -14,11 +14,13 @@ import xarray as xr
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.analysis import (
+    ANALYSIS_ANNOTATION_KEY,
     area_mask,
     area_profile,
     geometry_in_units,
     missing_place_unit,
     points_in_units,
+    stored_analysis_metadata,
 )
 from pyathina.app_xps_profiles import XPS_MIN_BINDING_ENERGY_EV
 from pyathina.energy_calibration import unlike_energies
@@ -34,7 +36,7 @@ from pyathina.formatting import (
 )
 from pyathina.image_operations import angle_period
 from pyathina.lineslice import LineSliceWindow
-from pyathina.models import format_axis_value
+from pyathina.models import format_axis_value, line_in_image
 from pyathina.operation_dialogs import ask_choice
 from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
@@ -137,6 +139,24 @@ class ProfileCurvesMixin:
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(f"Plotted {y.name} vs {x.name} as {saved.name}{f': {note}' if note else ''}.")
 
+    def display_datasets(self, item_ids) -> None:
+        """Display of the Data Browser: each image in a window of its own, the
+        1D datasets in one graph, as Igor's Display w1, w2."""
+        items = [item for item in map(self.experiment.get, item_ids) if item is not None]
+        curves = [item for item in items if item.profile is not None]
+        empty = [item.name for item in items if item.stack is not None and item.stack.is_empty]
+        for item in items:
+            if item.stack is not None and not item.stack.is_empty:
+                self.display_experiment_item(item.item_id)
+        said = ""
+        if curves:
+            graph = self.display_saved_profile(curves[0])
+            if curves[1:]:
+                self.append_profiles_to_graph([item.item_id for item in curves[1:]], graph)
+                said = f"{self.statusBar().currentMessage()}. "  # of their units, too
+        if empty:
+            self.notify(f"{said}No pixels to display: {', '.join(empty)}.")
+
     def append_profiles_to_graph(self, item_ids, graph_window) -> None:
         if graph_window is None or not callable(
             getattr(graph_window, "add_dropped_profile", None)
@@ -167,16 +187,7 @@ class ProfileCurvesMixin:
             if item is None or item.profile is None or item.profile.ndim != 1:
                 rejected.append(item_id)
                 continue
-            x, x_unit = self._added_curve_x(item.profile)
-            window.add_dropped_profile(
-                item.item_id,
-                self._profile_part_name(item),
-                x,
-                self._profile_values(item),
-                **x_unit,
-                angle_period=self._profile_angle_period(item),
-                legend=False,
-            )
+            self._add_curve_of(window, item)
             added.append(item.name)
         if added:
             window.refresh_added_curves()
@@ -224,16 +235,37 @@ class ProfileCurvesMixin:
             )
         ]
 
+    def _add_curve_of(self, window, item: ExperimentItem) -> None:
+        """The curve of a dataset on a graph; the caller refreshes the legend
+        after the last one (refresh_added_curves)."""
+        x, x_unit = self._added_curve_x(item.profile)
+        mark = (stored_analysis_metadata(item) or {}).get(ANALYSIS_ANNOTATION_KEY) or {}
+        window.add_dropped_profile(
+            item.item_id,
+            self._profile_part_name(item),
+            x,
+            self._profile_values(item),
+            **x_unit,
+            angle_period=self._profile_angle_period(item),
+            mark_color=str(mark.get("color", "")),
+            legend=False,
+        )
+
     def _refresh_added_curves(self, item: ExperimentItem) -> None:
         """Curves of ``item`` added to other graphs take its values as they
         are now: w1 / w2 there divided by those of when it was added, under
-        the dataset's name."""
+        the dataset's name. A graph that showed all its curves still does; one
+        that was zoomed stays so."""
         if item.profile is None or item.profile.ndim != 1:
             return
         for window in self._graphs_with_curves_of(item.item_id):
             if not any(entry.get("item_id") == item.item_id for entry in window._dropped_profiles):
                 continue
             x, x_unit = self._added_curve_x(item.profile)
+            extent, seen = self._extent_shown(window), window.plot_widget.viewRange()
+            whole = extent is None or all(
+                window.graph_look.shows_whole(number, ends, curves) for number, (ends, curves) in enumerate(zip(seen, extent))
+            )
             window.update_dropped_profile(
                 item.item_id,
                 self._profile_part_name(item),
@@ -242,6 +274,8 @@ class ProfileCurvesMixin:
                 **x_unit,
                 angle_period=self._profile_angle_period(item),
             )
+            if whole and self._extent_shown(window) != extent:
+                window._show_whole_curves()
             self._refresh_1d_operations_target(window)
 
     @staticmethod
@@ -339,10 +373,11 @@ class ProfileCurvesMixin:
         return strip_width_px(stack, line, sides) if sides else window.profile_width()
 
     def _set_comparison_curve(
-        self, window, x, unit: str, set_curve, comparison: ExperimentItem, label: str = ""
+        self, window, x, unit: str, set_curve, comparison: ExperimentItem, label: str = "", cut: str = ""
     ) -> None:
         """Show Compare's curve, ``set_curve`` of its x values: in ``unit``,
-        they go where the graph's axis has them. ``label``: what they are."""
+        they go where the graph's axis has them. ``label``: what they are;
+        ``cut``: what is missing of it (_cut_by_the_image)."""
         name = comparison.name
         window._comparison_item_id = str(comparison.item_id)  # whose name in the legend it is
         own_unit = window.own_x_unit()
@@ -365,7 +400,7 @@ class ProfileCurvesMixin:
         set_curve(x if placed is None else placed)
         unlike = (window._profile_graph_comparison_entry() or {}).get("unlike")
         own_scale = getattr(window, "_z_display_scale", None) is not None
-        place = missing_place_unit(self._place_units(window), comparison.stack)
+        place = "; ".join(filter(None, (cut, missing_place_unit(self._place_units(window), comparison.stack))))
         if not np.any(np.isfinite(window._comparison_y)):
             text = NO_VALUES.format(name)
         elif unlike:
@@ -502,6 +537,14 @@ class ProfileCurvesMixin:
             str(comparison.stack.data_array.coords["z"].attrs.get("long_name", "")),
         )
 
+    @staticmethod
+    def _cut_by_the_image(stack, start_xy, end_xy) -> str:
+        """A word where a part of Compare's line is off its image. The curve
+        has no values there: it is not cut, since its distances are those of
+        the profile beside it."""
+        part = line_in_image(stack.x_coords, stack.y_coords, start_xy, end_xy)
+        return "" if part is None or np.array_equal(part, (start_xy, end_xy)) else "part of the line is off this image"
+
     def update_line_profile_comparison(self) -> None:
         window = self.line_profile_window
         if window is None:
@@ -555,6 +598,7 @@ class ProfileCurvesMixin:
                 angle_period=sample.angle_period,
             ),
             comparison,
+            cut=self._cut_by_the_image(comparison.stack, start_xy, end_xy),
         )
 
     def update_xps_profile_comparison(
@@ -632,7 +676,8 @@ class ProfileCurvesMixin:
             label=self._signal_label(window, comparison, frame_index),
         )
         place = missing_place_unit(self._place_units(window), comparison.stack)
-        said = "; ".join(note for note in (place, energies) if note)
+        cut = self._cut_by_the_image(comparison.stack, start_xy, end_xy)
+        said = "; ".join(note for note in (cut, place, energies) if note)
         if not np.any(np.isfinite(window._comparison_y)):
             self._compare_says(window, NO_VALUES.format(comparison.name))
         else:

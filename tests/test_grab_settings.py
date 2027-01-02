@@ -1,5 +1,5 @@
-"""Grab default and Apply settings (Explore tab): what Grab keeps of an
-image window, Apply settings on another window, and the keys ⇧C (Apply
+"""Get settings and Set settings (Explore tab): what Get settings keeps of an
+image window, Set settings on another window, and the keys ⇧C (Set
 settings), S (apply the saved view) and ⇧S (save the view)."""
 
 from __future__ import annotations
@@ -41,8 +41,8 @@ def _ticks(display) -> list:
 
 
 class GrabSettingsTests(MainWindowTestCase):
-    """Grab keeps only the display range with its Lock tick, the colormap,
-    1:1 and Tight; Apply settings (⇧C) gives them to the active window."""
+    """Get settings keeps only the display range with its Lock tick, the colormap,
+    1:1 and Tight; Set settings (⇧C) gives them to the active window."""
 
     CLEAR_SETTINGS = (PREFERENCES_KEY,)  # one test saves Preferences
 
@@ -67,8 +67,8 @@ class GrabSettingsTests(MainWindowTestCase):
         self, *, lock: bool = True, aspect: bool = True, tight: bool = False
     ):
         """An image window in viridis showing 0.2 to 0.7, with Lock, 1:1 and
-        Tight as asked, and settings Grab must leave out (its size, Hist on,
-        the Auto contrast mode); Grab default is pressed on it."""
+        Tight as asked, and settings it must leave out (its size, Hist on,
+        the Auto contrast mode); Get settings is pressed on it."""
         data = np.random.default_rng(3).random((3, 40, 60))
         source = self._display("grab-source", data)
         source.resize(760, 610)
@@ -161,7 +161,7 @@ class GrabSettingsTests(MainWindowTestCase):
         self.assertGreater(new.viewer.hist.getLevels()[0], 50.0)
 
     def test_a_grab_leaves_new_windows_their_preferences(self) -> None:
-        # Grab default used to replace the display defaults the Preferences
+        # Get settings used to replace the display defaults the Preferences
         # keep, so new windows lost the colormap, Hist and 1:1 chosen there.
         self.window._apply_preferences(
             Preferences(
@@ -259,6 +259,16 @@ class GrabSettingsTests(MainWindowTestCase):
         self.assertTrue(visible.chk_lock_aspect.isChecked())
         self.assertFalse(hidden.chk_lock_levels.isChecked())
         self.assertFalse(hidden.chk_lock_aspect.isChecked())
+
+    def test_one_name_everywhere(self) -> None:
+        panel = self.window.processing
+        buttons = panel.btn_save_image_display_defaults, panel.btn_apply_image_display_defaults
+        self.assertEqual([button.text() for button in buttons], ["Get settings", "Set settings"])
+        source = self._grab_from_source()
+        self.assertIn("Got the settings of grab-source", self.window.statusBar().currentMessage())
+        buttons[1].click()
+        self.assertIn("Set the settings of grab-source", self.window.statusBar().currentMessage())
+        self.assertTrue(source.chk_lock_levels.isChecked())
 
     def test_apply_settings_before_any_grab_says_so(self) -> None:
         target = self._target("grab-nothing")

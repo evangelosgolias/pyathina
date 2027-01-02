@@ -26,7 +26,7 @@ from pyathina.image_operations import frequency_units
 from pyathina.k_conversion_dialog import KConversionDialog, named_energy_kind
 from pyathina.measurement_marks import reciprocal_units
 from pyathina.models import ImageStack
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, measured
 
 
 def band_stack(data, x, y, z, *, names=("kx", "ky", "Energy"), units=("1/Å", "1/Å", "eV"), name="bands") -> ImageStack:
@@ -120,11 +120,11 @@ class BandMapTests(MainWindowTestCase):
         first, second, _corner = display.viewer.measurement_targets
         first.setPos(QPointF(0.0, 0.0))
         second.setPos(QPointF(0.25, 0.0))
-        self.window.processing.chk_reciprocal_measurement.setChecked(True)
+        display.measurement_panel.btn_reciprocal.click()
         self.assertEqual(display.measurement_label("distance"), "R = 4 Å")  # "4 1/Å⁻¹"
-        self.window.mark_active_measurement("distance")
+        display.measurement_panel.btn_mark_distance.click()
         self.assertEqual([mark["label"] for mark in display.measurement_marks()], ["R = 4 Å"])
-        self.assertIn("R distance = 4 Å\n", display.measurement_report.lbl_values.text())
+        self.assertEqual(measured(display.measurement_panel)["1/distance (Å)"], ["4", "4", "–"])
         self.window.fft_active_stack()
         transform = next(item for item in self.window.experiment.items() if item.name == "cut_fft").stack
         self.assertEqual(transform.axis_label("x"), "kx (Å)")  # "1/1/Å"

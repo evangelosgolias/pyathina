@@ -1345,7 +1345,7 @@ def _rotation_grid(
         raise ValueError(
             f"x is in {units[0]} and y in {units[1]}: an image with such axes can only be "
             "flipped or turned by 180°. Rotate Axes exchanges x and y; for other angles give "
-            "both one unit first, with Set Dataset Scaling."
+            "both one unit first, with Change Scaling."
         )
     if cosine and sine and ny != nx and 1 in (ny, nx):
         raise ValueError(
@@ -1473,7 +1473,7 @@ def rotate_stack(
             f"The result would have {output_nx:,} x {output_ny:,} pixels and take "
             f"{size / 2**30:.3g} GB; this computer has {memory / 2**30:.3g} GB. Its x and y "
             f"pixels have different sizes ({x_spacing:.3g} and {y_spacing:.3g}): make them "
-            "alike first, with Resample or Set dataset scaling."
+            "alike first, with Resample or Change Scaling."
         )
 
     source_center = np.array(
@@ -3167,6 +3167,9 @@ def _polynomial_surface(
     return background
 
 
+NO_LINE_LENGTH = "The drawn line must have a non-zero length."
+
+
 def _subtract_parallel_line_background(
     image: np.ndarray,
     *,
@@ -3179,7 +3182,7 @@ def _subtract_parallel_line_background(
     dx, dy = (float(value) for value in direction)
     length = float(np.hypot(dx, dy))
     if length <= np.finfo(np.float64).eps:
-        raise ValueError("The drawn line must have a non-zero length.")
+        raise ValueError(NO_LINE_LENGTH)
     ux, uy = dx / length, dy / length
     y_grid, x_grid = np.meshgrid(*places, indexing="ij")
     along = ux * x_grid + uy * y_grid

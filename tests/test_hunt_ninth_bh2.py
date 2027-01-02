@@ -8,7 +8,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -26,7 +25,7 @@ from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY
 from pyathina.formatting import in_units
 from pyathina.models import ImageStack
 from pyathina.profile_operations import FormulaDialog, on_same_points
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.test_hunt_ninth_bc import ProfileWindowCase
 
 
@@ -167,13 +166,7 @@ class DroppedCurveTests(OtherUnitsCase):
         self.window._add_dropped_profiles(graph, [self.nm.item_id])
 
         def set_unit(unit):
-            dialog = SimpleNamespace(
-                exec=lambda: QDialog.DialogCode.Accepted,
-                deleteLater=lambda: None,
-                scaling=lambda: ({"distance": None}, {"distance": "distance"}, {"distance": unit}),
-            )
-            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
-                self.window.set_item_scaling(um.item_id)
+            give_scaling(self.window, um.item_id, ({}, {"distance": "distance"}, {"distance": unit}))
 
         set_unit("eV")
         self.assertIn("its x axis is in nm, the graph's in eV", self.window.statusBar().currentMessage())

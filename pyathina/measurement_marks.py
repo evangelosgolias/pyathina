@@ -17,7 +17,7 @@ follows its points. Marks are saved in the dataset's metadata under
         "color": "#00838f",
         "space": "direct" | "reciprocal",
         "inverse_two_pi": False,           # reciprocal: 2π/d instead of 1/d
-        "scale_factor": 1.0,               # Set scale…: units per axis unit
+        "scale_factor": 1.0,               # of Set scale: see scale_factor_of
         "calibrated": False,               # whether Set scale… gave that factor
         "values": {…},                     # see mark_values
         "layer": 0,                        # the stack layer it belongs to
@@ -228,29 +228,54 @@ def value_text(
     )
 
 
-def report_lines(
-    values: dict, units: str, calibrated: bool, reciprocal: bool, two_pi: bool, *, bare: bool = False
-) -> list[str]:
-    """The report of Measure: the distance, Δx and Δy along the axes, then
-    scaled or inverted. ``bare``: without the units."""
+def scale_factor_of(value: float, distance: float, reciprocal: bool) -> float:
+    """The ``scale_factor`` with which ``distance`` reads ``value``, as Set
+    scale sets it: a distance d is then value·d/distance or, where the scale is
+    reciprocal, value·distance/d (:func:`mark_values`: 1/(d·factor))."""
+    return 1.0 / (value * distance) if reciprocal else value / distance
+
+
+def only_pixels(coords, units: str) -> bool:
+    """Whether an axis counts the pixels: its distances are those in pixels."""
+    return same_unit(units, "px") and bool(np.allclose(np.diff(coords), 1.0, rtol=0.0, atol=1e-6))
+
+
+def report_table(
+    values: dict, units: str, calibrated: bool, reciprocal: bool, two_pi: bool,
+    pixels: tuple[float, float] | None = None, axes: bool = True,
+) -> list[tuple[str, list[tuple[float, str]]]]:
+    """What Measure shows of the distance, Δx and Δy, as columns (head,
+    [(number, its unit), …]): in pixels (``pixels``: Δx and Δy; None: not
+    known), along the axes (not with ``axes`` False: they are the pixels), and by
+    the scale, or one over it. A unit that all three have stands in the head.
+    inf: no reciprocal value; nan: no distance."""
+
+    def column(head: str, numbers, own) -> tuple[str, list[tuple[float, str]]]:
+        if len(set(own)) == 1:
+            head, own = f"{head} ({own[0]})" if own[0] else head, ("", "", "")
+        return head, list(zip(map(float, numbers), own))
+
+    def of(form: str) -> list[float]:
+        return [values[f"{form}_{key}"] for key in ("distance", "dx", "dy")]
+
     distance_unit, x_unit, y_unit = _own_units(values, units)
-    own = distance_unit, getattr(units, "x", x_unit), getattr(units, "y", y_unit)
-    lines = ["Original axes:"] + [
-        f"  {name} = {_with_unit(values[f'raw_{key}'], '' if bare else unit)}"
-        for name, key, unit in zip(("distance", "Δx", "Δy"), ("distance", "dx", "dy"), own)
-    ]
-    form, letter = ("reciprocal", "R") if reciprocal else ("scaled", "D")
-    lines.append(
-        f"Reciprocal scale ({'2π/' if two_pi else '1/'}distance):" if reciprocal else "Scaled direct distance:"
-    )
-    for name, key, unit in zip(
-        ("distance", "horizontal", "vertical"), ("distance", "dx", "dy"), (distance_unit, x_unit, y_unit)
-    ):
-        unit = "" if bare else scaled_units(unit, calibrated)
-        lines.append(
-            f"  {letter} {name} = " + _with_unit(values[f"{form}_{key}"], reciprocal_units(unit) if reciprocal else unit)
-        )
-    return lines
+    columns = []
+    if pixels is not None:
+        columns.append(column("Pixels", (math.hypot(*pixels), *pixels), ("", "", "")))
+    if axes:
+        # Δy in its own unit: beside µm, 4000 nm are not 4.
+        columns.append(column(
+            "Axes", of("raw"), (distance_unit, getattr(units, "x", x_unit), getattr(units, "y", y_unit))
+        ))
+    if calibrated:
+        head = "Scaled (Rec)" if reciprocal else "Scaled (Real)"
+        columns.append(column(head, of("reciprocal" if reciprocal else "scaled"), ("", "", "")))
+    elif reciprocal:
+        columns.append(column(
+            "2π/distance" if two_pi else "1/distance", of("reciprocal"),
+            [reciprocal_units(unit) for unit in (distance_unit, x_unit, y_unit)],
+        ))
+    return columns
 
 
 def mark_labels(record: dict, units: str) -> tuple[str, str]:

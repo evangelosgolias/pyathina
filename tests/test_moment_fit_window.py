@@ -346,7 +346,7 @@ class WindowTests(MainWindowTestCase):
         self.assertFalse(cursor.is_shown())
         self.assertEqual(self.window.moment_fit_windows, [])
         self.inspect_on(map_id)
-        cursor.bar.close_requested.emit()
+        cursor.cursors.strip.btn_close.click()
         self.app.processEvents()
         self.assertEqual(self.window.moment_fit_windows, [])
         self.inspect_on(map_id)

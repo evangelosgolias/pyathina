@@ -73,7 +73,7 @@ Default keys
    * - **P**
      - Plot plane profile
      - **I**
-     - Measure distance
+     - Measure distances
    * - **A**
      - Average stack
      - **D**
@@ -99,7 +99,7 @@ Default keys
      - **⇧L**
      - Linked view: link two image windows
    * - **⇧C**
-     - Apply grabbed settings (**Grab default**)
+     - **Set settings**: those kept with **Get settings**
      - **⇧D**
      - Duplicate graph, with its dataset
 
@@ -153,8 +153,10 @@ Images and graphs
      - Drawing tools: text, arrows and shapes on an image (:ref:`drawing`) or a graph
        (:ref:`drawing-on-graphs`)
    * - **⌘I**
-     - Cursor A and its readout, like Igor's Show Info (:ref:`cursor-a`);
-       **⌥ + arrows** move it on an image, the arrows on a graph
+     - Cursors A to D and their readout, like Igor's Show Info, on an image
+       (:ref:`cursor-a`) or a graph of curves (:ref:`cursors-on-graphs`).
+       **⌥ + arrows** move the one used last on an image, the arrows on a
+       graph; **⇧-drag** moves both of a pair
 
 **Edit > Undo** and **Redo** (⌘Z, ⇧⌘Z) act on the window in front and say
 what they would undo: the typing in a field, the drawing, a step of Peak

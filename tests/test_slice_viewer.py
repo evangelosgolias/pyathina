@@ -316,7 +316,7 @@ class SliceViewerTests(MainWindowTestCase):
         # With little room the value is what stays.
         bar = viewer.views["x"].findChild(InfoBar)
         value = viewer.views["x"].values[3, 4]
-        for text in (bar._lines[-2], bar._lines[-1]):
+        for text in bar.lbl_values._lines[-2:]:
             self.assertTrue(text.endswith(f"{value:.5g}"), text)
         self.assertNotIn("…", bar.shown_text())
 
@@ -422,11 +422,11 @@ class SliceViewerTests(MainWindowTestCase):
         np.testing.assert_allclose(view.top_curve.getData()[1], law(KX, KY[3:6].mean(), ENERGY[2:5].mean()))
         np.testing.assert_allclose(view.side_curve.getData()[0], law(KX[4:7].mean(), KY[3:6].mean(), ENERGY))
         # The lines show what they take: three slices around each cut.
-        bands = view.bands
+        bands = view.width_bands
         self.assertTrue(bands["z"].isVisible() and bands["x"].isVisible())
         np.testing.assert_allclose(bands["z"].getRegion(), viewer.stack.axis_edges("z")[[2, 5]])
         np.testing.assert_allclose(bands["x"].getRegion(), viewer.stack.axis_edges("x")[[4, 7]])
-        self.assertFalse(viewer.views["x"].bands["z"].isVisible())  # not docked there
+        self.assertFalse(viewer.views["x"].width_bands["z"].isVisible())  # not docked there
         # A cut moved: the curves follow.
         viewer.set_index("z", 5)
         self.assertAlmostEqual(view.side_mark.value(), ENERGY[5])
@@ -459,9 +459,9 @@ class SliceViewerTests(MainWindowTestCase):
         np.testing.assert_allclose(crossing["z"].curve.getData()[1], law(KX[4:7].mean(), KY[3:6].mean(), ENERGY))
         # Every cut line shows its band, in every view.
         for view in viewer.views.values():
-            self.assertTrue(all(band.isVisible() for band in view.bands.values()))
+            self.assertTrue(all(band.isVisible() for band in view.width_bands.values()))
         viewer.panel.mode_buttons["area"].click()
-        self.assertFalse(any(band.isVisible() for view in viewer.views.values() for band in view.bands.values()))
+        self.assertFalse(any(band.isVisible() for view in viewer.views.values() for band in view.width_bands.values()))
         viewer.panel.mode_buttons["crossing"].click()
         # Dragging a mark moves its cut.
         crossing["z"].mark.setValue(ENERGY[6] - 0.1)
@@ -483,7 +483,7 @@ class SliceViewerTests(MainWindowTestCase):
             event.buttonDownScenePos.return_value = view.box.mapViewToScene(start)
             event.scenePos.return_value = view.box.mapViewToScene(point)
             event.isFinish.return_value = done
-            view.box.mouseDragEvent(event)
+            view.sheet.mouseDragEvent(event)
         self.assertFalse(viewer.btn_line.isChecked())  # drawn: the tool is off
         self.assertIsNone(view.drawing)
         (h0, u0), (h1, u1) = viewer.line_points()
@@ -546,14 +546,14 @@ class SliceViewerTests(MainWindowTestCase):
         view = viewer.views["z"]
         points = [(KX[2], KY[1]), (KX[6], KY[4]), (KX[10], KY[4])]
         # Draw path: a click for each point, a double-click at the last.
-        viewer.btn_line.click()
+        viewer.btn_path.click()
         indices = dict(viewer.indices)
         for point in points:
             view.path_clicked.emit(view, QPointF(*point), False)
         self.assertEqual(viewer.indices, indices)  # the clicks set points, not the cuts
-        self.assertTrue(viewer.btn_line.isChecked())
+        self.assertTrue(viewer.btn_path.isChecked())
         view.path_clicked.emit(view, QPointF(*points[-1]), True)
-        self.assertFalse(viewer.btn_line.isChecked())
+        self.assertFalse(viewer.btn_path.isChecked())
         self.assertEqual(viewer.panel.mode(), "line")
         np.testing.assert_allclose(viewer.line_points(), points)
         # Along it: the distance travelled, the law at each place.
@@ -590,18 +590,18 @@ class SliceViewerTests(MainWindowTestCase):
         np.testing.assert_allclose(geometry["point_positions"], [0.0, first, whole])
         # Return ends a path too; Esc with one point leaves nothing new.
         viewer.remove_drawn("line")
-        viewer.btn_line.click()
+        viewer.btn_path.click()
         view.path_clicked.emit(view, QPointF(*points[0]), False)
         view.path_clicked.emit(view, QPointF(*points[1]), False)
         QTest.keyClick(view.graphics, Qt.Key.Key_Return)
-        self.assertFalse(viewer.btn_line.isChecked())
+        self.assertFalse(viewer.btn_path.isChecked())
         self.assertEqual(len(viewer.line_points()), 2)
         viewer.remove_drawn("line")
-        viewer.btn_line.click()
+        viewer.btn_path.click()
         view.path_clicked.emit(view, QPointF(*points[0]), False)
         QTest.keyClick(view.graphics, Qt.Key.Key_Escape)
         self.assertIsNone(viewer.line_roi)
-        self.assertFalse(viewer.btn_line.isChecked())
+        self.assertFalse(viewer.btn_path.isChecked())
         # A path given whole, and a corner dragged.
         viewer.draw_path("z", points)
         handle = viewer.line_roi.getHandles()[1]
@@ -703,11 +703,11 @@ class SliceViewerTests(MainWindowTestCase):
         self.place(viewer)
         view = viewer.views["z"]
         # Draw path left by its button: its points are not part of the next.
-        viewer.btn_line.click()
+        viewer.btn_path.click()
         for point in ((KX[1], KY[1]), (KX[3], KY[1]), (KX[3], KY[3])):
             view.path_clicked.emit(view, QPointF(*point), False)
-        viewer.btn_line.click()
-        viewer.btn_line.click()
+        viewer.btn_path.click()
+        viewer.btn_path.click()
         for point in ((KX[6], KY[5]), (KX[9], KY[7])):
             view.path_clicked.emit(view, QPointF(*point), False)
         QTest.keyClick(view.graphics, Qt.Key.Key_Return)
@@ -715,7 +715,7 @@ class SliceViewerTests(MainWindowTestCase):
         # Two clicks at one place are one point: no path without length
         # (Save failed on it), no point too many at the end.
         viewer.remove_drawn("line")
-        viewer.btn_line.setChecked(True)
+        viewer.btn_path.setChecked(True)
         view.path_clicked.emit(view, QPointF(KX[4], KY[4]), False)
         view.path_clicked.emit(view, QPointF(KX[4], KY[4]), False)
         self.assertIsNone(viewer.line_roi)
@@ -736,7 +736,7 @@ class SliceViewerTests(MainWindowTestCase):
         across, up = viewer._click_reach(view)
         self.assertLess(across, 1e-6)
         self.assertGreater(up, 1e-3)
-        viewer.btn_line.click()
+        viewer.btn_path.click()
         view.path_clicked.emit(view, QPointF(2e-6, 3.0), False)
         view.path_clicked.emit(view, QPointF(9e-6, 3.0), False)
         view.path_clicked.emit(view, QPointF(9e-6, 3.0), False)  # the same place: one point

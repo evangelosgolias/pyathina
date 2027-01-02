@@ -596,7 +596,7 @@ Differences from Igor Pro
   analysis operations (``CurveFit``, ``Resample``,
   ``Convolve``…) are not available; they report so. ``ModifyGraph`` and
   ``ModifyImage`` take only the complex display modes (``cmplxMode``,
-  ``imCmplxMode``).
+  ``imCmplxMode``), and ``ModifyGraph`` takes ``noLabel``.
 * ``FFT`` and ``IFFT`` give what Igor Pro 9.05 gives (checked there): the
   forward transform is Σ f[k] exp(+2πi kn/N), the conjugate of numpy's,
   and IFFT its inverse. Where Igor's reference pages say otherwise, athina

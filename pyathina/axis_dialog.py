@@ -3,6 +3,7 @@ set by typing (double-click the numbers of the axis, or right-click > Axis…)."
 
 from __future__ import annotations
 
+from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,7 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.formatting import parse_finite
-from pyathina.graph_axis import SIDES, taken
+from pyathina.graph_axis import FOR_ALL, LABELS, SIDES, taken
 from pyathina.graph_dialogs import _GoesWith
 from pyathina.graph_text import TYPE_LIKE
 from pyathina.plain_text import plain_label
@@ -26,6 +27,8 @@ from pyathina.theme import STYLE_PROPERTY, is_dark, set_label_role, set_themed_s
 from pyathina.window_placement import place_beside
 
 IMAGE_SIDES = ("outside", "none")  # the others would lie on the image
+ENDS = ("from", "to")
+ALL = "all"  # in place of the name of an axis
 NAMES = {
     "title": "Title", "from": "Range from", "to": "Range to", "step": "Ticks every",
     "minor": "Minor ticks", "decimals": "Decimals", "size": "Text size",
@@ -43,6 +46,10 @@ class AxisDialog(QDialog):
         self.look = look
         self._typing = False
         self._edited = ""  # the box that is being typed in
+        # The range while it is typed, one end after the other: as it stands in
+        # the boxes, and whether the axis was reversed before.
+        self._ends: dict[str, float | None] = {}
+        self._was_reversed = False
         self._make_boxes()
         self._make_buttons()
         layout = QVBoxLayout(self)
@@ -50,8 +57,8 @@ class AxisDialog(QDialog):
         layout.addWidget(self.hint)
         layout.addStretch(1)
         layout.addLayout(self._button_row())
-        self.cmb_axis.currentIndexChanged.connect(self._changed)
-        look.changed.connect(self._changed)
+        self.cmb_axis.currentIndexChanged.connect(self._look_changed)
+        look.changed.connect(self._look_changed)
         _GoesWith(self, look.window, self.close)
 
     def _make_boxes(self) -> None:
@@ -59,21 +66,32 @@ class AxisDialog(QDialog):
         self.cmb_axis = QComboBox()
         for name in look.axes:
             self.cmb_axis.addItem(name.capitalize(), name)
-        self.edits = {key: QLineEdit() for key in look.keys if key != "ticks"}
+        self.cmb_axis.addItem("All", ALL)
+        self.edits = {key: QLineEdit() for key in look.keys if key not in ("ticks", "labels", "reverse")}
         for key, edit in self.edits.items():
             if key != "title":
-                edit.setFixedWidth(72 if key in ("from", "to", "step") else 48)
+                edit.setFixedWidth(72 if key in (*ENDS, "step") else 48)
             edit.setAccessibleName(NAMES[key])
             edit.textEdited.connect(lambda text, key=key: self._typed(key, text))
-            edit.editingFinished.connect(self._changed)
+            edit.editingFinished.connect(self._left_box)
+            if key in ENDS:
+                edit.installEventFilter(self)
         self.edits["title"].setToolTip(TYPE_LIKE)
         self.units = [plain_label(), plain_label()]
+        self.chk_reverse = QCheckBox("Reverse")
+        self.chk_reverse.setToolTip(
+            "The image the other way round: the picture and all that lies on it. Its values stay as they are."
+            if look.on_image else "From the high numbers to the low ones. The values stay as they are."
+        )
+        self.chk_reverse.toggled.connect(self._reverse_toggled)
         self.cmb_ticks = QComboBox()
         for side in IMAGE_SIDES if look.on_image else SIDES:
             self.cmb_ticks.addItem(SIDES[side], side)
-        if look.on_image:
-            self.cmb_ticks.setPlaceholderText(SIDES["inside"])  # as athina draws them, short
         self.cmb_ticks.activated.connect(lambda _index: self._set("ticks", self.cmb_ticks.currentData()))
+        self.cmb_labels = QComboBox()
+        for what, text in LABELS.items():
+            self.cmb_labels.addItem(text, what)
+        self.cmb_labels.activated.connect(lambda _index: self._set("labels", self.cmb_labels.currentData()))
         self.chk_frame = QCheckBox("Frame on all four sides")
         self.chk_frame.toggled.connect(self._frame_toggled)
         self.hint = QLabel()
@@ -87,9 +105,9 @@ class AxisDialog(QDialog):
         self.btn_default = QPushButton("Save default")
         self.btn_default.setAutoDefault(False)
         self.btn_default.setToolTip(
-            f"New {'images' if look.on_image else 'graphs of this kind'} begin with these ticks, minor ticks, decimals"
+            f"New {'images' if look.on_image else 'graphs of this kind'} begin with these ticks, minor ticks, labels, decimals"
             f"{' and text sizes' if look.on_image else ', text sizes, frame and legend'}.\n"
-            "Not with the title, the range and “Ticks every”."
+            "Not with the title, the range, Reverse and “Ticks every”."
         )
         self.btn_close = QPushButton("Close")
         self.btn_close.setDefault(True)
@@ -101,9 +119,11 @@ class AxisDialog(QDialog):
         form.addRow("Axis", self.cmb_axis)
         form.addRow("Title", self.edits["title"])
         form.addRow("Range", self._row("from", self.edits["from"], "to", self.edits["to"], self.units[0]))
+        form.addRow("", self.chk_reverse)
         form.addRow("Ticks every", self._row(self.edits["step"], self.units[1]))
         form.addRow("Minor ticks", self._row(self.edits["minor"], "between two"))
         form.addRow("Ticks point", self.cmb_ticks)
+        form.addRow("Labels", self.cmb_labels)
         form.addRow("Decimals", self._row(self.edits["decimals"]))
         if "size" in self.edits:
             form.addRow("Text size", self._row(self.edits["size"], "pt"))
@@ -135,7 +155,7 @@ class AxisDialog(QDialog):
 
     def show_axis(self, name: str) -> None:
         self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(name))
-        self._changed()
+        self._look_changed()
 
     def open_for(self, name: str) -> None:
         self.show_axis(name)
@@ -145,12 +165,26 @@ class AxisDialog(QDialog):
         self.raise_()
         self.activateWindow()
 
-    def _changed(self, *_args) -> None:
-        """Another axis, a box that was left, or a look that changed by itself."""
+    def _look_changed(self, *_args) -> None:
+        """Another axis, or a look that changed by itself."""
+        if not self._typing:
+            self._edited, self._ends = "", {}
+        self._show()
+
+    def eventFilter(self, _box, event) -> bool:  # noqa: N802 (Qt API)
+        if event.type() == QEvent.Type.FocusOut and self._ends:
+            self._left_box()  # (the other end was typed: Qt says nothing of this one)
+        return False
+
+    def _left_box(self) -> None:
+        self._edited = ""
+        if self.focusWidget() not in [self.edits[key] for key in ENDS]:
+            self._ends = {}  # both ends are typed
+        self._show()
+
+    def _show(self) -> None:
         if not self.look.there():
             return  # (closing, the box that is left says so)
-        if not self._typing:
-            self._edited = ""
         self.refill()
         if self.focusWidget() is not self.edits["title"]:
             self.edits["title"].setCursorPosition(0)  # its beginning in sight
@@ -159,9 +193,24 @@ class AxisDialog(QDialog):
         if self.isVisible():
             self.refill()
 
+    def _of_all(self) -> tuple[dict, dict]:
+        """What was typed for all axes, and what they show: nothing where they
+        differ, and for what belongs to one axis."""
+        each = [(self.look.typed(name), self.look.now(name)) for name in self.look.axes]
+        seen = [now | typed for typed, now in each]
+        now = {key: seen[0].get(key, "") for key in FOR_ALL if all(one.get(key, "") == seen[0].get(key, "") for one in seen)}
+        return {key: now.get(key, "") for key in FOR_ALL if any(key in typed for typed, _now in each)}, now
+
     def refill(self) -> None:
         """What the axis shows now, but in the box that is being typed in."""
-        typed, now = self.look.typed(self.axis), self.look.now(self.axis)
+        every = self.axis == ALL
+        typed, now = self._of_all() if every else (self.look.typed(self.axis), self.look.now(self.axis))
+        for key, box in (*self.edits.items(), ("reverse", self.chk_reverse)):
+            box.setEnabled(key in FOR_ALL or not every)
+        for key, end in self._ends.items():
+            typed.pop(key, None)
+            if end is not None:
+                typed[key] = end
         for key, edit in self.edits.items():
             if key == self._edited:
                 continue
@@ -172,10 +221,21 @@ class AxisDialog(QDialog):
                 edit.setCursorPosition(0)
             self._gray(edit, key not in typed)
         for label in self.units:
-            label.setText(self.look.unit(self.axis))
-        self.cmb_ticks.setCurrentIndex(self.cmb_ticks.findData(typed.get("ticks", now["ticks"])))
-        self._gray(self.cmb_ticks, "ticks" not in typed)
-        self.hint.setText(f"Gray: automatic. {'White' if is_dark() else 'Black'}: set by you.")
+            label.setText("" if every else self.look.unit(self.axis))
+        with signals_blocked(self.chk_reverse):
+            self.chk_reverse.setChecked(typed.get("reverse", now.get("reverse", False)))
+        self._gray(self.chk_reverse, "reverse" not in typed)
+        for key, box in (("ticks", self.cmb_ticks), ("labels", self.cmb_labels)):
+            value = typed.get(key, now.get(key, ""))
+            box.setCurrentIndex(box.findData(value))
+            if key == "ticks":
+                # As athina draws them on an image, short, is none of the
+                # entries. (Without any text Qt chooses the first entry.)
+                box.setPlaceholderText(SIDES.get(value, " "))
+            self._gray(box, key not in typed)
+        self.hint.setText(
+            "An empty box: the axes differ." if every else f"Gray: automatic. {'White' if is_dark() else 'Black'}: set by you."
+        )
         with signals_blocked(self.chk_frame):
             self.chk_frame.setChecked(self.look.framed())
 
@@ -188,21 +248,37 @@ class AxisDialog(QDialog):
     def _set(self, key: str, value) -> None:
         self._typing = True  # (it is not what changed by itself)
         try:
-            self.look.set(self.axis, key, value)
+            if key in ENDS:
+                self._ends[key] = value
+                self.look.set_range(self.axis, self._ends["from"], self._ends["to"], self._was_reversed, box=key)
+            elif self.axis == ALL:
+                self.look.set_all(key, value)
+            else:
+                self.look.set(self.axis, key, value)
         finally:
             self._typing = False
 
     def _typed(self, key: str, text: str) -> None:
         self._edited = key
         self._gray(self.edits[key], False)
+        if key in ENDS and not self._ends:
+            self._ends = {end: self.look.typed(self.axis).get(end) for end in ENDS}
+            self._was_reversed = self.chk_reverse.isChecked()
         if key == "title" and text == self.look.usual(self.axis):
             text = ""
         value = taken(key, text if key == "title" else parse_finite(text))
         if value is not None or not text.strip():  # what is no number changes nothing
             self._set(key, value)
 
+    def _reverse_toggled(self, reverse: bool) -> None:
+        typed = self.look.typed(self.axis)
+        self.look.set_range(self.axis, typed.get("from"), typed.get("to"), reverse)
+
     def _frame_toggled(self, shown: bool) -> None:
         self.look.set_frame(shown)
 
     def _all_automatic(self) -> None:
-        self.look.automatic(self.axis)
+        if self.axis == ALL:
+            self.look.all_automatic()
+        else:
+            self.look.automatic(self.axis)

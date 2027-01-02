@@ -281,17 +281,19 @@ class SourceInFrontTests(DuplicateCase):
     def test_scaling_and_the_fft_filter(self) -> None:
         source, display, copied, _shown = self.halves()
         with patch("pyathina.app_scaling.run_dialog", return_value=False) as asked:
-            self.in_front(display)
-            self.entry("processing.waves_buttons.scaling")
-            self.assertEqual(asked.call_args.args[0].windowTitle(), f"Set Dataset Scaling - {source.name}")
-            self.in_front(self.window)
-            self.window.open_waves_dialog("scaling")
-            self.assertEqual(asked.call_args.args[0].windowTitle(), f"Set Dataset Scaling - {copied.name}")
             [spectrum], graph = self.show_profile("Fe_XAS")
             self.window.workspace.select_datasets([copied.item_id])
-            self.in_front(graph)
-            self.entry("processing.waves_buttons.scaling")
-            self.assertEqual(asked.call_args.args[0].windowTitle(), f"Set Dataset Scaling - {spectrum.name}")
+            for front, its_dataset in ((display, source), (graph, spectrum), (self.window, spectrum)):
+                with self.subTest(front=front.windowTitle()):
+                    # The entry takes none by itself; those of the graph in
+                    # front, the last one before the Data Browser, are one click away.
+                    self.in_front(front)
+                    self.entry("processing.waves_buttons.scaling")
+                    dialog = asked.call_args.args[0]
+                    self.assertEqual(dialog.waves.items(), [])
+                    dialog.chk_graph.setChecked(True)
+                    self.assertEqual(dialog.waves.list.count(), 1)
+                    self.assertEqual(dialog.waves.list.item(0).text(), its_dataset.name)
         for selected in ([copied.item_id], []):
             with self.subTest(selected=len(selected)):
                 self.window.workspace.select_datasets(selected)

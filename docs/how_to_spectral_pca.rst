@@ -27,7 +27,7 @@ For optical density, draw an area ROI before opening the tool and choose it
 as I0, or load a reference spectrum. Text files accept one intensity per source
 layer, or two columns of spectral coordinate and intensity (whitespace or comma
 separated, ``#`` comments allowed; in two-column files, as in athina's own
-**Profile as TXT** export, other lines that do not start with two numbers, such
+**Export Profiles…**, other lines that do not start with two numbers, such
 as column names, are skipped too). Two-column spectra are linearly interpolated
 onto source coordinates; extrapolation is rejected, but ends that differ by
 rounding only (0.07 eV at 700 eV) count as the same. Coordinates must use the

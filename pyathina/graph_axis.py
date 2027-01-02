@@ -29,7 +29,11 @@ MOST_TICKS = 1000  # more are not drawn
 TICK = 9  # pixels
 ROOM = 20  # pixels beside the plot for the number at the end of an axis
 SIDES = {"grid": "Grid lines", "inside": "Inside", "outside": "Outside", "none": "No ticks"}
-KEYS = ("title", "from", "to", "step", "minor", "ticks", "decimals", "size")
+KEYS = ("title", "from", "to", "reverse", "step", "minor", "ticks", "labels", "decimals", "size")
+# What is written at an axis, as the noLabel 0, 1 and 2 of Igor's ModifyGraph.
+LABELS = {"both": "Numbers and title", "title": "Title only", "none": "None"}
+# What can be the same for all axes: a title and a range belong to one.
+FOR_ALL = ("minor", "ticks", "labels", "decimals", "size")
 GRAPH_AXES = ("bottom", "left")  # x and y, as pyqtgraph numbers them
 
 
@@ -37,8 +41,10 @@ def taken(key: str, value):
     """What was typed for ``key``, or read from a file; None where it is none."""
     if key == "title":
         return value if isinstance(value, str) and value.strip() else None
-    if key == "ticks":
-        return value if isinstance(value, str) and value in SIDES else None
+    if key in ("ticks", "labels"):
+        return value if isinstance(value, str) and value in (SIDES if key == "ticks" else LABELS) else None
+    if key == "reverse":
+        return value if isinstance(value, bool) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if value and not 1e-100 <= abs(value) <= 1e100:  # (also nan)
@@ -50,10 +56,31 @@ def taken(key: str, value):
     return float(value) if key != "step" or value > 0 else None
 
 
+def low_to_high(own: dict, turned: bool, on_image: bool) -> dict:
+    """``own`` with its range from low to high, as the Axis dialog has it. That
+    of a graph is kept as it is drawn (``from``: what is seen first), that of an
+    image from low to high, in files of older versions in either order."""
+    if on_image:
+        turned = "from" in own and "to" in own and own["from"] > own["to"]
+    other = {"from": "to", "to": "from"} if turned else {}
+    return {other.get(key, key): value for key, value in own.items()}
+
+
+def typed_range(low: float | None, high: float | None, reverse: bool, usual: bool, on_image: bool) -> dict:
+    """What an axis keeps of a range typed in the Axis dialog (None: that end is
+    automatic) and of its box Reverse; ``usual``: whether the box is ticked
+    while nobody changed it. From high to low is the same as reversed."""
+    if low is not None and high is not None and low > high:
+        low, high, reverse = high, low, True
+    first, last = (high, low) if reverse and not on_image else (low, high)
+    return {"from": first, "to": last, "reverse": None if reverse == usual else reverse}
+
+
 def shown_now(ends, scale: float, log: bool, marks: list[float], numbers: list[tuple], length: float) -> dict:
     """What an axis shows, for the Axis dialog: ``ends`` are its values at its
     start and end, ``marks`` the places of its ticks and ``numbers`` (place,
-    text), both along its ``length``."""
+    text), both along its ``length``; the text of a number that is not written
+    is empty."""
     span, now = abs(ends[1] - ends[0]), {}
     values = [(10.0 ** max(-300.0, min(300.0, end)) if log else end) * scale for end in ends]
     apart = abs(values[1] - values[0])
@@ -70,7 +97,7 @@ def shown_now(ends, scale: float, log: bool, marks: list[float], numbers: list[t
         gap, start = min((after - before, before) for before, after in zip(places, places[1:]))
         now["step"] = float(f"{gap / length * span * abs(scale):.3g}")
         now["minor"] = sum(start + 0.01 * gap < place < start + 0.99 * gap for place in marks)
-    if numbers and all(set(text) <= set("0123456789.-−") for _place, text in numbers):
+    if numbers and all(text and set(text) <= set("0123456789.-−") for _place, text in numbers):
         now["decimals"] = max(len(text.partition(".")[2]) for _place, text in numbers)
     return now
 
@@ -90,8 +117,8 @@ class LookAxis(pg.AxisItem):
 
     TICK_INSIDE = TICK  # of an axis nobody changed
     look: AxesLook | None = None
-    # Whether it ran from high to low before its range was typed the other way
-    # round; None: it was not.
+    # Whether it ran from high to low before the user turned it round; None:
+    # nobody did.
     turned_before: bool | None = None
     _grid_asked: int | float | bool = False
     _step_drawn = 0.0
@@ -103,6 +130,14 @@ class LookAxis(pg.AxisItem):
         super().__init__(*args, **kwargs)
         self.setStyle(tickLength=-self.TICK_INSIDE)
         self._usual = {key: self.style[key] for key in ("tickLength", "hideOverlappingLabels")}
+
+    @property
+    def labels(self) -> str:
+        """What is written at it, of :data:`LABELS`."""
+        return self.own.get("labels", "both")
+
+    def showLabel(self, show=True) -> None:  # noqa: N802 (pyqtgraph API)
+        super().showLabel(show and self.labels != "none")  # (a new title shows itself)
 
     @property
     def level(self) -> bool:
@@ -121,13 +156,17 @@ class LookAxis(pg.AxisItem):
             self.look.forget(self)
 
     def labelString(self) -> str:  # noqa: N802 (pyqtgraph API)
-        kept, title = (self.labelText, self.labelUnits), self.own.get("title")
+        parts = ("labelText", "labelUnits", "labelUnitPrefix", "autoSIPrefixScale")
+        kept, title = {part: getattr(self, part) for part in parts}, self.own.get("title")
         if title:
             self.labelText, self.labelUnits = "\0", ""
+        if self.labels != "both":  # a factor is that of the numbers
+            self.labelUnitPrefix, self.autoSIPrefixScale = "", 1.0
         try:
             html = super().labelString().replace("\0", typed_html(title or ""))
         finally:
-            self.labelText, self.labelUnits = kept
+            for part, value in kept.items():
+                setattr(self, part, value)
         if "size" not in self.own:
             return html
         # (The size of the numbers: Export graphics sets another for both.)
@@ -140,10 +179,12 @@ class LookAxis(pg.AxisItem):
 
     def _more_for_title(self) -> float:
         """pyqtgraph leaves a title 0.8 of its height and puts it 5 pixels
-        further out: a large one stood on the numbers."""
+        further out: a large one stood on the numbers, and one without numbers
+        on the axis."""
+        alone = 3.0 if self.labels == "title" else 0.0
         if "size" not in self.own or not self.label.isVisible():
-            return 0.0
-        return max(0.0, 0.2 * self.label.boundingRect().height() - 5.0)
+            return alone
+        return alone + max(0.0, 0.2 * self.label.boundingRect().height() - 5.0)
 
     def _updateHeight(self) -> None:  # noqa: N802 (pyqtgraph API)
         self._update_room("Height")
@@ -161,7 +202,8 @@ class LookAxis(pg.AxisItem):
         getattr(super(), f"_update{way}")()
         setattr(self, f"fixed{way}", fixed)
         if grows and self.isVisible():
-            room = max(getattr(self, f"maximum{way}")() + self._more_for_title(), fixed or 0.0)
+            least = fixed or 0.0 if self.labels == "both" else 0.0  # (the room of what is not written is free)
+            room = max(getattr(self, f"maximum{way}")() + self._more_for_title(), least)
             getattr(self, f"setMaximum{way}")(room)
             getattr(self, f"setMinimum{way}")(room)
 
@@ -176,7 +218,7 @@ class LookAxis(pg.AxisItem):
 
     def typed_numbers(self) -> bool:
         """Whether it may have a number at its very end, which has no room there."""
-        return any(key != "title" for key in self.own)
+        return self.labels == "both" and any(key not in ("title", "reverse", "labels") for key in self.own)
 
     @property
     def typed_steps(self) -> bool:
@@ -206,6 +248,7 @@ class LookAxis(pg.AxisItem):
             style["hideOverlappingLabels"] = self.room  # pixels it may stand out
         if self.level:  # (2 is pyqtgraph's: 700 ran into the 0 of the left axis)
             style["tickTextOffset"] = 5 if self.typed_numbers() else 2
+        style["showValues"] = self.labels == "both"
         size, before = self.own.get("size"), self.style["tickFont"]
         if size != (before and before.pointSizeF()):
             font = None if size is None else QFont(QApplication.font())
@@ -243,6 +286,21 @@ class LookAxis(pg.AxisItem):
             # (One on the end of the axis is on it, not a rounding beyond.)
             levels.append((fine / abs(scale), np.clip(numbers * fine / scale, first, last).tolist()))
         return levels
+
+    def places(self, length: float) -> tuple[list[float], list[tuple[float, str]]]:
+        """As :attr:`drawn`, with the numbers that it does not write."""
+        marks, numbers = self.drawn
+        low, high = sorted(self.range)
+        if self.labels == "both" or self.logMode or not high > low:
+            return marks, numbers
+        levels = self.tickValues(low, high, length)
+        step = self.own.get("step") or self._step_of_numbers(levels, length)
+        if not step or (high - low) * abs(self.scale) / step > MOST_TICKS:
+            return marks, numbers
+        fine = step / abs(self.scale)
+        shown = np.arange(math.ceil(low / fine - 1e-9), math.floor(high / fine + 1e-9) + 1) * fine
+        place = lambda value: (value - low) / (high - low) * length  # noqa: E731
+        return [place(value) for _step, values in levels for value in values], [(place(value), "") for value in shown.tolist()]
 
     def _step_of_numbers(self, levels, size: float) -> float:
         """The step that the numbers have by themselves: as pyqtgraph, those of

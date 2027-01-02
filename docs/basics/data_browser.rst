@@ -47,7 +47,7 @@ athina asks nothing, for nothing is lost.
   So do **New Experiment**, **Open Experiment…** and an image's **Show source
   data**.
 * While it is closed, the image or saved profile in front counts as the dataset
-  selected in it: **Data > Change Scaling…**, **File > Export** and the like are
+  selected in it: **File > Export**, the **Slice Viewer** and the like are
   for that one. Open again, the list has the selection you left.
 * What its status bar says shows for a few seconds at the lower edge of the
   window in front.
@@ -68,8 +68,9 @@ Everyday actions
    * - To…
      - Do this
      - Key
-   * - Display a dataset
-     - Double-click it, or **Display**
+   * - Display a dataset, or all those selected
+     - Double-click one; **Display** (button or right-click) for all: each
+       image in its window, 1D datasets in one graph
      - ↵
    * - Rename
      - Slow double-click, or **Folder > Rename**. A backup
@@ -128,7 +129,8 @@ Everyday actions
        (:ref:`folder notes <folder-notes>`)
      - ⌘I
    * - Calibrate axes
-     - **Actions > Set dataset scaling**
+     - Right-click > **Change Scaling…**, also for several datasets at once
+       (:ref:`more <change-scaling>`)
      -
    * - Look at or change values
      - Right-click > **Edit data...** (:ref:`below <edit-data>`)

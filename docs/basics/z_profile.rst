@@ -31,7 +31,9 @@ Steps
    * **Profiles > Draw ROI** (or the Profilers panel's **ROI Draw**): rectangle, circle, ellipse or polygon.
 
 3. Press **Z**, or **Plot z-profile** in the Profilers panel.
-4. Move or resize the ROI; the curve follows. Press **Save** to keep it.
+4. Move or resize the ROI; the curve follows. **Centre x y** over the graph shows
+   its middle: type a number there and press ↵, and the area goes there with its
+   size and shape (:ref:`typed-ends`). Press **Save** to keep it.
 
 .. figure:: ../_static/manual/profilers-tab.png
    :alt: The Profilers panel.
@@ -47,11 +49,16 @@ Good to know
 * **⇧⌘C**, or **Copy values** in the graph's right-click menu, copies the
   numbers as text (tab-separated, every curve of the graph with its x), to
   paste into Igor or a spreadsheet. **Copy** and **⌘C** copy the picture.
+* **⌘I** shows cursors A to D, to read points of the curves and the differences
+  between them (:ref:`cursors-on-graphs`).
 * Double-click the numbers or the title of an axis to change them, and ⌘T to draw
   on the graph (:doc:`../how_to_axes_legend`).
 * A saved area is marked on its image with a short tag: ``zprof``,
   ``zprof_0``, … **On image** in its window hides or shows the mark; the
   drawing tools (⌘T) restyle it or give it another tag (:ref:`drawing`).
+* The middle of an area is the middle of the box around it, for a polygon too.
+  It stays on the image. A part of the area outside the
+  image counts for nothing.
 * **Mean value** or **Summed ROI intensity**: choose above **Plot z-profile**;
   the open curve and its Compare change at once, and the window's title says
   which it is: ``Z profile (mean)`` or ``Z profile (sum)``.

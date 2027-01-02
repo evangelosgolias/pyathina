@@ -16,12 +16,11 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QDialog, QMenu
+from PyQt6.QtWidgets import QMenu
 
-from pyathina import app_scaling
 from pyathina.info_cursor import info_cursor_for
 from pyathina.models import ImageStack, _coord_edges, nearest_pixel, pixel_places
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.test_hunt_eleventh_ec import ImageWindowCase, image_stack
 
 
@@ -219,21 +218,12 @@ class EnergiesMeasuredTwiceTests(ImageWindowCase):
 
 class ScalingTests(ImageWindowCase):
     def scale(self, display, x_range, y_range, unit: str) -> None:
-        """Data > Set Scaling… of the window's image: first and last x and y."""
-        class Dialog:
-            def __init__(self, *_args) -> None: ...
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-            def deleteLater(self) -> None: ...  # noqa: N802 (Qt API)
-
-            def scaling(self):
-                names = {axis: axis for axis in "xyz"}
-                return {"x": x_range, "y": y_range, "z": None}, names, {"x": unit, "y": unit, "z": ""}
-
-        with patch.object(app_scaling, "DatasetScalingDialog", Dialog):
-            self.window.set_item_scaling(display.item_id)
+        """Change Scaling of the window's image: first and last x and y."""
+        names = {axis: axis for axis in "xyz"}
+        give_scaling(
+            self.window, display.item_id,
+            ({"x": x_range, "y": y_range, "z": None}, names, {"x": unit, "y": unit, "z": ""}),
+        )
         self.app.processEvents()
 
     def test_the_drift_anchor_stays_when_an_axis_is_only_turned_round(self) -> None:

@@ -59,14 +59,15 @@ ORDERED = {
     "Analysis > Magnetism": "XMC(L)D | Interactive XMC(L)D… | Split Stack | Random Sample | Combinations | Pair Labels | - | XMCD Sum Rules… | "
                             "Inspect Moment Maps | - | Fit XMLD Map… | Inspect XMLD Fit | Magnetization Map… | - | Domains ▸",
     "Analysis > Magnetism > Domains": "Segment Domains… | Domain Polar Plot… | Angle Histogram | Arrow Map…",
-    "Graph": "Plot Y vs X… | - | Axes… | Legend | - | Contrast Panel | Display Settings ▸ | - | Info Cursor | Drawing Tools | Measure ▸ | - | "
+    "Graph": "Plot Y vs X… | - | Axes… | Legend | - | Contrast Panel | Display Settings ▸ | - | Info Cursor | Drawing Tools | Measure Distances | - | "
              "Linked View | Overlay | Slice Viewer | - | New Figure | Figures ▸ | - | Duplicate Graph | Save Graph… | Saved Graphs ▸",
-    "Graph > Display Settings": "Save View | Apply View | - | Grab Display Range | Apply Display Settings | - | Square Image",
+    "Graph > Display Settings": "Save View | Apply View | - | Get Settings | Set Settings | - | Square Image",
     "Window": "Close Window | Minimize | Zoom | Window Title… | - | Spaces | Background Tasks | - | "
               "Data Browser | Operations Panel | Panels ▸ | Scripts ▸ | - | Bring All to Front",
     "Window > Scripts": "Notebooks ▸ | My Macros… | From History… | - | Python Console | Jupyter Kernel ▸",
 }
-# What the subject menus and Utilities had when there were 14 of them.
+# What the subject menus and Utilities had when there were 14 of them (those of
+# Measure are in its panel since, which measure_distance opens).
 COMMANDS_OF_1_71 = """
     waves.make waves.duplicate waves.concatenate waves.split waves.redimension equal_lateral_dimensions waves.rotate
     waves.insert_points waves.delete_points waves.compose waves.unwrap waves.scaling convert_angles_to_k waves.rename
@@ -80,8 +81,7 @@ COMMANDS_OF_1_71 = """
     btn_set_manual_anchor btn_drift_image btn_cascade_drift btn_linear_drift btn_save_global_reference
     btn_show_global_reference btn_global_reference_drift restore_drift_backup save_view apply_view save_display_defaults
     apply_display_settings range_panel square_image info_cursor drawing_tools linked_view overlay stitch_images
-    rgb_composite slice_viewer new_figure btn_measure_distance btn_measure_angle btn_mark_distance btn_mark_angle
-    btn_edit_measurement_markings btn_clear_measurement_markings btn_set_measurement_scale z_profile line_profile
+    rgb_composite slice_viewer new_figure measure_distance z_profile line_profile
     line_slice xps_profile xps_from_saved_settings saved_profiles_overview btn_draw_line btn_draw_rectangle
     btn_draw_circle btn_draw_ellipse btn_draw_polygon btn_draw_clear save_graph xmcd interactive_xmcd
     btn_xmcd_combinations btn_toggle_comb_metadata btn_split_stack_xmcd btn_random_sample_xmcd sum_rules
@@ -192,7 +192,7 @@ class MenuTests(MenusCase):
             "Color: RGB → Gray": "button:processing.btn_rgb_to_grayscale", "Color: Gray → RGB": "button:processing.btn_grayscale_to_rgb",
             "Manual Drift: Set Anchor": "button:processing.btn_set_manual_anchor", "Drift to Reference": "button:processing.btn_global_reference_drift",
             "STXM Panel": "panel:stxm", "Photoemission database": "xps_reference", "Keyboard shortcuts": "shortcuts",
-            "Normalise: By Stack": "normalise_by_stack", "Set Scale": "button:processing.btn_set_measurement_scale",
+            "Normalise: By Stack": "normalise_by_stack", "Set Scale": "measure_distance", "Measure Angle": "measure_distance", "Mark Distance": "measure_distance",
         }.items():
             with self.subTest(name):
                 fitting = command_search.find(name, [command.search for command in listed]).fitting

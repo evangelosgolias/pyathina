@@ -388,14 +388,21 @@ viewer.roi.hide()
 cursor = info_cursor_for(display)
 cursor.show()
 cursor.move_to(12.2, 6.1)
+second = cursor.cursors.cursors["B"]
+second.show()
+second.move_to(6.0, 12.0)
+settle()
 capture(
     "cursor-a",
     display,
-    "Cursor A (⌘I)",
+    "Cursors A to D (⌘I)",
     [
-        (cursor.bar.badge, "Readout", "Column and row, x and y, the value and the layer."),
+        ((cursor.bar.badge, QPoint(9, -12)), "Place and value", "x and y, to read or to type, the value, column and row, the layer."),
+        ((cursor.bar.lbl_pair, QPoint(-10, 8)), "The pair", "Δx, Δy and the distance from A to B."),
+        ((cursor.cursors.strip.letters["D"], QPoint(32, 9)), "Waiting letters", "Drag one onto the image, or click it."),
     ],
 )
+second.hide()
 cursor.hide()
 
 # ------------------------------------------------------ 5b drawing tools
@@ -1198,7 +1205,7 @@ capture(
         (slices.views["y"].btn_profile, "A view's dot", "Profiles along its two lines, docked to it."),
         (in_view(first.top), "Along the horizontal line", "Here kx, at the energy cut."),
         (in_view(first.dock_side), "Along the vertical line", "Here the energy, at the kx cut."),
-        (slices.btn_line, "Draw path and Draw area", "Drag in any view to draw one."),
+        (slices.btn_line, "Draw line, Draw path and Draw area", "Draw in any view."),
         (slices.panel.line.graph, "Along the line", "At the view's cut."),
         (slices.panel.plane_graph, "The plane", "The line through every slice."),
     ],

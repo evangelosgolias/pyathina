@@ -114,13 +114,18 @@ def beside_sources(path: Path, source_files: Collection[Path]) -> Path:
     return path
 
 
-def ask_replace_file(parent, path: Path) -> bool:
-    """Replace the file that is there? For a name that the system's Save
-    dialog, which asks this itself, did not give."""
+def ask_replace_file(parent, path: Path, *others: Path) -> bool:
+    """Replace the file that is there, or all of several? For a name that the
+    system's Save dialog, which asks this itself, did not give."""
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowTitle("Replace file")
-    box.setText(f"{path.name} already exists in {path.parent}. Replace it?")
+    if others:
+        box.setWindowTitle("Replace files")
+        names = ", ".join(one.name for one in (path, *others)[:5]) + (", …" if len(others) > 4 else "")
+        box.setText(f"{len(others) + 1} files already exist in {path.parent}: {names}. Replace them?")
+    else:
+        box.setText(f"{path.name} already exists in {path.parent}. Replace it?")
     replace = box.addButton("Replace", QMessageBox.ButtonRole.AcceptRole)
     cancel = box.addButton(QMessageBox.StandardButton.Cancel)
     box.setDefaultButton(cancel)

@@ -486,6 +486,23 @@ class LineSamples(NamedTuple):
     distance: np.ndarray  # from the start along the line, in pixels
 
 
+def _line_steps(axes, ends) -> float:
+    """How many steps a line, ``ends`` its (start, end) along x and along y,
+    is sampled in: one for each pixel of its length, or where an axis is
+    uneven for each of the finest steps."""
+    if any(map(is_uneven, axes)):
+        pixels = [
+            (end - start) / np.min(steps, initial=np.inf, where=steps > 0.0)
+            for steps, (start, end) in zip((np.abs(np.diff(coords)) for coords in axes), ends)
+        ]
+    else:
+        pixels = [
+            place_in_pixels(coords, end, extrapolate=True) - place_in_pixels(coords, start, extrapolate=True)
+            for coords, (start, end) in zip(axes, ends)
+        ]
+    return max(np.ceil(float(np.hypot(*pixels)) - PIXEL_ROUNDING), 1.0)
+
+
 def line_samples(x_coords, y_coords, start_xy, end_xy, width_px: int = 1) -> LineSamples | None:
     """How a line ``width_px`` pixels wide is sampled on an image with an
     uneven axis: evenly spaced in the axes' units, as line_distance_axis has
@@ -495,13 +512,8 @@ def line_samples(x_coords, y_coords, start_xy, end_xy, width_px: int = 1) -> Lin
     if not any(map(is_uneven, axes)):
         return None
     ends = tuple(zip(start_xy, end_xy))
-    step_x, step_y = (
-        np.min(steps, initial=np.inf, where=steps > 0.0) for steps in (np.abs(np.diff(coords)) for coords in axes)
-    )
-    (x0, x1), (y0, y1) = ends
-    pixels = float(np.hypot((x1 - x0) / step_x, (y1 - y0) / step_y))
     # A few fast frames in a long scan would ask for millions.
-    count = int(min(max(np.ceil(pixels - PIXEL_ROUNDING), 1.0), 4095.0)) + 1
+    count = int(min(_line_steps(axes, ends), 4095.0)) + 1
 
     def pixels_at(parts) -> np.ndarray:
         """The pixels (x, y) at these parts of the line, 0 to 1."""
@@ -528,6 +540,53 @@ def line_samples(x_coords, y_coords, start_xy, end_xy, width_px: int = 1) -> Lin
     length = np.hypot(*along)
     length[length == 0.0] = 1.0
     return LineSamples(*pixels_at(way), -along[1] / length, along[0] / length, distance)
+
+
+def image_reach(coords, beyond: float = 0.0) -> tuple[float, float]:
+    """The values of an axis from the centre of its first pixel to that of the
+    last, or ``beyond`` pixels farther out on each side (0.5: the edges)."""
+    places = pixel_places(coords)
+    if places.size < 2:
+        return float(places[0] - beyond), float(places[0] + beyond)
+    low, high = sorted(place_of_pixel(coords, [-beyond, places.size - 1 + beyond]))
+    return float(low), float(high)
+
+
+def place_on_image(x_coords, y_coords, x: float, y: float, beyond: float = 0.0) -> tuple[float, float]:
+    """The point itself, or the nearest one on the image: where an end of a
+    line that is dragged out of it stops (``beyond`` as for image_reach)."""
+    (left, right), (low, high) = (image_reach(coords, beyond) for coords in (x_coords, y_coords))
+    return min(max(float(x), left), right), min(max(float(y), low), high)
+
+
+def line_in_image(x_coords, y_coords, start_xy, end_xy) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """The part of a line that is on the image, for one that was drawn on
+    another image, or on this one before a crop: the same ends where both are
+    on it, None where no piece of it is. It is cut at samples of the line, so
+    that those left are the same points as before."""
+    axes, ends = (x_coords, y_coords), tuple(zip(start_xy, end_xy))
+    places = [[place_in_pixels(coords, value, extrapolate=True) for value in pair] for coords, pair in zip(axes, ends)]
+    reach = 0.5 + PIXEL_ROUNDING  # as the sampling has it (processing.line_profile_from_image)
+    off = [max(-min(pair), max(pair) - len(coords) + 1) > reach for coords, pair in zip(axes, places)]
+    if not any(off):
+        return start_xy, end_xy
+    first, last = 0.0, 1.0
+    for coords, (start, end), out in zip(axes, ends, off):
+        if out:
+            if start == end:
+                return None
+            parts = sorted((edge - start) / (end - start) for edge in image_reach(coords, 0.5))
+            first, last = max(first, parts[0]), min(last, parts[1])
+    steps = _line_steps([pixel_places(coords) for coords in axes], ends)
+    first, last = np.ceil(first * steps - PIXEL_ROUNDING), np.floor(last * steps + PIXEL_ROUNDING)
+    if last <= first:
+        return None
+    (x0, x1), (y0, y1) = ends
+    cut = (
+        (x0 + part * (x1 - x0), y0 + part * (y1 - y0)) if 0.0 < part < 1.0 else (start_xy, end_xy)[int(part)]
+        for part in (first / steps, last / steps)
+    )
+    return tuple(place_on_image(x_coords, y_coords, *place, 0.5) for place in cut)
 
 
 def line_band(x_coords, y_coords, start_xy, end_xy, width_px: int) -> list[tuple[float, float]]:

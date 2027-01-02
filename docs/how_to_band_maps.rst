@@ -158,8 +158,8 @@ In the :doc:`Slice viewer <basics/slice_viewer>`, **Draw path** cuts the map
 along several segments, such as M–Γ–K–M:
 
 1. Press **Draw path** and click the points in a view, one after the other.
-   Double-click the last one, or press **Return**. (A drag draws a single
-   straight line.)
+   Double-click the last one, or press **Return**. **⌫** takes the last point
+   back. (For a single straight line, press **Draw line** and drag.)
 2. The **Line** page of the Profiles column shows the profile along the whole
    path and the plane under it, with a dashed mark at each point.
 3. Type names for the points in the line above the graphs, with spaces between

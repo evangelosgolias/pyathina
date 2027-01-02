@@ -39,10 +39,9 @@ from pyathina.calibrate_dialog import (
 )
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
-from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.shortcut_cheatsheet import native_shortcut_text
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, give_scaling
 from tests.qt_cleanup import dispose
 
 AU = ec.reference_energy("Au", "4f7/2")
@@ -906,11 +905,7 @@ class ProfileAppTests(MainWindowTestCase):
                     if undone_first:
                         self.assertTrue(keys("back", True))
                     ends = scaled(self.energies(item_id)[[0, -1]])
-                    with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
-                            patch.object(DatasetScalingDialog, "scaling", return_value=(
-                                {"x": None, "y": None, "z": tuple(ends)}, {"z": name}, {"z": unit},
-                            )):
-                        self.window.set_item_scaling(item_id)
+                    give_scaling(self.window, item_id, ({"x": None, "y": None, "z": tuple(ends)}, {"z": name}, {"z": unit}))
                     energies = self.energies(item_id).copy()
                     np.testing.assert_allclose(energies[[0, -1]], ends)
                     keys("redo" if undone_first else "back", True)
@@ -928,11 +923,7 @@ class ProfileAppTests(MainWindowTestCase):
         self.window.display_experiment_item(item.item_id)
         viewer = self.window.saved_profile_windows[item.item_id]
         self.calibrate(viewer)
-        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
-                patch.object(DatasetScalingDialog, "scaling", return_value=(
-                    {"energy": (80.0, 95.0)}, {"energy": "Binding energy"}, {"energy": "eV"},
-                )):
-            self.window.set_item_scaling(item.item_id)
+        give_scaling(self.window, item.item_id, ({"energy": (80.0, 95.0)}, {"energy": "Binding energy"}, {"energy": "eV"}))
         self.assertTrue(viewer.plot_widget.marquee.shortcut_handler("back", True))
         profile = self.window.experiment.get(item.item_id).profile
         np.testing.assert_allclose(profile.coords["energy"].values, np.linspace(80.0, 95.0, x.size))
@@ -947,11 +938,7 @@ class ProfileAppTests(MainWindowTestCase):
                 for typing in (typed_first, not typed_first):
                     if typing:
                         ends = tuple(self.energies(item_id)[[0, -1]] + 1.0)
-                        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
-                                patch.object(DatasetScalingDialog, "scaling", return_value=(
-                                    {"x": None, "y": None, "z": ends}, {"z": "Binding energy"}, {"z": "eV"},
-                                )):
-                            self.window.set_item_scaling(item_id)
+                        give_scaling(self.window, item_id, ({"x": None, "y": None, "z": ends}, {"z": "Binding energy"}, {"z": "eV"}))
                     else:
                         self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
                         with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-0", True)):
@@ -1055,11 +1042,7 @@ class ProfileAppTests(MainWindowTestCase):
         item_id, z = self.z_profile()
         before = self.energies(item_id).copy()
         self.calibrate(z)
-        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
-                patch.object(DatasetScalingDialog, "scaling", return_value=(
-                    {"x": None, "y": None, "z": None}, {"z": "BE"}, {"z": "eV"},
-                )):
-            self.window.set_item_scaling(item_id)
+        give_scaling(self.window, item_id, ({"x": None, "y": None, "z": None}, {"z": "BE"}, {"z": "eV"}))
         self.assertTrue(z.plot_widget.marquee.shortcut_handler("back", True))
         np.testing.assert_allclose(self.energies(item_id), before)
 
