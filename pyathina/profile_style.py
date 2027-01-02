@@ -13,6 +13,7 @@ import pyqtgraph as pg
 from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtGui import QColor
 
+from pyathina.error_bars import NO_ERROR_BARS, ErrorBars
 from pyathina.formatting import parse_finite
 from pyathina.theme import display_color
 from pyathina.settings import app_settings, kept_or_usual
@@ -127,6 +128,7 @@ class ProfileCurveStyle:
     axis: str = ""  # "left", "right" or where the curve usually is
     place: CurvePlace = AS_IT_IS
     layer: int = 0  # the higher is drawn over the others; of one layer, the later in the graph
+    error_bars: ErrorBars = NO_ERROR_BARS
 
     def normalized(self, *, default_color: str = "#000000") -> "ProfileCurveStyle":
         line_style = str(self.line_style)
@@ -148,6 +150,7 @@ class ProfileCurveStyle:
             axis=self.axis if self.axis in ("left", "right") else "",
             place=self.place.normalized(),
             layer=int(_number(self.layer)),
+            error_bars=self.error_bars.normalized(),
             color=_normalized_color(self.color, default_color),
             width=max(0.5, min(float(self.width), 12.0)),
             line_style=line_style,
@@ -176,8 +179,8 @@ class ProfileCurveStyle:
 
     def at_place_of(self, other: ProfileCurveStyle) -> ProfileCurveStyle:
         """This look, with what belongs to the ``other`` curve and to no look:
-        its axis, its place and its layer."""
-        return replace(self, axis=other.axis, place=other.place, layer=other.layer)
+        its axis, its place, its layer and its error bars."""
+        return replace(self, axis=other.axis, place=other.place, layer=other.layer, error_bars=other.error_bars)
 
     def to_dict(self) -> dict:
         """As plain values. What is new since 1.82 only where it is used: a
@@ -192,6 +195,8 @@ class ProfileCurveStyle:
             later["place"] = asdict(style.place)
         if style.layer:
             later["layer"] = style.layer
+        if style.error_bars != NO_ERROR_BARS:
+            later["error_bars"] = style.error_bars.to_dict()
         return {
             "color": style.color,
             "width": float(style.width),
@@ -229,6 +234,7 @@ class ProfileCurveStyle:
             mode=str(payload.get("mode", "")),
             axis=str(payload.get("axis", "")),
             layer=payload.get("layer", 0),
+            error_bars=ErrorBars.from_dict(payload.get("error_bars")),
             place=CurvePlace(**{one.name: place[one.name] for one in fields(CurvePlace) if one.name in place}),
         ).normalized(default_color=default_color)
 

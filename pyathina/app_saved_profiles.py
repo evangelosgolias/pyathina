@@ -322,7 +322,7 @@ class SavedProfilesMixin:
         profile_type = str(
             metadata.get("analysis_type", item.kind)
         ).replace("_", " ")
-        return SavedProfileWindow(
+        window = SavedProfileWindow(
             item.item_id,
             item.name,
             profile.coords[axis_name].values,
@@ -344,6 +344,8 @@ class SavedProfilesMixin:
             x_unit=self._profile_x_unit(profile),
             parent=parent,
         )
+        window.find_errors_in(lambda: self.experiment)
+        return window
 
     def _saved_analyses_for_source(
         self,

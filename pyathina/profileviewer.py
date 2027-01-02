@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -14,6 +16,7 @@ from PyQt6.QtWidgets import (
 from pyathina import complex_data
 
 from pyathina.curve_drawing import ProfileCurve
+from pyathina.error_bars import NO_ERROR_BARS
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.info_cursor import label_parts
@@ -336,7 +339,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         curve = self.curve_imaginary
         if curve is None:
             return
-        apply_profile_curve_style(curve, self._profile_graph_style_for_target("main"))
+        # (The error bars are those of the real part.)
+        apply_profile_curve_style(curve, replace(self._profile_graph_style_for_target("main"), error_bars=NO_ERROR_BARS))
         pen = pg.mkPen(curve.opts["pen"])
         pen.setStyle(Qt.PenStyle.DashLine)
         curve.setPen(pen)

@@ -38,6 +38,7 @@ from pyathina.image_operations import angle_period
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import format_axis_value, line_in_image
 from pyathina.operation_dialogs import ask_choice
+from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
     sample_line_profile_from_points,
@@ -257,6 +258,7 @@ class ProfileCurvesMixin:
         are now: w1 / w2 there divided by those of when it was added, under
         the dataset's name. A graph that showed all its curves still does; one
         that was zoomed stays so."""
+        self._refresh_error_bars()
         if item.profile is None or item.profile.ndim != 1:
             return
         for window in self._graphs_with_curves_of(item.item_id):
@@ -450,6 +452,16 @@ class ProfileCurvesMixin:
         text += f", layer {layer}"
         unit = stack.axis_units("z")
         return text if no_unit(unit) else f"{text} ({format_axis_value(stack.z_value(layer), unit)})"
+
+    @staticmethod
+    def _graphs_of_curves() -> list[ProfileGraphMixin]:
+        return [window for window in QApplication.topLevelWidgets() if isinstance(window, ProfileGraphMixin)]
+
+    def _refresh_error_bars(self) -> None:
+        """Of graphs with errors from datasets, which changed, came or are
+        gone."""
+        for window in self._graphs_of_curves():
+            window.errors_follow()
 
     def _refresh_profile_comparisons(self, item_ids=()) -> None:
         """Compare curves of datasets that changed or were renamed

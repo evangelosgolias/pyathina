@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -11,7 +12,7 @@ from PyQt6.QtWidgets import QApplication, QLabel, QMenu
 
 from pyathina.analysis import free_color, recorded_angle_period
 from pyathina.curve_drag import CurveDrag
-from pyathina.curve_drawing import ProfileCurve, place_text
+from pyathina.curve_drawing import CurveSample, ProfileCurve, place_text
 from pyathina.curves_dialog import CurveOfGraph, CurvesDialog
 from pyathina.energy_calibration import unlike_energies
 from pyathina.figure_clipboard import make_copy_figure_button
@@ -54,6 +55,7 @@ class ProfileGraphMixin(OwnTitle):
     """Shared appended-curve controls for 1D profile graph windows."""
 
     graph_kind = "saved"  # graphs of one kind share a default look
+    _experiment: Callable | None = None  # where the datasets with errors are
 
     def _init_profile_graph_state(self) -> None:
         self._dropped_profiles: list[dict] = []
@@ -68,6 +70,7 @@ class ProfileGraphMixin(OwnTitle):
 
     def _make_graph_look(self) -> None:
         """How the axes and the legend are drawn (:mod:`pyathina.graph_look`)."""
+        self.legend.setSampleType(CurveSample)
         self.right_axis = RightAxis(self.plot_widget.getPlotItem(), self.plot_widget.marquee)
         self.graph_look = GraphLook(
             self, self.plot_widget.getPlotItem(), self.graph_kind, self.autoscale,
@@ -75,6 +78,13 @@ class ProfileGraphMixin(OwnTitle):
             legend_usual=lambda: self._profile_legend_default and self._has_profile_legend_entries(), right=self.right_axis,
         )
         self.graph_look.changed.connect(self._say_where_curves_are)  # (an axis turned round)
+        for curve in (self.curve, getattr(self, "comparison_curve", None)):
+            if curve is not None:  # (a live profile can get another number of points)
+                curve.sigPlotChanged.connect(self._data_changed)
+
+    def _data_changed(self, *_args) -> None:
+        if self.errors_from():
+            self._say_where_curves_are()
 
     def _main_curve_of(self, analysis_metadata, name: str) -> None:
         """The main curve is about to show this dataset."""
@@ -347,6 +357,7 @@ class ProfileGraphMixin(OwnTitle):
             curve,
             self._profile_graph_style_for_target(str(target_id)),
         )
+        curve.set_errors_given(self._errors_of(str(target_id)))
 
     def refresh_look(self) -> None:
         """The curves again: a black one is drawn in the text colour of the
@@ -530,10 +541,13 @@ class ProfileGraphMixin(OwnTitle):
             if axis not in before:
                 self.graph_look.axis_is_back(axis)
 
+    def _own_y_label(self) -> str:
+        """That which the window gives the left axis, for its own curve."""
+        own = self.plot_widget.getPlotItem().getAxis("left")
+        return f"{own.labelText} ({own.labelUnits})" if own.labelUnits else str(own.labelText)
+
     def _name_axes(self) -> None:
-        plot = self.plot_widget.getPlotItem()
-        own = plot.getAxis("left")
-        name = f"{own.labelText} ({own.labelUnits})" if own.labelUnits else str(own.labelText)
+        plot, name = self.plot_widget.getPlotItem(), self._own_y_label()
         for axis in ("left", "right"):
             first = next(iter(self.curves_on(axis)), "main")
             if first == "main":  # its title is that which the window gives the left axis
@@ -551,7 +565,10 @@ class ProfileGraphMixin(OwnTitle):
         found = {}
         for axis in self.graph_look.axis_names():
             number = int(axis != "bottom")
-            values = np.concatenate([[], *(curve_in_view(curve)[number] for curve in self.curves_shown(axis))])
+            shown = self.curves_shown(axis)
+            values = np.concatenate([
+                [], *(curve_in_view(curve)[number] for curve in shown), *(curve.errors_reach(number) for curve in shown),
+            ])
             if (values := values[np.isfinite(values)]).size:
                 found[axis] = [float(values.min()), float(values.max())]
         return found
@@ -704,24 +721,105 @@ class ProfileGraphMixin(OwnTitle):
             self.curves_dialog = CurvesDialog(self)
         self.curves_dialog.open_for(target)
 
+    # ......................................................... error bars
+    def find_errors_in(self, experiment: Callable) -> None:
+        """``experiment()``: that which has the datasets with errors."""
+        self._experiment = experiment
+
+    def errors_from(self) -> set[str]:
+        """The datasets that give error bars of the graph."""
+        return {
+            item_id
+            for target in self.curve_targets()
+            for errors in self._profile_graph_style_for_target(target).error_bars.along().values()
+            for item_id in errors.used()
+        }
+
+    def _errors_of(self, target: str) -> dict[str, tuple]:
+        """The values of the datasets with the errors of a curve, by the axis:
+        of the minus and the plus errors, None for one that is not there."""
+        bars = self._profile_graph_style_for_target(target).error_bars
+        return {
+            axis: tuple(self._error_values(item_id, axis, target) for item_id in errors.datasets())
+            for axis, errors in bars.along().items() if errors.kind == "dataset"
+        }
+
+    def _error_values(self, item_id: str, axis: str, target: str) -> np.ndarray | None:
+        """Errors as the curve counts its x or y: in meV for a curve in eV they
+        are converted, without a unit they are in that of the curve."""
+        item = self._experiment().get(item_id) if item_id and self._experiment is not None else None
+        if item is None or not item.is_line_profile or np.iscomplexobj(item.profile.values):
+            return None
+        values, unit = np.asarray(item.profile.values, dtype=np.float64), attrs_unit(item.profile.attrs)
+        entry = self._dropped_profiles[int(target.partition(":")[2])] if target.startswith("dropped:") else {}
+        if axis == "y":
+            label = entry["y_label"] if entry else self._own_y_label()
+            converted = in_units(values, unit, label_parts(label)[1])
+            return values if converted is None else converted
+        calibrated = not unit and entry.get("calibrated", False)
+        if entry.get("by_numbers"):
+            return self._x_by_numbers(values)
+        converted = self._x_on_own_axis(values, unit or entry.get("unit") or self.own_x_unit(), calibrated)
+        return values if converted is None else converted
+
+    def error_datasets(self, target: str) -> list[tuple[str, str]]:
+        """The 1D datasets that can be errors of a curve, with its number of
+        points: id and name."""
+        if self._experiment is None:
+            return []
+        experiment, points = self._experiment(), self.points_of(target)
+        items = [
+            item for item in experiment.items()
+            if item.is_line_profile and item.profile.size == points and not np.iscomplexobj(item.profile.values)
+        ]
+        return [(item.item_id, name) for item, name in zip(items, experiment.list_names(items))]
+
+    def points_of(self, target: str) -> int:
+        x, _y = self._profile_graph_curve_for_target(target).getOriginalDataset()
+        return 0 if x is None else len(x)
+
+    def errors_follow(self) -> None:
+        """A dataset changed, came or is gone."""
+        if not self.errors_from():
+            return
+        for target in self.curve_targets():
+            self._profile_graph_curve_for_target(target).set_errors_given(self._errors_of(target))
+        self._say_where_curves_are()
+        if self.curves_dialog is not None and self.curves_dialog.isVisible():
+            self.curves_dialog.refill()
+
+    def _errors_not_drawn(self, curve: CurveOfGraph) -> str:
+        """Why errors that were chosen are not drawn."""
+        given, points = self._errors_of(curve.target), self.points_of(curve.target)
+        for axis, errors in curve.style.error_bars.along().items():
+            for item_id, values in zip(errors.datasets(), given.get(axis, ())):
+                if item_id and (values is None or len(values) != points):
+                    why = "is no longer here" if values is None else "has another number of points"
+                    return f"Error bars of {curve.name} are not drawn: their dataset {why}."
+        return ""
+
     def _say_where_curves_are(self) -> None:
         """A line under the graph while a curve is moved or multiplied, so that
-        nobody reads other numbers than the data off the axes."""
+        nobody reads other numbers than the data off the axes, and while errors
+        are not drawn."""
         note = getattr(self, "place_note", None)
         if note is None:
             return  # (the window is being made)
         x_turned = self.plot_widget.getViewBox().xInverted()
+        shown = [curve for curve in self.curves_of_graph() if curve.shown]
         placed = [
             (curve.name, place_text(curve.style.place, curve.scales, x_turned, self.view_of_curve(curve.target).yInverted()))
-            for curve in self.curves_of_graph() if curve.shown and curve.style.place != AS_IT_IS
+            for curve in shown if curve.style.place != AS_IT_IS
         ]
+        said = [why for curve in shown if (why := self._errors_not_drawn(curve))]
         if len(placed) == 1:
-            note.setText(f"{placed[0][0]} is drawn {placed[0][1]}; cursors and exports give its data.")
+            said.append(f"{placed[0][0]} is drawn {placed[0][1]}; cursors and exports give its data.")
         elif placed:
             names = ", ".join(name for name, _text in placed[:3])
             more = f" and {len(placed) - 3} more" if len(placed) > 3 else ""
-            note.setText(f"{names}{more} are drawn moved or multiplied; cursors and exports give their data.")
-        note.setVisible(bool(placed))
+            said.append(f"{names}{more} are drawn moved or multiplied; cursors and exports give their data.")
+        note.setText(" ".join(said))
+        note.setVisible(bool(said))
 
     def _profile_graph_update_extra_labels(self) -> None:
         operations_bar = getattr(self, "operations_bar", None)
@@ -991,7 +1089,9 @@ class ProfileGraphMixin(OwnTitle):
                 continue
             if curves[0].opts["logMode"][1]:
                 continue  # no view of powers of ten is that low
-            values = np.concatenate([curve_in_view(curve)[1] for curve in curves])
+            values = np.concatenate([
+                *(curve_in_view(curve)[1] for curve in curves), *(curve.errors_reach(1) for curve in curves),
+            ])
             values = values[np.isfinite(values)]
             before = None
             while values.size:

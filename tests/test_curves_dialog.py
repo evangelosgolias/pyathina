@@ -16,7 +16,7 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QColorDialog
 
@@ -301,6 +301,35 @@ class DrawnTests(CurvesCase):
         low, high = window.plot_widget.getViewBox().viewRange()[1]
         self.assertGreater(low, 1.0)
         self.assertLess(high, 2.0)
+
+    def test_the_legend_shows_the_curve_as_it_is_drawn(self) -> None:
+        """A fill was a triangle in the thick line of the curve, and a curve of
+        markers alone had a line."""
+        window = self.saved()
+        styled(window, "main", color="#ff0000", width=2.0, fill_color="#0000ff", fill_opacity=1.0)
+        sample = window.graph_look.legend.items[0][0]
+
+        def column(x: int) -> str:
+            """From the top to the bottom of the sample: r for the line, b for
+            the fill, and a point."""
+            picture = QImage(20, 22, QImage.Format.Format_ARGB32)
+            picture.fill(0)
+            painter = QPainter(picture)
+            sample.paint(painter)
+            painter.end()
+            colors = [picture.pixelColor(x, y) for y in range(22)]
+            return "".join("." if color.alpha() < 200 else "r" if color.red() > color.blue() else "b" for color in colors)
+
+        line = column(2).strip(".")
+        self.assertEqual(set(line), {"r"})
+        styled(window, "main", fill_enabled=True)
+        self.assertRegex(column(2), r"^\.+r{1,3}b{4,8}\.+$")
+        styled(window, "main", fill_enabled=False, mode="markers", symbol="o")
+        self.assertEqual(column(1).strip("."), "")
+        self.assertIn("r", column(10))
+        for mode in ("sticks", "bars"):
+            styled(window, "main", mode=mode, symbol="none")
+            self.assertGreater(max(column(x).count("r") for x in range(20)), 9, mode)
 
     def test_drawn_is_multiplier_times_data_plus_offset(self) -> None:
         rng = np.random.default_rng(4)

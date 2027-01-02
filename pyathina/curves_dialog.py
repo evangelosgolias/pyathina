@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.axis_dialog import open_beside, row
 from pyathina.drawing_palette import swatch_icon
+from pyathina.error_bars_dialog import ErrorBarsDialog
 from pyathina.formatting import compact_number, parse_finite
 from pyathina.graph_dialogs import _GoesWith
 from pyathina.profile_style import (
@@ -72,6 +73,7 @@ class CurvesDialog(QDialog):
         self.setWindowTitle("Curves")
         self.graph = window
         self._edited: QLineEdit | None = None  # the box that is being typed in
+        self._errors: ErrorBarsDialog | None = None
         self._curves: list[CurveOfGraph] = []
         self._make_list()
         self._make_boxes()
@@ -124,6 +126,12 @@ class CurvesDialog(QDialog):
         self.chk_fill = QCheckBox("Fill to zero")
         self.chk_fill.toggled.connect(lambda on: self._change(lambda style: replace(style, fill_enabled=on)))
         self.btn_fill, self.spin_fill = self._color_boxes("Color of the fill", self._pick_fill)
+        self.chk_errors = QCheckBox("Error bars")
+        self.chk_errors.toggled.connect(self._errors_toggled)
+        self.btn_errors = QPushButton("Options…")
+        self.btn_errors.setAutoDefault(False)
+        self.btn_errors.setAccessibleName("Options of the error bars")
+        self.btn_errors.clicked.connect(self._show_errors)
         self.edits = {name: QLineEdit() for name in PLACES}
         for name, edit in self.edits.items():
             edit.setFixedWidth(72)
@@ -178,18 +186,19 @@ class CurvesDialog(QDialog):
         form.addRow("Line", row(self.spin_width, self.cmb_line))
         form.addRow("Marker", row(self.spin_marker, self.cmb_marker))
         form.addRow("", row(self.chk_fill, self.btn_fill, self.spin_fill))
+        form.addRow("", row(self.chk_errors, self.btn_errors))
         form.addRow("Offset", row("X", self.edits["x_offset"], "Y", self.edits["y_offset"]))
         form.addRow("Multiplier", row("X", self.edits["x_multiplier"], "Y", self.edits["y_multiplier"]))
         return form
 
     def _make_buttons(self) -> None:
         self.btn_automatic = QPushButton("Automatic")
-        self.btn_automatic.setToolTip("The look that athina gives a new curve. The axis, offset and multiplier stay.")
+        self.btn_automatic.setToolTip("The look that athina gives a new curve. The axis, offset, multiplier and error bars stay.")
         self.btn_automatic.clicked.connect(self._automatic)
         self.btn_default = QPushButton("Save default")
         self.btn_default.setToolTip(
             "New curves begin like this one: color (if you chose one), mode, line, marker and fill.\n"
-            "Not with its axis, offset and multiplier."
+            "Not with its axis, offset, multiplier and error bars."
         )
         self.btn_default.clicked.connect(self._save_default)
         self.btn_close = QPushButton("Close")
@@ -264,13 +273,15 @@ class CurvesDialog(QDialog):
         chosen = self.chosen()
         for box in (
             self.cmb_axis, self.btn_color, self.spin_opacity, self.chk_show, self.cmb_mode, self.btn_automatic, self.btn_default,
+            self.chk_errors,
             *self.edits.values(),
         ):
             box.setEnabled(bool(chosen))
         style = chosen[0].style if chosen else ProfileCurveStyle().normalized()
         self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(chosen[0].axis if chosen else "left"))
         color, fill = (QColor(display_color(one)).name() for one in (style.color, style.fill_color))
-        with signals_blocked(self.spin_opacity, self.chk_show, self.spin_width, self.spin_marker, self.chk_fill, self.spin_fill):
+        with signals_blocked(self.spin_opacity, self.chk_show, self.spin_width, self.spin_marker, self.chk_fill, self.spin_fill, self.chk_errors):
+            self.chk_errors.setChecked(style.error_bars.shown)
             self.spin_opacity.setValue(round(100 * style.opacity))
             self.chk_show.setChecked(bool(chosen) and chosen[0].shown)
             self.spin_width.setValue(style.width)
@@ -291,6 +302,9 @@ class CurvesDialog(QDialog):
                 box.setEnabled(bool(chosen) and style.mode in modes)
         for box in (self.btn_fill, self.spin_fill):
             box.setEnabled(self.chk_fill.isEnabled() and style.fill_enabled)
+        self.btn_errors.setEnabled(bool(chosen) and style.error_bars.shown)
+        if self._errors is not None and self._errors.isVisible():
+            self._errors.refill()
         for name, edit in self.edits.items():
             if edit is not self._edited:
                 edit.setText(compact_number(self._as_shown(name, chosen[0]) if chosen else 0.0))
@@ -308,13 +322,23 @@ class CurvesDialog(QDialog):
 
     # ............................................................ what is chosen
     def _change(self, change: Callable[[ProfileCurveStyle], ProfileCurveStyle]) -> None:
-        self._change_each(lambda curve: change(curve.style))
+        self.change_each(lambda curve: change(curve.style))
 
-    def _change_each(self, change: Callable[[CurveOfGraph], ProfileCurveStyle]) -> None:
+    def change_each(self, change: Callable[[CurveOfGraph], ProfileCurveStyle]) -> None:
         self.graph.set_curve_styles({curve.target: change(curve) for curve in self.chosen()})
 
     def _show_toggled(self, shown: bool) -> None:
         self.graph.show_curves([curve.target for curve in self.chosen()], shown)
+
+    def _errors_toggled(self, shown: bool) -> None:
+        self._change(lambda style: replace(style, error_bars=replace(style.error_bars, shown=shown)))
+        if shown and not any(curve.style.error_bars.along() for curve in self.chosen()):
+            self._show_errors()  # (nothing was chosen yet)
+
+    def _show_errors(self) -> None:
+        if self._errors is None:
+            self._errors = ErrorBarsDialog(self)
+        self._errors.open()
 
     def _typed(self, name: str, text: str) -> None:
         self._edited = self.edits[name]
@@ -328,7 +352,7 @@ class CurvesDialog(QDialog):
             scale = curve.scales[name.startswith("y")] if name.endswith("offset") else 1.0
             return replace(curve.style, place=replace(curve.style.place, **{name: value / scale}))
 
-        self._change_each(placed)
+        self.change_each(placed)
 
     def _pick_color(self) -> None:
         self._pick("Color of the curve", "color", "opacity", lambda style, color: style.with_color(color))
@@ -347,7 +371,7 @@ class CurvesDialog(QDialog):
         self._change(lambda one: replace(one if color is None else colored(one, color), **{opacity: part}))
 
     def _automatic(self) -> None:
-        self._change_each(lambda curve: self.graph.usual_curve_style(curve.target))
+        self.change_each(lambda curve: self.graph.usual_curve_style(curve.target))
 
     def _save_default(self) -> None:
         curve = self.chosen()[0]

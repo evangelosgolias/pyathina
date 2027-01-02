@@ -747,6 +747,7 @@ class XPSProfilesMixin:
             return self.xps_profile_window
 
         window = XPSProfileWindow(self)
+        window.find_errors_in(lambda: self.experiment)
         self._connect_point_trace(window)
         self._connect_process_menu(window)
         if key:

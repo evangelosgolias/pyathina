@@ -598,6 +598,7 @@ class DataBrowserMixin:
             self._stack_displays_for_item(item_id)
             or self._saved_profile_viewers_for_item(item_id)
             or self._tool_windows_for_item(item_id)
+            or any(window.isVisible() and item_id in window.errors_from() for window in self._graphs_of_curves())
             or any(
                 item_id in self._figure_ids(panel)
                 for window in self.figure_windows.values() for panel in window.page.panels()

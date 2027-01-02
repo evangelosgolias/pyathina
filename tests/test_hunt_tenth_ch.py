@@ -295,9 +295,11 @@ class DefaultButtonTests(MainWindowTestCase):
             "p", "p", [0.0, 1.0], [0.0, 1.0], x_label="x", y_label="y", profile_type="z profile", source_name="s"
         )
         self.addCleanup(dispose, graph)
+        graph.show_curves_dialog("main")
         return {
             "AxisDialog": ((graph.graph_look,), {}),
             "CurvesDialog": ((graph,), {}),
+            "ErrorBarsDialog": ((graph.curves_dialog,), {}),
             "TextDialog": ((graph.graph_look,), {}),
             "ImageCalculationDialog": (tuple(items), {}),
             "ArrowMapDialog": (("s", [("a", "s")], [("a", "s")], ArrowMapSettings(angle_item_id="a")), {}),

@@ -2112,6 +2112,7 @@ class MainWindow(
         self._refresh_stitching()
         self._magnetization_sources_changed()
         self._refresh_profile_comparisons()
+        self._refresh_error_bars()
         composite = self.rgb_composite_window
         if composite is not None and composite.isVisible():
             composite.experiment_changed()

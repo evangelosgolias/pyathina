@@ -717,6 +717,7 @@ class LiveProfilesMixin:
     def _ensure_z_profile_window(self) -> ZProfileWindow:
         if self.z_profile_window is None:
             self.z_profile_window = ZProfileWindow(self)
+            self.z_profile_window.find_errors_in(lambda: self.experiment)
             self._connect_process_menu(self.z_profile_window)
             self.z_profile_window.save_requested.connect(
                 self.save_z_profile
@@ -766,6 +767,7 @@ class LiveProfilesMixin:
     def _ensure_line_profile_window(self) -> LineProfileWindow:
         if self.line_profile_window is None:
             self.line_profile_window = LineProfileWindow(self)
+            self.line_profile_window.find_errors_in(lambda: self.experiment)
             self._connect_point_trace(self.line_profile_window)
             self._connect_process_menu(self.line_profile_window)
             self.line_profile_window.profile_width_changed.connect(
