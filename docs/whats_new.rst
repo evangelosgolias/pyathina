@@ -7,8 +7,20 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
-Next release
-------------
+1.83.0 — 2 January 2027
+-----------------------
+
+Curves of a graph can be moved, multiplied, put on a right axis and drawn with error bars, and each text has its own font, size and color.
+
+Check these graphs if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Derivative** and **Fourier Transform (FFT)** are for the curve of **Compare**, too. It was drawn as its data beside them.
+* **Particle Analysis**: with a log axis the bars of the histogram stayed as they were beside the numbers of the log axis. It has no log axes any
+  more.
+
+New in the graphs
+~~~~~~~~~~~~~~~~~
 
 * New: the window **Curves** in place of **Profile Style** (double-click a curve, **Style**, or right-click > **Curves…**). It lists all
   curves of a graph, changes several at once, and has markers alone, sticks, bars, opacity, **Fill to zero**, offset and multiplier
@@ -18,14 +30,15 @@ Next release
 * New: a **right axis**: right-click a curve > **Move to Right Axis** (:ref:`right-axis`).
 * The window **Axis** has **Cancel** and **Apply** in place of Close: the graph follows at once, **Cancel** takes back what you did, **Apply**
   keeps it. **Autoscale** sets the range to the lowest and highest number of the curves on the axis (:ref:`axis-dialog`).
+* New: **Error bars** and **Error band** in the windows that show the fit of one pixel, **Inspect XMLD Fit** and **Inspect Moment Maps** (XMCD):
+  how far the points scatter about the fit, or how well the fitted curve is known (:doc:`how_to_xmld_map`, :ref:`inspect-moment-maps`).
 * New: **error bars** in % of the value, as its square root, constant or from datasets, also as a shading (:ref:`error-bars`).
 * The **right-click menus** of graphs and images are short and depend on what is under the mouse. pyqtgraph's entries are gone: log axes, grid and
-  reverse are in the menu of an axis and in the window Axis, derivative and Fourier transform under **Show as** (:ref:`show-as`).
-* **Derivative** and **Fourier Transform (FFT)** are for the curve of **Compare**, too. It was drawn as its data beside them.
+  reverse are in the menu of an axis and in the window Axis, derivative and Fourier transform under **Show as** (:ref:`show-as`). No longer there
+  are Visible Data Only, Auto Pan Only and the strength of the grid, and on the images of some tools a typed range and the grid.
+* The histogram of **Particle Analysis** and the cross sections of the periodic table have the window **Axis**, too.
 * **Fill to zero** on a log axis goes down to the edge of the graph. It ended at 1.
 * The legend shows a curve with a fill as a line with a patch of the fill below it.
-* The histogram of **Particle Analysis** and the cross sections of the periodic table have the window **Axis**, too. The histogram has no log axes
-  any more: its bars stayed as they were beside the numbers of a log axis.
 * **Log** on the x axis is for both graphs that share it. With the residual of a fit only one of the two changed.
 * On the Mac the Data Browser came to the front after a color was chosen. The graph stays there now.
 * New: **Right-click > Text…** on a graph or an image (also **Graph > Text…**) sets the words, font, size, color, bold, italic, underline
