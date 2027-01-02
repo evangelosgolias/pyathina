@@ -209,6 +209,8 @@ Tick **Error bars** in the window Curves. **Options…** has for Y and for X:
 * **Dataset +/−**: the errors are in 1D datasets of the experiment with as many points as the curve, one for the errors upwards (or to
   the right) and one for the others. **Same as plus** takes the first for both, **None** draws no bars on that side. Errors in meV are
   converted for a curve in eV; without a unit they are in that of the curve.
+  The first error belongs to the first point, and so on. A line under the graph tells you when the unit cannot be converted (% for
+  counts), or when x of the errors runs the other way.
 
 **Shading instead of bars** draws a band along the curve. The other boxes set the size and color of the bars and their caps.
 

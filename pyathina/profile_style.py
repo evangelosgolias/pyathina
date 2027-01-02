@@ -182,6 +182,19 @@ class ProfileCurveStyle:
         its axis, its place, its layer and its error bars."""
         return replace(self, axis=other.axis, place=other.place, layer=other.layer, error_bars=other.error_bars)
 
+    def on_scaled_axes(self, x_scale: float, y_scale: float) -> ProfileCurveStyle:
+        """For the same curve with its x and y multiplied by these: what is
+        a distance along them goes with them."""
+        place, bars = self.place, self.error_bars
+        scaled = {
+            name: replace(errors, value=errors.value * scale)
+            for name, errors, scale in (("x", bars.x, x_scale), ("y", bars.y, y_scale)) if errors.kind == "constant"
+        }
+        return replace(
+            self, place=replace(place, x_offset=place.x_offset * x_scale, y_offset=place.y_offset * y_scale),
+            error_bars=replace(bars, **scaled),
+        )
+
     def to_dict(self) -> dict:
         """As plain values. What is new since 1.82 only where it is used: a
         graph without it is the same record in both."""

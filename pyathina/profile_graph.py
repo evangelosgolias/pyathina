@@ -753,8 +753,7 @@ class ProfileGraphMixin(OwnTitle):
         values, unit = np.asarray(item.profile.values, dtype=np.float64), attrs_unit(item.profile.attrs)
         entry = self._dropped_profiles[int(target.partition(":")[2])] if target.startswith("dropped:") else {}
         if axis == "y":
-            label = entry["y_label"] if entry else self._own_y_label()
-            converted = in_units(values, unit, label_parts(label)[1])
+            converted = in_units(values, unit, self._unit_of_errors(axis, target))
             return values if converted is None else converted
         calibrated = not unit and entry.get("calibrated", False)
         if entry.get("by_numbers"):
@@ -788,15 +787,41 @@ class ProfileGraphMixin(OwnTitle):
         if self.curves_dialog is not None and self.curves_dialog.isVisible():
             self.curves_dialog.refill()
 
-    def _errors_not_drawn(self, curve: CurveOfGraph) -> str:
-        """Why errors that were chosen are not drawn."""
+    def errors_to_tell(self) -> list[str]:
+        """What is odd about the error bars of the curves shown."""
+        return [why for curve in self.curves_of_graph() if curve.shown and (why := self._odd_errors(curve))]
+
+    def _odd_errors(self, curve: CurveOfGraph) -> str:
+        """Why errors that were chosen are not drawn, or may not be those of
+        the points they are drawn at."""
         given, points = self._errors_of(curve.target), self.points_of(curve.target)
+        odd = ""
         for axis, errors in curve.style.error_bars.along().items():
             for item_id, values in zip(errors.datasets(), given.get(axis, ())):
                 if item_id and (values is None or len(values) != points):
                     why = "is no longer here" if values is None else "has another number of points"
-                    return f"Error bars of {curve.name} are not drawn: their dataset {why}."
+                    return f"error bars of {curve.name} are not drawn: their dataset {why}"
+                if item_id:
+                    odd = odd or self._odd_dataset(curve, axis, item_id)
+        return odd
+
+    def _odd_dataset(self, curve: CurveOfGraph, axis: str, item_id: str) -> str:
+        profile = self._experiment().get(item_id).profile
+        unit, wanted = attrs_unit(profile.attrs), self._unit_of_errors(axis, curve.target)
+        if unit and wanted and in_units(1.0, unit, wanted) is None:
+            return f"error bars of {curve.name} are drawn as they are: their dataset is in {unit}, the curve in {wanted}"
+        mine = self._profile_graph_curve_for_target(curve.target).getOriginalDataset()[0]
+        x = np.asarray(profile.coords[profile.dims[0]].values) if profile.dims[0] in profile.coords else None
+        if x is not None and x.dtype.kind in "iuf" and len(x) > 1 and (x[-1] - x[0]) * (mine[-1] - mine[0]) < 0:
+            return f"error bars of {curve.name} go by the order of the points, and x of their dataset runs the other way"
         return ""
+
+    def _unit_of_errors(self, axis: str, target: str) -> str:
+        """The unit in which a curve takes its errors."""
+        entry = self._dropped_profiles[int(target.partition(":")[2])] if target.startswith("dropped:") else {}
+        if axis == "y":
+            return label_parts(entry["y_label"] if entry else self._own_y_label())[1]
+        return "" if entry.get("by_numbers") else self.own_x_unit()
 
     def _say_where_curves_are(self) -> None:
         """A line under the graph while a curve is moved or multiplied, so that
@@ -811,7 +836,7 @@ class ProfileGraphMixin(OwnTitle):
             (curve.name, place_text(curve.style.place, curve.scales, x_turned, self.view_of_curve(curve.target).yInverted()))
             for curve in shown if curve.style.place != AS_IT_IS
         ]
-        said = [why for curve in shown if (why := self._errors_not_drawn(curve))]
+        said = [f"{why[0].upper()}{why[1:]}." for why in self.errors_to_tell()]
         if len(placed) == 1:
             said.append(f"{placed[0][0]} is drawn {placed[0][1]}; cursors on it and exports give its data, Measure the axes.")
         elif placed:

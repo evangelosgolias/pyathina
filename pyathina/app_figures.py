@@ -518,11 +518,14 @@ class FiguresMixin:
         if window is self.line_profile_window and window.is_calibrated():
             # Saved in the unit its axis shows; the view is in the image's.
             # (On a log axis that is the log10, and a scale moves it.)
-            scales = window.drawn_scales()
+            scales, logs = window.drawn_scales(), log_axes(window.plot_widget.getPlotItem())
             look["view_range"] = [
-                [end + math.log10(scale) if log else end * scale for end in ends]
-                for ends, scale, log in zip(look["view_range"], scales, log_axes(window.plot_widget.getPlotItem()), strict=True)
+                _on_scaled_axis(ends, scale, log) for ends, scale, log in zip(look["view_range"], scales, logs, strict=True)
             ]
+            if "right" in look:
+                look["right"]["range"] = _on_scaled_axis(look["right"]["range"], scales[1], look["right"]["log"])
+            for one in look["curves"]:
+                one["style"] = ProfileCurveStyle.from_dict(one["style"]).on_scaled_axes(*scales).to_dict()
             for record in look.get("graph_look", {}).get("drawing", []):
                 if record["pin"] == "image":
                     record["points"] = [[value * scale for value, scale in zip(point, scales)] for point in record["points"]]
@@ -939,6 +942,7 @@ class FiguresMixin:
         for number, ((key, own), entry) in enumerate(zip(keys, window._dropped_profiles)):
             if entry.get("visible", True):
                 add(f"curve:{key}", own, typed.names.get(own, entry["name"]), entry["curve"], f"dropped:{number}")
+        window.figure_notes += window.errors_to_tell()
         plot = window.plot_widget.getPlotItem()
         if plot.ctrl.averageGroup.isChecked():
             window.figure_notes.append("its Average line is not drawn here")
@@ -1093,6 +1097,10 @@ def _panel_entries(record: dict) -> list[dict]:
         panel for row in lists(record.get("rows")) if isinstance(row, dict)
         for cell in lists(row.get("cells")) for panel in lists(cell) if isinstance(panel, dict)
     ]
+
+
+def _on_scaled_axis(ends: list[float], scale: float, log: bool) -> list[float]:
+    return [end + math.log10(scale) if log else end * scale for end in ends]
 
 
 def _ranges_now(look: dict, extent, window) -> dict[str, list[float]] | None:

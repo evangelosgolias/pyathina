@@ -83,7 +83,7 @@ class RightAxis(QObject):
         main.sigStateChanged.connect(self._follow_x)  # (turned round)
         main.sigYRangeChanged.connect(self._led_by_left)  # (code that sets the range of the graph)
         self.view.sigYRangeChanged.connect(self._lead_y)
-        self.view.sigStateChanged.connect(self._lead_y)
+        self.view.sigStateChanged.connect(self._lead_state)  # (not y: x may have changed alone, before the y of the graph is read)
         for box in (plot.ctrl.logXCheck, plot.ctrl.logYCheck):
             box.toggled.connect(self._put_log)
         for box in boxes(plot).values():  # (Show as: all of it, as pyqtgraph does with its own view)
@@ -171,9 +171,7 @@ class RightAxis(QObject):
         if self.view.viewRange()[0] != main.viewRange()[0]:
             self.view.setXRange(*main.viewRange()[0], padding=0.0)
 
-    def _lead_y(self, *_args) -> None:
-        """Without a curve at the left, what reads the y of the graph (a free
-        cursor, Measure, a marquee) reads the axis that is there."""
+    def _lead_state(self, *_args) -> None:
         if not self.left_is_empty:
             return
         main = self.plot.vb
@@ -181,7 +179,13 @@ class RightAxis(QObject):
             main.invertY(self.view.yInverted())
         if main.state["autoRange"][1] is not False:
             main.enableAutoRange(y=False)
-        if main.viewRange()[1] != self.view.viewRange()[1]:
+
+    def _lead_y(self, *_args) -> None:
+        """Without a curve at the left, what reads the y of the graph (a free
+        cursor, Measure, a marquee) reads the axis that is there."""
+        self._lead_state()
+        main = self.plot.vb
+        if self.left_is_empty and main.viewRange()[1] != self.view.viewRange()[1]:
             main.setRange(yRange=self.view.viewRange()[1], padding=0.0, disableAutoRange=False)
 
     def _led_by_left(self, *_args) -> None:

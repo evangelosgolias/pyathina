@@ -882,8 +882,17 @@ class XPSProfileWindow(LineProfileWindow):
         self._trace_fraction = fraction
         self.trace_fraction_changed.emit(float(fraction))
 
+    def _profile_graph_apply_target_style(self, target_id: str) -> None:
+        super()._profile_graph_apply_target_style(target_id)
+        if target_id == "main" and hasattr(self, "_trace_line"):
+            self._refresh_trace_line()  # (the curve is drawn at another place now)
+
+    def _x_drawn(self) -> np.ndarray:
+        """The x of each point of the spectrum where it is drawn."""
+        return self.curve.place.on_axes(np.asarray(self._x, dtype=np.float64), 0.0)[0]
+
     def _axis_value_for_trace_fraction(self, fraction: float) -> float | None:
-        x_values = np.asarray(self._x, dtype=np.float64)
+        x_values = self._x_drawn()
         finite = np.isfinite(x_values)
         if x_values.size == 0 or not np.any(finite):
             return None
@@ -898,7 +907,7 @@ class XPSProfileWindow(LineProfileWindow):
         return float(np.interp(target, valid_positions, valid_values))
 
     def _trace_fraction_for_axis_value(self, value: float) -> float | None:
-        x_values = np.asarray(self._x, dtype=np.float64)
+        x_values = self._x_drawn()
         finite = np.isfinite(x_values)
         if x_values.size == 0 or not np.any(finite):
             return None
