@@ -7,6 +7,12 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+* The number of a new **scale bar** has no black box behind it. A thin dark edge, as the bar has, keeps it readable on light images. For a
+  box, click the bar with the drawing tools (⌘T) and tick **Fill**.
+
 1.82.0 — 2 January 2027
 -----------------------
 

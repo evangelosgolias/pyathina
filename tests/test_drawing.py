@@ -730,6 +730,13 @@ class LayerTests(unittest.TestCase):
         drag(item, (150, 120), (170, 140))
         self.assertEqual(self.screen(rect), [(50, 60), (170, 140)])
 
+    def test_the_number_of_a_new_scale_bar_has_no_box(self) -> None:
+        bar = self.layer.add_scale_bar(20.0)
+        self.assertIsNone(self.layer.item(bar).style["fill_color"])
+        # One that was saved with its black box keeps it.
+        record = {**self.layer.records()[0], "style": {**KIND_STYLES["scalebar"], "fill_color": "#000000"}}
+        self.assertEqual(normalize_record(record)["style"]["fill_color"], "#000000")
+
     def test_styling_a_scale_bar_leaves_new_shapes_alone(self) -> None:
         bar = self.layer.add_scale_bar(20.0)
         self.layer.apply_style({"line_color": "#ffff00", "font_size": 20})

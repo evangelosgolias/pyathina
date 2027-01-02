@@ -192,8 +192,7 @@ KIND_STYLES: dict[str, dict] = {
         **DEFAULT_STYLE,
         "line_color": "#ffffff",
         "line_width": 5.0,
-        "fill_color": "#000000",
-        "fill_opacity": 0.75,
+        "fill_opacity": 0.75,  # (of the box, once the user gives it a color)
         "font_size": 13.0,
     },
     "colorwheel": {**DEFAULT_STYLE, "line_color": "#000000", "line_width": 1.5},
@@ -1602,11 +1601,15 @@ class DrawingItem(pg.GraphicsObject):
             painter.setBrush(_fill(style))
             painter.drawRect(self._text_rect)
         painter.restore()
-        painter.setFont(self._font())
+        font, text, place = self._font(), self.label(), int(Qt.AlignmentFlag.AlignCenter)
+        if style["fill_color"] is None:  # the edge of the bar, to be read on light and dark
+            metrics, edge = QFontMetricsF(font), QPainterPath()
+            box = metrics.boundingRect(self._text_rect, place, text)
+            edge.addText(box.left(), box.top() + metrics.ascent(), font, text)
+            painter.strokePath(edge, QPen(QColor("#000000"), self._line(2.0), join=Qt.PenJoinStyle.RoundJoin))
+        painter.setFont(font)
         painter.setPen(QColor(style["line_color"]))
-        painter.drawText(
-            self._text_rect, int(Qt.AlignmentFlag.AlignCenter), self.label()
-        )
+        painter.drawText(self._text_rect, place, text)
 
     def _paint_mark(self, painter: QPainter) -> None:
         style = self.style
