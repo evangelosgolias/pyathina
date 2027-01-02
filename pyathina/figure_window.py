@@ -587,7 +587,7 @@ class PanelAxes(QObject):
         return self._panel.kind == "image"
 
     def axis_names(self) -> list[str]:
-        return sorted(self._content().axes, key=lambda name: name == "left")  # x before y
+        return sorted(self._content().axes, key=lambda name: name not in ("bottom", "top"))  # x before y
 
     def there(self) -> bool:
         return self._panel is not None and self._content() is not None
@@ -603,7 +603,7 @@ class PanelAxes(QObject):
         return self._content().real[name]
 
     def now(self, name: str) -> dict:
-        plot, upright = self.window.laid.of(self.key).drawn, name == "left"
+        plot, upright = self.window.laid.of(self.key).drawn, name in ("left", "right")
         length = (plot.height if upright else plot.width) if plot is not None else 1.0
         content = self._content()
         return {"title": self.usual(name), "reverse": content.turned[name][0], **content.axes[name].now(length, upright=upright)}

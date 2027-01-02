@@ -41,6 +41,7 @@ from pyathina.app_saved_graphs import (
 from pyathina.arrow_map import ArrowMapSettings
 from pyathina.console_lines import calculates_nothing
 from pyathina.direction_maps import calculation_of, maps_lie_alike
+from pyathina.curve_drawing import error_places
 from pyathina.drawing import PROFILE_KIND, normalize_records, saved_records
 from pyathina.experiment import Experiment, ExperimentFigure, ExperimentItem, with_new_ids
 from pyathina.figure_page import MOST_AT_START, Page, Panel
@@ -729,7 +730,11 @@ class FiguresMixin:
         arrows = panel.look.get("arrow_map")
         if isinstance(arrows, dict):
             ids += [str(arrows.get("angle_item_id") or ""), str(arrows.get("weight_item_id") or "")]
-        ids += [str(one.get("item_id") or "") for one in panel.look.get("curves") or [] if isinstance(one, dict)]
+        for one in panel.look.get("curves") or []:
+            if isinstance(one, dict):
+                ids.append(str(one.get("item_id") or ""))
+                style = ProfileCurveStyle.from_dict(one.get("style"))
+                ids += [item_id for errors in style.error_bars.along().values() for item_id in errors.used()]
         return list(dict.fromkeys(ids))
 
     def _figure_stamp(self, panel: Panel) -> tuple:
@@ -904,6 +909,7 @@ class FiguresMixin:
 
     def _graph_panel(self, window: SavedProfileWindow, item: ExperimentItem, panel: Panel) -> GraphPanel:
         curves, typed = [], window.graph_look
+        upper = "right" if window.right_axis.view.zValue() > 0.0 else "left"
 
         def add(key: str, own: str, name: str, curve, target: str, dashed: bool = False) -> None:
             x, y = curve.getData()
@@ -913,9 +919,13 @@ class FiguresMixin:
                 window.figure_notes.append(f"{name} has no curve that can be drawn as the graph shows them")
             elif x is not None and y is not None:
                 style = ProfileCurveStyle.from_dict(window.profile_curve_style_state(target))
+                axis = window.axis_of(target)
+                ends = curve.error_ends()
                 curves.append(Curve(
                     key, name, np.array(x, dtype=float), np.array(y, dtype=float), style, dashed, own in typed.names, typed.place_of(own),
-                    typed.style_of(f"name {own}"),
+                    typed.style_of(f"name {own}"), axis, None if curve.zero_is_endless() else curve.zero(),
+                    {} if ends is None else error_places(ends, curve.mode, curve.opts["logMode"]),
+                    (axis == upper, style.layer),
                 ))
 
         name = typed.names.get("main", item.name)
@@ -932,21 +942,29 @@ class FiguresMixin:
         plot = window.plot_widget.getPlotItem()
         if plot.ctrl.averageGroup.isChecked():
             window.figure_notes.append("its Average line is not drawn here")
-        words = {}
-        known = quantity_known(item)
-        result = (get_analysis_metadata(item) or {}).get("result") or {}
-        if not str(result.get("y_label") or "").strip() and not window.is_complex:
-            # The window says "Signal (counts)" of data that say "Intensity".
-            attrs = item.profile.attrs
-            words["left"] = _named(attrs.get("long_name"), attrs_unit({"units": attrs.get("units")}))
-        axes = {key: plot.getAxis(key) for key in ("left", "bottom")}
+        words, own_axis = {}, window.axis_of("main")
+        # Of each axis the first curve says what it is.
+        first = {
+            axis: item if targets[0] == "main" else self.experiment.get(window._dropped_profiles[int(targets[0].partition(":")[2])]["item_id"])
+            for axis in ("left", "right") if (targets := window.curves_on(axis))
+        }
+        for axis, its in first.items():
+            result = (get_analysis_metadata(its) or {}).get("result") or {}
+            if not str(result.get("y_label") or "").strip() and not np.iscomplexobj(its.profile.values):
+                # The window says "Signal (counts)" of data that say "Intensity".
+                attrs = its.profile.attrs
+                words[axis] = _named(attrs.get("long_name"), attrs_unit({"units": attrs.get("units")}))
+        axes = {key: plot.getAxis(key) for key in typed.axis_names()}
         options = {name for name in _GRAPH_OPTIONS if (box := getattr(plot.ctrl, name, None)) is not None and box.isChecked()}
-        words.update(names_of_options(
-            options, str(axes["bottom"].labelText or ""), words.get("left") or str(axes["left"].labelText or ""),
-        ))
-        if not known:  # the ratio of two spectra had the name of the first
-            words["left"] = None
-            if "phasemapCheck" in options:
+        for name in sorted(axes.keys() - {"bottom"}, key=lambda name: name == own_axis):  # (x is that of its own curve)
+            title = axes[name].labelText if axes[name].named is None else axes[name].named
+            names = names_of_options(options, str(axes["bottom"].labelText or ""), words.get(name) or str(title or ""))
+            words.update({name if key == "left" else key: text for key, text in names.items()})
+        for axis, its in first.items():
+            if quantity_known(its):
+                continue
+            words[axis] = None  # the ratio of two spectra had the name of the first
+            if "phasemapCheck" in options and axis == own_axis:
                 words["bottom"] = None
         self._put_axes_of_page(panel, typed, {
             name: (real or usual_title(axis)) if (real := words.get(name, "")) is not None else "" for name, axis in axes.items()
@@ -957,6 +975,7 @@ class FiguresMixin:
             legend=typed.legend_shown, legend_place=typed.legend_place,
             drawing=typed.drawing.records(), plot=_size_of(panel.look.get("plot")),
             title=(typed.title or "") if typed.title_shown else "", title_style=typed.title_style,
+            right=window.right_axis.view,
         )
 
     # ........................................................... Show Window

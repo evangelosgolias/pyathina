@@ -40,6 +40,7 @@ from pyqtgraph.graphicsItems.ScatterPlotItem import Symbols
 from pyathina import figure_export
 from pyathina.analysis import moves_of
 from pyathina.color_wheel import render_wheel, wheel_turn
+from pyathina.curve_drawing import bar_ends, boxes_path, lines_path, sample_shapes, shading_outlines
 from pyathina.drawing import KIND_STYLES, MARK_KINDS, DrawingLayer, FigureLook, nice_length, rect_area
 from pyathina.figure_page import Panel
 from pyathina.formatting import MOST_DECIMALS, digits_after_the_first, in_units, no_unit, number_texts, power_of_ten
@@ -372,8 +373,9 @@ class Axis:
 
     def _take_words(self, source: pg.AxisItem, item: pg.AxisItem) -> None:
         """Its title, and the power of ten the window writes beside it."""
-        self.words = str(source.labelText or "")
-        scale, units = 1.0, str(source.labelUnits or "")
+        named = getattr(source, "named", None)  # (after another curve than the graph's own)
+        self.words = str(source.labelText or "") if named is None else named
+        scale, units = 1.0, str(source.labelUnits or "") if named is None else ""
         if source.autoSIPrefix and not item.logMode:
             largest = max(abs(self.start * item.scale), abs(self.end * item.scale))
             scale, prefix = pg.siScale(largest) if largest > 0 else (1.0, "")
@@ -464,6 +466,10 @@ class Axis:
         return self._item.own
 
     @property
+    def log(self) -> bool:
+        return bool(self._item.logMode)
+
+    @property
     def labels(self) -> str:
         return self._item.labels
 
@@ -539,7 +545,7 @@ class Side:
     ``tick``: the length of a long tick, inside the plot where negative;
     ``words``: its title (None: it has none, and the preview asks for one)."""
 
-    key: str  # "left", "bottom", "top" or "bar" (a color bar, at the right)
+    key: str  # "left", "right", "bottom", "top" or "bar" (a color bar, at the right)
     axis: Axis
     words: tuple[Piece, ...] | None
     out: float = 0.0
@@ -547,7 +553,7 @@ class Side:
 
     @property
     def upright(self) -> bool:
-        return self.key in ("left", "bar")
+        return self.key in ("left", "right", "bar")
 
 
 def _look_at_title(panel: Panel, key: str, drawn: Drawn, now: str) -> None:
@@ -653,14 +659,14 @@ def put_axes(drawn: Drawn, sides: Sequence[Side], sizes: Sizes) -> None:
             if side.key == "left":
                 base = -(away + (len(lines) - 1 - number) * line + metrics().descent())
                 painted.text(base, middle, one, align=0.5, angle=-90.0, color=color)
-            elif side.key == "bar":
+            elif side.key in ("right", "bar"):
                 base = drawn.width + away + number * line + metrics().ascent() * 0.86
                 painted.text(base, middle, one, align=0.5, angle=-90.0, color=color)
             elif side.key == "bottom":
                 painted.text(middle, drawn.height + away + number * line + metrics().ascent() * 0.86, one, align=0.5, color=color)
             else:
                 painted.text(middle, -(away + (len(lines) - 1 - number) * line + metrics().descent()), one, align=0.5, color=color)
-        start = {"left": -away - thick, "top": -away - thick, "bar": drawn.width + away, "bottom": drawn.height + away}[side.key]
+        start = -away - thick if sign < 0 else (drawn.width if side.upright else drawn.height) + away
         drawn.words[side.key] = (
             QRectF(start, middle - 0.5 * longest, thick, longest) if side.upright
             else QRectF(middle - 0.5 * longest, start, longest, thick)
@@ -702,9 +708,14 @@ def _paint_grid(painted: Painted, sides: Sequence[Side], width: float, height: f
 
 
 def _paint_frame(drawn: Drawn, sides: Sequence[Side], sizes: Sizes) -> None:
-    """The two other sides of a graph, with the ticks that point inside."""
+    """The other sides of a graph, with the ticks that point inside."""
+    there = [side.key for side in sides]
     for side in sides:
+        if side.upright and {"left", "right"} <= set(there):
+            continue  # each has an axis
         length, zero, sign = (drawn.height, drawn.width, 1.0) if side.upright else (drawn.width, 0.0, -1.0)
+        if side.key == "right":
+            zero, sign = 0.0, -1.0
         marks = side.axis.ticks(length, upright=side.upright)[0] if side.tick < 0 else []
         _paint_axis(drawn.around, side, length, marks, [], zero, sign, sizes)
 
@@ -1201,6 +1212,10 @@ class Curve:
     typed: bool = False  # its name was typed in the window
     place: int = 0  # in the legend
     name_style: dict = field(default_factory=dict)  # as in the window
+    axis: str = "left"
+    zero: float | None = None  # where the axis has the zero of its data; None: 0, or the low end of a log axis
+    errors: dict[str, tuple] = field(default_factory=dict)  # :func:`pyathina.curve_drawing.error_places`
+    layer: tuple[int, ...] = ()  # the higher is painted over the others
 
 
 def _color(name: str, opacity: float) -> QColor:
@@ -1210,7 +1225,7 @@ def _color(name: str, opacity: float) -> QColor:
 
 
 class GraphPanel(_WithAxes):
-    """The curves of a graph with its two axes and its legend."""
+    """The curves of a graph with its axes and its legend."""
 
     kind = "graph"
     shape = None  # any
@@ -1219,10 +1234,11 @@ class GraphPanel(_WithAxes):
         self, curves: Sequence[Curve], view, axes: dict[str, pg.AxisItem], words: dict[str, str | None], *,
         frame: bool = False, legend: bool | None = None, legend_place: Sequence[float] | None = None,
         drawing: Sequence[dict] = (), plot: Sequence[float] | None = None, title: str = "",
-        title_style: dict | None = None,
+        title_style: dict | None = None, right=None,
     ) -> None:
-        """``view``: the graph's view box; ``axes``: its "left" and "bottom"
-        axis, with what was typed for them; ``words``: what the data say an
+        """``view``: the graph's view box, ``right``: that of its right axis;
+        ``axes``: those of "left", "right" and "bottom" that are there, with
+        what was typed for them; ``words``: what the data say an
         axis is called, where they say more than the graph (None: nobody
         knows); ``frame``, ``legend`` (None: nobody chose), ``legend_place``:
         as in the window; ``drawing``: what is drawn over it, and ``plot`` the
@@ -1238,18 +1254,25 @@ class GraphPanel(_WithAxes):
         self._x_ends, self._y_ends = x_ends, y_ends
         self._drawing, self._inverted = list(drawing), (view.xInverted(), view.yInverted())
         self._seen_pixels = tuple(plot or (640.0, 480.0))[:2]
-        self.axes = {"left": Axis(*y_ends, axes["left"]), "bottom": Axis(*x_ends, axes["bottom"])}
+        ends = {"left": y_ends, "bottom": x_ends}
+        turns = {"left": view.yInverted(), "bottom": view.xInverted()}
+        if "right" in axes:
+            low, high = right.viewRange()[1]
+            turns["right"] = right.yInverted()
+            ends["right"] = (low, high) if turns["right"] else (high, low)
+        self.axes = {key: Axis(*ends[key], axes[key]) for key in ("left", "right", "bottom") if key in axes}
         for key, text in words.items():
             if text != "":
                 self.axes[key].words = text
         self._take_titles()
         self.turned = {}
-        for key, turned in zip(("bottom", "left"), self._inverted):
+        for key in self.axes:
             before = getattr(axes[key], "turned_before", None)
-            self.turned[key] = turned, turned if before is None else before
+            self.turned[key] = turns[key], turns[key] if before is None else before
         self.title, self._title_style = title, title_style or {}
         self.frame, self._legend, self._legend_place = frame, legend, legend_place
-        self._log_axes = tuple(bool(axes[key].logMode) for key in ("bottom", "left"))
+        # (Without a left axis the view is as the right one.)
+        self._log_axes = tuple(bool(axes[key].logMode) for key in ("bottom", "left" if "left" in axes else "right"))
         self.notes: list[str] = []
 
     @property
@@ -1296,12 +1319,20 @@ class GraphPanel(_WithAxes):
         left, top, right, bottom = drawn.room
         drawn.room = max(left, beside), max(top, high), max(right, beside), bottom
 
+    def _up(self, curve: Curve, y, height: float) -> np.ndarray:
+        """Where its axis has these y on the page."""
+        axis = self.axes[curve.axis]
+        with np.errstate(all="ignore"):
+            return (np.asarray(y, dtype=np.float64) - axis.start) / (axis.end - axis.start) * height
+
+    def _across(self, x, width: float) -> np.ndarray:
+        x0, x1 = self._x_ends
+        with np.errstate(all="ignore"):
+            return (np.asarray(x, dtype=np.float64) - x0) / (x1 - x0) * width
+
     def _placed(self, curve: Curve, width: float, height: float) -> tuple[np.ndarray, np.ndarray]:
         """The curve's points on the page, NaN where there is none."""
-        (x0, x1), (y0, y1) = self._x_ends, self._y_ends
-        with np.errstate(all="ignore"):
-            x = (np.asarray(curve.x, dtype=np.float64) - x0) / (x1 - x0) * width
-            y = (np.asarray(curve.y, dtype=np.float64) - y0) / (y1 - y0) * height
+        x, y = self._across(curve.x, width), self._up(curve, curve.y, height)
         lost = ~(np.isfinite(x) & np.isfinite(y))
         x[lost] = y[lost] = np.nan
         return x, y
@@ -1312,7 +1343,7 @@ class GraphPanel(_WithAxes):
         sides = self._sides(panel, drawn)
         _paint_grid(inside, sides, width, height, sizes)
         in_sight = []
-        for curve in self.curves:
+        for curve in sorted(self.curves, key=lambda one: one.layer):
             x, y = self._placed(curve, width, height)
             in_sight.append(cut_line(x, y, (0.0, 0.0, width, height)))
             self._put_curve(inside, curve, x, y, width, height, sizes)
@@ -1343,14 +1374,28 @@ class GraphPanel(_WithAxes):
     def _put_curve(
         self, painted: Painted, curve: Curve, x: np.ndarray, y: np.ndarray, width: float, height: float, sizes: Sizes
     ) -> None:
-        style = curve.style
+        style, axis = curve.style, self.axes[curve.axis]
         color = _color(style.color, style.opacity)
         frame = (-FAR, -FAR, width + FAR, height + FAR)
+        # A log axis has no zero: to its low end, the upper edge where y runs down.
+        endless = curve.zero is None and axis.log
+        base = (height if axis.start > axis.end else 0.0) if endless else float(self._up(curve, curve.zero or 0.0, height))
+        thick = max(sizes.line, sizes.curve * style.width / USUAL_CURVE)
+        pen = QPen(color, thick)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setStyle(Qt.PenStyle.DashLine if curve.dashed else LINE_STYLE_QT.get(style.line_style, Qt.PenStyle.SolidLine))
+        if style.mode in ("sticks", "bars"):
+            painted.setPen(pen)
+            bars, up, low = style.mode == "bars", np.clip(y, -FAR, height + FAR), np.clip(np.full(len(y), base), -FAR, height + FAR)
+            left, right = (np.clip(one, -FAR, width + FAR) for one in (bar_ends(x) if bars else (x, x)))
+            filled = bars and style.fill_enabled and not curve.dashed
+            painted.setBrush(QBrush(_color(style.fill_color, style.fill_opacity)) if filled else QBrush(Qt.BrushStyle.NoBrush))
+            painted.drawPath(boxes_path(left, right, low, up) if bars else lines_path(x, low, x, up))
+        self._put_errors(painted, curve, width, height, sizes)
+        if style.mode in ("sticks", "bars"):
+            return
         if style.fill_enabled and not curve.dashed:
-            (y0, y1) = self._y_ends
-            # A log axis has no zero: to its low end, the upper edge where y runs down.
-            low_end = height if y0 > y1 else 0.0
-            base = low_end if self._log_axes[1] else (0.0 - y0) / (y1 - y0) * height
             painted.setPen(QPen(Qt.PenStyle.NoPen))
             painted.setBrush(QBrush(_color(style.fill_color, style.fill_opacity)))
             for run in _runs(x, y):
@@ -1358,14 +1403,10 @@ class GraphPanel(_WithAxes):
                 corners = cut_area(np.r_[x[run[0]], x[part], x[run[-1]]], np.r_[base, y[part], base], frame)
                 if len(corners[0]):
                     painted.filled(*corners)
-        thick = max(sizes.line, sizes.curve * style.width / USUAL_CURVE)
-        pen = QPen(color, thick)
-        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        pen.setStyle(Qt.PenStyle.DashLine if curve.dashed else LINE_STYLE_QT.get(style.line_style, Qt.PenStyle.SolidLine))
         painted.setPen(pen)
         painted.setBrush(QBrush(Qt.BrushStyle.NoBrush))
-        painted.curve(x, y, frame)
+        if style.mode != "markers":
+            painted.curve(x, y, frame)
         if style.symbol != "none" and style.symbol in Symbols:
             size = sizes.curve * style.symbol_size / USUAL_CURVE
             pen.setStyle(Qt.PenStyle.SolidLine)
@@ -1375,6 +1416,47 @@ class GraphPanel(_WithAxes):
             with np.errstate(invalid="ignore"):
                 near = (x >= -size) & (x <= width + size) & (y >= -size) & (y <= height + size)
             painted.symbols(shape, x[near], y[near], color.alpha() == 255)
+
+    def _put_errors(self, painted: Painted, curve: Curve, width: float, height: float, sizes: Sizes) -> None:
+        """Its error bars, or the shading in their place."""
+        bars, style = curve.style.error_bars, curve.style
+        color = _color(*bars.drawn_color(style.color, style.opacity))
+        edges = {"x": (-FAR, width + FAR), "y": (-FAR, height + FAR)}
+        cap = 0.5 * sizes.curve * bars.cap_width / USUAL_CURVE
+
+        def pen(thickness: float) -> QPen:
+            found = QPen(color, max(sizes.line, sizes.curve * thickness / USUAL_CURVE))
+            found.setCapStyle(Qt.PenCapStyle.FlatCap)
+            return found
+
+        painted.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+        for axis, (across, start, pair) in curve.errors.items():
+            def along(values, axis=axis) -> np.ndarray:
+                return self._across(values, width) if axis == "x" else self._up(curve, values, height)
+
+            across = self._up(curve, across, height) if axis == "x" else self._across(across, width)
+            start, pair = along(start), tuple(None if end is None else along(end) for end in pair)
+            if axis == "y" and bars.shading:
+                painted.setPen(QPen(Qt.PenStyle.NoPen))
+                painted.setBrush(QBrush(color))
+                for outline in shading_outlines(across, start, pair):
+                    corners = cut_area(*outline.T, (-FAR, -FAR, width + FAR, height + FAR))
+                    if len(corners[0]):
+                        painted.filled(*corners)
+                painted.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+                continue
+            for end in pair:
+                if end is None:
+                    continue
+                begin, stop = np.clip(start, *edges[axis]), np.clip(end, *edges[axis])
+                if bars.bar_thickness:
+                    painted.setPen(pen(bars.bar_thickness))
+                    painted.drawPath(lines_path(*((begin, across, stop, across) if axis == "x" else (across, begin, across, stop))))
+                if cap and bars.cap_thickness:
+                    painted.setPen(pen(bars.cap_thickness))
+                    there = np.where(np.isfinite(start), stop, np.nan)
+                    low, high = across - cap, across + cap
+                    painted.drawPath(lines_path(*((there, low, there, high) if axis == "x" else (low, there, high, there))))
 
     # .............................................................. the legend
     def _put_legend(self, drawn: Drawn, panel: Panel, points, sizes: Sizes) -> None:
@@ -1428,8 +1510,15 @@ class GraphPanel(_WithAxes):
             pen = QPen(_color(style.color, style.opacity), max(sizes.line, sizes.curve * style.width / USUAL_CURVE))
             pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             pen.setStyle(Qt.PenStyle.DashLine if curve.dashed else LINE_STYLE_QT.get(style.line_style, Qt.PenStyle.SolidLine))
+            fill, lines = sample_shapes(style.mode, LEGEND_SAMPLE, LEGEND_ROW)
+            if style.fill_enabled and style.mode != "sticks" and not curve.dashed:
+                painted.fillPath(fill.translated(left, middle - 0.5 * LEGEND_ROW), QBrush(_color(style.fill_color, style.fill_opacity)))
             painted.setPen(pen)
-            painted.drawLine(QPointF(left, middle), QPointF(left + LEGEND_SAMPLE, middle))
+            painted.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+            if style.mode in ("sticks", "bars"):
+                painted.drawPath(lines.translated(left, middle - 0.5 * LEGEND_ROW))
+            elif style.mode != "markers":
+                painted.drawLine(QPointF(left, middle), QPointF(left + LEGEND_SAMPLE, middle))
             if style.symbol != "none" and style.symbol in Symbols:
                 mark = sizes.curve * style.symbol_size / USUAL_CURVE
                 pen.setStyle(Qt.PenStyle.SolidLine)
